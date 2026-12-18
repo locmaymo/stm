@@ -52,13 +52,14 @@ async function startUpstream(handler?: (request: IncomingMessage, response: Serv
   };
 }
 
-async function startGateway(upstream: Upstream, options: { password?: string | null; passcode?: boolean; brandLogo?: () => Promise<string | null>; frameAncestors?: readonly string[] } = {}): Promise<{ gateway: AccessGateway; base: string }> {
+async function startGateway(upstream: Upstream, options: { password?: string | null; passcode?: boolean; brandLogo?: () => Promise<string | null>; frameAncestors?: readonly string[]; sseKeepAliveMs?: number } = {}): Promise<{ gateway: AccessGateway; base: string }> {
   const gateway = new AccessGateway({
     port: 0,
     targetPort: upstream.port,
     logger: () => undefined,
     ...(options.brandLogo ? { brandLogo: options.brandLogo } : {}),
     ...(options.frameAncestors ? { frameAncestors: options.frameAncestors } : {}),
+    ...(options.sseKeepAliveMs !== undefined ? { sseKeepAliveMs: options.sseKeepAliveMs } : {}),
   });
   const password = options.password === undefined ? PASSWORD : options.password;
   gateway.setPassword(password === null ? null : hashPassword(password), options.passcode ?? false);
@@ -978,4 +979,96 @@ test('every device put out of the door stops hearing replies; the PIN read at st
   assert.deepEqual(asked, ['revoked'], 'the same one restored is not');
   gateway.signOutEveryone();
   assert.deepEqual(asked, ['revoked', 'revoked']);
+});
+
+test('an idle text/event-stream reply gets SSE keep-alive comments without altering events', async (t) => {
+  const upstream = await startUpstream((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' });
+    response.flushHeaders();
+    setTimeout(() => {
+      response.write('data: {"text":"hello"}\n\n');
+      setTimeout(() => {
+        response.end('data: [DONE]\n\n');
+      }, 110);
+    }, 110);
+  });
+  const { gateway, base } = await startGateway(upstream, { sseKeepAliveMs: 35 });
+  t.after(async () => { await gateway.close(); await upstream.close(); });
+
+  const cookie = await signIn(base);
+  const res = await fetch(`${base}/api/backends/chat-completions/generate`, { method: 'POST', headers: { cookie } });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('x-accel-buffering'), 'no');
+  const body = await res.text();
+  assert.ok(body.includes(':\n\n'), 'keep-alive comment frames were emitted while upstream was quiet');
+  const dataEvents = body
+    .split(/\r\n\r\n|\r\r|\n\n/u)
+    .filter((block) => block.startsWith('data:'));
+  assert.deepEqual(dataEvents, ['data: {"text":"hello"}', 'data: [DONE]']);
+});
+
+test('a chunked SSE reply with no Content-Type (as piped by SillyTavern) still gets keep-alive comments', async (t) => {
+  const upstream = await startUpstream((_request, response) => {
+    // Matches SillyTavern's forwardFetchResponse: status 200, chunked, no Content-Type header.
+    response.statusCode = 200;
+    response.write('data: {"choices":[{"delta":{"role":"assistant","content":""}}]}\n\n');
+    setTimeout(() => {
+      response.write('data: {"choices":[{"delta":{"content":"hi"}}]}\n\n');
+      response.end('data: [DONE]\n\n');
+    }, 120);
+  });
+  const { gateway, base } = await startGateway(upstream, { sseKeepAliveMs: 35 });
+  t.after(async () => { await gateway.close(); await upstream.close(); });
+
+  const cookie = await signIn(base);
+  const res = await fetch(`${base}/api/backends/chat-completions/generate`, { method: 'POST', headers: { cookie } });
+  assert.equal(res.status, 200);
+  const body = await res.text();
+  assert.ok(body.includes(':\n\n'), 'sniffed SSE stream emitted keep-alive comments');
+  const dataEvents = body
+    .split(/\r\n\r\n|\r\r|\n\n/u)
+    .filter((block) => block.startsWith('data:'));
+  assert.deepEqual(dataEvents, [
+    'data: {"choices":[{"delta":{"role":"assistant","content":""}}]}',
+    'data: {"choices":[{"delta":{"content":"hi"}}]}',
+    'data: [DONE]',
+  ]);
+});
+
+test('keep-alive comments are never injected inside a split SSE event', async (t) => {
+  const upstream = await startUpstream((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    response.write('data: {"part":');
+    setTimeout(() => {
+      response.write('"complete"}\n\n');
+      setTimeout(() => {
+        response.end('data: [DONE]\n\n');
+      }, 110);
+    }, 110);
+  });
+  const { gateway, base } = await startGateway(upstream, { sseKeepAliveMs: 35 });
+  t.after(async () => { await gateway.close(); await upstream.close(); });
+
+  const cookie = await signIn(base);
+  const res = await fetch(`${base}/api/backends/chat-completions/generate`, { method: 'POST', headers: { cookie } });
+  const body = await res.text();
+  assert.ok(body.includes('data: {"part":"complete"}\n\n'), 'the split JSON event stayed intact');
+  assert.ok(body.includes(':\n\n'), 'keep-alive resumed after the event boundary');
+});
+
+test('non-SSE chunked responses are never altered by SSE keep-alive', async (t) => {
+  const upstream = await startUpstream((_request, response) => {
+    response.statusCode = 200;
+    response.write('{"slow":');
+    setTimeout(() => {
+      response.end('true}');
+    }, 110);
+  });
+  const { gateway, base } = await startGateway(upstream, { sseKeepAliveMs: 35 });
+  t.after(async () => { await gateway.close(); await upstream.close(); });
+
+  const cookie = await signIn(base);
+  const res = await fetch(`${base}/api/backends/chat-completions/generate`, { method: 'POST', headers: { cookie } });
+  assert.equal(res.status, 200);
+  assert.equal(await res.text(), '{"slow":true}');
 });

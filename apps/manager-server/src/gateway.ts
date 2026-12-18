@@ -45,6 +45,14 @@ const MAX_NOTIFY_BODY_BYTES = 16 * 1024;
 /** A SillyTavern page larger than this is passed through as it is, without the reply script. */
 const MAX_INJECTED_PAGE_BYTES = 4 * 1024 * 1024;
 /**
+ * How often an idle SSE stream sends a comment line so an upstream reverse
+ * proxy with a shorter idle timeout does not drop a slow reply mid-thought.
+ */
+const SSE_KEEP_ALIVE_MS = 15_000;
+/** Standard empty SSE comment, ignored by EventSource and SillyTavern's stream parser. */
+const SSE_KEEP_ALIVE_FRAME = Buffer.from(':\n\n');
+const MAX_SSE_SNIFF_BYTES = 16;
+/**
  * How long the door stays shut after consecutive failures, whoever they came
  * from. Five wrong tries is a person who has forgotten it; twenty is not.
  */
@@ -154,6 +162,11 @@ export interface AccessGatewayOptions {
   readonly targetPort?: number;
   readonly now?: () => number;
   readonly sessionTtlMs?: number;
+  /**
+   * Interval between SSE keep-alive comments while a proxied stream is quiet.
+   * Set to 0 to disable keep-alive comments.
+   */
+  readonly sseKeepAliveMs?: number;
   readonly rateLimiter?: RateLimiter;
   /**
    * Origins allowed to hold this gateway in a frame, beyond its own.
@@ -224,6 +237,7 @@ export class AccessGateway {
   private targetPort: number;
   private readonly now: () => number;
   private readonly sessionTtlMs: number;
+  private readonly sseKeepAliveMs: number;
   private readonly brandLogo: (() => Promise<string | null>) | null;
   private readonly framePolicy: string;
   private readonly tools: GatewayTools | null;
@@ -287,6 +301,7 @@ export class AccessGateway {
     this.targetPort = options.targetPort ?? SILLYTAVERN_PORT;
     this.now = options.now ?? Date.now;
     this.sessionTtlMs = options.sessionTtlMs ?? SESSION_TTL_MS;
+    this.sseKeepAliveMs = options.sseKeepAliveMs ?? SSE_KEEP_ALIVE_MS;
     this.brandLogo = options.brandLogo ?? null;
     this.tools = options.tools ?? null;
     this.replies = options.replies ?? null;
@@ -584,10 +599,19 @@ export class AccessGateway {
       agent: this.upstreamAgent,
     }, (upstreamResponse) => {
       if (page && (upstreamResponse.statusCode ?? 0) === 200 && isPlainHtml(upstreamResponse)) { this.injectNotify(upstreamResponse, response); return; }
-      response.writeHead(upstreamResponse.statusCode ?? 502, this.framed(responseHeaders(upstreamResponse)));
-      // No compression, no buffering: a token stream has to arrive as it is
-      // produced or generation looks frozen until it finishes.
-      upstreamResponse.pipe(response);
+      const candidate = this.sseKeepAliveMs > 0 ? sseCandidate(upstreamResponse) : 'no';
+      const responseHdrs = this.framed(responseHeaders(upstreamResponse));
+      if (candidate === 'confirmed' && !hasHeader(responseHdrs, 'x-accel-buffering')) {
+        responseHdrs['x-accel-buffering'] = 'no';
+      }
+      response.writeHead(upstreamResponse.statusCode ?? 502, responseHdrs);
+      if (candidate === 'no') {
+        // No compression, no buffering: a token stream has to arrive as it is
+        // produced or generation looks frozen until it finishes.
+        upstreamResponse.pipe(response);
+        return;
+      }
+      this.pipeSseStream(upstreamResponse, response, candidate === 'confirmed');
     });
     upstream.setTimeout(0);
     upstream.on('error', (error: Error) => {
@@ -611,6 +635,125 @@ export class AccessGateway {
     response.on('close', () => { if (!response.writableEnded) upstream.destroy(); });
     if (bodyless) upstream.end();
     else request.pipe(upstream);
+  }
+
+  /**
+   * Forwards an SSE (or candidate SSE) stream without buffering while emitting
+   * empty SSE comments (`:\n\n`) whenever upstream goes quiet between events.
+   *
+   * Some hosted reverse proxies close a connection that carries no bytes for a
+   * couple of minutes, even while a reasoning model is still working. SillyTavern
+   * also streams replies through `forwardFetchResponse` without copying the
+   * upstream `Content-Type`, so a chunked 200 without a content type is sniffed
+   * on its opening bytes and only treated as SSE if those bytes start an SSE
+   * frame. Comments are written strictly at event boundaries (`\n\n` / `\r\n\r\n`
+   * / `\r\r`), never in the middle of a split chunk.
+   */
+  private pipeSseStream(upstreamResponse: IncomingMessage, response: ServerResponse, initiallyConfirmed: boolean): void {
+    response.flushHeaders();
+    let confirmed = initiallyConfirmed;
+    let sniffing = !initiallyConfirmed;
+    let sniffChunks: Buffer[] = [];
+    let sniffSize = 0;
+    let sawBytes = false;
+    let tail: Buffer = Buffer.alloc(0);
+    let backpressured = false;
+    let ended = false;
+    let timer: NodeJS.Timeout | null = null;
+
+    const stopTimer = (): void => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+
+    const scheduleKeepAlive = (): void => {
+      stopTimer();
+      if (!confirmed || ended || backpressured || response.writableEnded || response.destroyed) return;
+      timer = setTimeout(() => {
+        timer = null;
+        if (ended || backpressured || response.writableEnded || response.destroyed) return;
+        if (!atSseEventBoundary(sawBytes, tail)) return;
+        if (!response.write(SSE_KEEP_ALIVE_FRAME)) {
+          backpressured = true;
+          upstreamResponse.pause();
+          response.once('drain', () => {
+            backpressured = false;
+            if (!ended && !response.destroyed) {
+              upstreamResponse.resume();
+              scheduleKeepAlive();
+            }
+          });
+          return;
+        }
+        scheduleKeepAlive();
+      }, this.sseKeepAliveMs);
+      timer.unref();
+    };
+
+    if (confirmed) scheduleKeepAlive();
+
+    upstreamResponse.on('data', (chunk: Buffer) => {
+      if (ended || response.writableEnded || response.destroyed) return;
+      stopTimer();
+      if (chunk.length > 0) {
+        sawBytes = true;
+        tail = updateTail(tail, chunk);
+        if (sniffing) {
+          sniffChunks.push(chunk);
+          sniffSize += chunk.length;
+          const prefix = Buffer.concat(sniffChunks, Math.min(sniffSize, MAX_SSE_SNIFF_BYTES)).toString('utf8');
+          const verdict = looksLikeSseStart(prefix);
+          if (verdict === 'yes') {
+            confirmed = true;
+            sniffing = false;
+            sniffChunks = [];
+          } else if (verdict === 'no' || sniffSize >= MAX_SSE_SNIFF_BYTES) {
+            sniffing = false;
+            sniffChunks = [];
+          }
+        }
+      }
+      if (!response.write(chunk)) {
+        backpressured = true;
+        upstreamResponse.pause();
+        response.once('drain', () => {
+          backpressured = false;
+          if (!ended && !response.destroyed) {
+            upstreamResponse.resume();
+            scheduleKeepAlive();
+          }
+        });
+        return;
+      }
+      scheduleKeepAlive();
+    });
+
+    upstreamResponse.on('end', () => {
+      ended = true;
+      stopTimer();
+      if (!response.writableEnded && !response.destroyed) response.end();
+    });
+
+    upstreamResponse.on('error', () => {
+      ended = true;
+      stopTimer();
+      if (!response.destroyed) response.destroy();
+    });
+
+    upstreamResponse.on('close', () => {
+      if (!ended) {
+        ended = true;
+        stopTimer();
+        if (!response.writableEnded && !response.destroyed) response.destroy();
+      }
+    });
+
+    response.once('close', () => {
+      ended = true;
+      stopTimer();
+    });
   }
 
   /**
@@ -982,6 +1125,58 @@ function opensDocument(request: IncomingMessage): boolean {
 function isPlainHtml(response: IncomingMessage): boolean {
   const encoding = (response.headers['content-encoding'] ?? '').toString().toLowerCase();
   return (response.headers['content-type'] ?? '').toString().toLowerCase().includes('text/html') && (encoding === '' || encoding === 'identity');
+}
+
+function hasHeader(headers: Record<string, string | string[]>, target: string): boolean {
+  const lower = target.toLowerCase();
+  return Object.keys(headers).some((name) => name.toLowerCase() === lower);
+}
+
+/**
+ * Whether a proxied response may be an uncompressed SSE stream.
+ *
+ * Known `text/event-stream` answers are confirmed immediately; a chunked 200
+ * with no content type (as produced when SillyTavern pipes a streamed reply)
+ * is sniffed on its opening bytes before any keep-alive frame is sent.
+ */
+function sseCandidate(response: IncomingMessage): 'confirmed' | 'sniff' | 'no' {
+  if ((response.statusCode ?? 0) !== 200) return 'no';
+  if (response.headers['content-length'] !== undefined) return 'no';
+  const encoding = (response.headers['content-encoding'] ?? '').toString().toLowerCase().trim();
+  if (encoding !== '' && encoding !== 'identity') return 'no';
+  const contentType = (response.headers['content-type'] ?? '').toString().toLowerCase().trim();
+  if (contentType.includes('text/event-stream')) return 'confirmed';
+  if (contentType === '') return 'sniff';
+  return 'no';
+}
+
+const SSE_FIELD_PREFIXES = ['data:', 'event:', 'id:', 'retry:', ':'] as const;
+
+function looksLikeSseStart(text: string): 'yes' | 'no' | 'more' {
+  const clean = text.startsWith('\uFEFF') ? text.slice(1) : text;
+  if (clean.length === 0) return 'more';
+  for (const prefix of SSE_FIELD_PREFIXES) {
+    if (clean.startsWith(prefix)) return 'yes';
+  }
+  for (const prefix of SSE_FIELD_PREFIXES) {
+    if (prefix.startsWith(clean)) return 'more';
+  }
+  return 'no';
+}
+
+function updateTail(previous: Buffer, chunk: Buffer): Buffer {
+  if (chunk.length >= 4) return chunk.subarray(chunk.length - 4);
+  const combined = previous.length === 0 ? chunk : Buffer.concat([previous, chunk]);
+  return combined.length <= 4 ? combined : combined.subarray(combined.length - 4);
+}
+
+function atSseEventBoundary(sawBytes: boolean, tail: Buffer): boolean {
+  if (!sawBytes) return true;
+  const n = tail.length;
+  if (n >= 2 && tail[n - 2] === 0x0a && tail[n - 1] === 0x0a) return true;
+  if (n >= 4 && tail[n - 4] === 0x0d && tail[n - 3] === 0x0a && tail[n - 2] === 0x0d && tail[n - 1] === 0x0a) return true;
+  if (n >= 2 && tail[n - 2] === 0x0d && tail[n - 1] === 0x0d) return true;
+  return false;
 }
 
 function wantsDocument(request: IncomingMessage): boolean {
