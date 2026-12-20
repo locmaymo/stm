@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { test, type TestContext } from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { AccessGateway } from '../src/gateway.js';
 import { PROMPT_ENGINE } from '../src/gateway-prompts-engine.js';
 import { PROMPTS_SCRIPT, PROMPTS_SCRIPT_PATH, withPromptsScript } from '../src/gateway-prompts.js';
@@ -258,4 +259,39 @@ test('a door without the helper leaves the page and the path alone, and one with
   const both = await door(t, { promptTools: true, replies });
   const html = await (await fetch(`${both.base}/`, { headers: opening(both.cookie) })).text();
   assert.ok(html.includes('/__stm/notify.js') && html.includes(PROMPTS_SCRIPT_PATH));
+});
+
+test('the helper waits for SillyTavern however long it takes to come up', () => {
+  const node = (): Record<string, unknown> => ({ appendChild: () => undefined, style: {}, classList: { toggle: () => undefined } });
+  let next: (() => void) | null = null;
+  let waited = 0;
+  let asked = 0;
+  const page: Record<string, unknown> = {
+    document: {
+      createElement: node,
+      documentElement: { ...node(), lang: 'vi' },
+      head: node(),
+      // The list is in the page from the start; SillyTavern is what comes late.
+      getElementById: (id: string) => { if (id === 'completion_prompt_manager') asked += 1; return id === 'completion_prompt_manager' ? {} : null; },
+      addEventListener: () => undefined,
+    },
+    navigator: { language: 'vi' },
+    localStorage: { getItem: () => null, setItem: () => undefined },
+    MutationObserver: class { observe(): void { /* nothing to see here */ } disconnect(): void { /* nothing to see here */ } },
+    setTimeout: (run: () => void, ms: number) => { next = run; waited += ms; return 1; },
+    clearTimeout: () => undefined,
+    console,
+  };
+  page.window = page;
+  runInNewContext(PROMPTS_SCRIPT, page);
+  while (waited < 20 * 60_000) {
+    const run: (() => void) | null = next;
+    assert.ok(run, `it stopped looking after ${waited / 1000} s`);
+    next = null;
+    (run as () => void)();
+  }
+  const before = asked;
+  page.SillyTavern = { getContext: () => ({}) };
+  (next as unknown as () => void)();
+  assert.ok(asked > before + 1, 'and puts its tools in once SillyTavern is there');
 });

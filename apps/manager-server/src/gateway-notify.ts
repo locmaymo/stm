@@ -113,7 +113,7 @@ function here(u){try{return new URL(u,location.href).origin===location.origin}ca
 window.fetch=function(input,init){var url=typeof input==='string'?input:input&&input.url?input.url:String(input);
 if(here(url)){try{var h=new Headers(init&&init.headers?init.headers:typeof input!=='string'&&input&&input.headers?input.headers:undefined);h.set('${PAGE_INSTANCE_HEADER}',mine);init=Object.assign({},init||{},{headers:h})}catch(e){}}
 return plain.call(this,input,init).then(function(r){if(r&&r.status===409&&r.headers.get('${STALE_HEADER}')==='1')reload();else if(r&&r.status===502&&r.headers.get('${DOWN_HEADER}')==='1')check();return r})};
-var tries=0;function jq(){var $=window.jQuery;if(!$||!$.ajaxPrefilter){if(++tries<60)setTimeout(jq,1000);return}
+var tries=0;function jq(){var $=window.jQuery;if(!$||!$.ajaxPrefilter){setTimeout(jq,++tries<60?1000:5000);return}
 $.ajaxPrefilter(function(o,orig,xhr){if(here(o.url||location.href))xhr.setRequestHeader('${PAGE_INSTANCE_HEADER}',mine)});
 $(document).ajaxError(function(e,xhr){if(!xhr)return;if(xhr.status===409&&xhr.getResponseHeader('${STALE_HEADER}')==='1')reload();else if(xhr.status===502&&xhr.getResponseHeader('${DOWN_HEADER}')==='1')check()})}
 jq();
@@ -253,7 +253,8 @@ if(ev.GENERATION_STARTED)ctx.eventSource.on(ev.GENERATION_STARTED,function(type,
 if(ev.CHAT_CHANGED)ctx.eventSource.on(ev.CHAT_CHANGED,function(){waiting=false});
 ctx.eventSource.on(ev.CHARACTER_MESSAGE_RENDERED,function(i){rendered(Number(i))});
 var ready=function(){if(openFrom(location.hash))try{history.replaceState(null,'',location.pathname+location.search)}catch(e){}addMenu();if(standalone())setTimeout(function(){ask('')},1500)};if(ev.APP_READY)ctx.eventSource.on(ev.APP_READY,ready);else ready();return true}
-var tries=0,timer=setInterval(function(){if(hook()||++tries>=120)clearInterval(timer)},1000);
+/* Not given up on: SillyTavern can take minutes to come up on a phone. */
+var tries=0;(function wait(){if(!hook())setTimeout(wait,++tries<120?1000:5000)})();
 if('serviceWorker' in navigator){navigator.serviceWorker.addEventListener('message',function(e){var d=e.data||{};if(d.type==='stm-open')openFrom(d.hash)});try{navigator.serviceWorker.startMessages()}catch(e){}}
 tick();
 var SW='${NOTIFY_WORKER_PATH}';

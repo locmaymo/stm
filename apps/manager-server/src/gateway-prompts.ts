@@ -529,7 +529,11 @@ function undo(){var o=ed.other;if(!o)return;ed.other={area:ed.area.value,base:ed
 /* ---- start --------------------------------------------------------------- */
 
 var style=el('style');style.textContent=STYLE;document.head.appendChild(style);
-var tries=0,timer=setInterval(function(){if($('completion_prompt_manager')&&context()){clearInterval(timer);cache.open().then(decorate)}else if(++tries>=240)clearInterval(timer)},500);
+/* Until SillyTavern is up, however long that takes. The first opening after an
+   install can take minutes on a phone, and the phone app keeps that one page:
+   giving up here would leave it without any of this until the app is closed.
+   What was translated before is read afterwards, so nothing waits for it. */
+var tries=0;(function wait(){if($('completion_prompt_manager')&&context()){decorate();cache.open().then(decorate);return}setTimeout(wait,++tries<240?500:2000)})();
 })();
 `;
 

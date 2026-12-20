@@ -52,7 +52,7 @@ import { DEFAULT_ACCESS_LINKS, foldForSearch, translateLogEntry, translateStep }
 import { QrCode } from './qr-code.js';
 import { CLOUDFLARE_ORANGE, CloudflareMark } from './cloudflare-mark.js';
 import { GoogleDriveMark } from './google-drive-mark.js';
-import { bareHost, localHost, machineName, publicAddress, publicLinks, reachableAddresses, shortenHost, type PublicLink, type ReachableAddress } from './addresses.js';
+import { bareHost, localHost, machineName, publicAddress, publicLinks, reachableAddresses, shortenHost, skipsTheDoor, type PublicLink, type ReachableAddress } from './addresses.js';
 import { EmbedStage } from './embed-stage.js';
 import { AUTOSAVE_DELAY_MS, changedSettings, yamlProblem } from './config-settings.js';
 import { maskProxy, PROXY_SCHEMES, proxySchemeOf, readProxy, savedProxy, type ProxyProblem } from './proxy-address.js';
@@ -3261,7 +3261,30 @@ function RuntimeCard({
    */
   const primary = addresses[0] ?? null;
   const otherCount = Math.max(0, addresses.length - 1);
-  const openPrimary = () => { if (primary) window.open(primary.url, '_blank', 'noopener,noreferrer'); };
+  /*
+   * The phone app keeps one SillyTavern page, so whichever button opened it
+   * first decides what it has. Until the tunnel is up the best address is
+   * SillyTavern's own port, and a page from there went without the prompt
+   * tools for good: in the app that address is opened through the door too.
+   */
+  const openPrimary = () => {
+    if (!primary) return;
+    if (primary.kind === 'local' && hasAppChannel()) { void openEmbed(); return; }
+    window.open(primary.url, '_blank', 'noopener,noreferrer');
+  };
+  const throughTheDoor = useRef(openEmbed);
+  useEffect(() => { throughTheDoor.current = openEmbed; });
+  useEffect(() => {
+    if (!hasAppChannel()) return;
+    const onClick = (event: MouseEvent) => {
+      const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
+      if (!(link instanceof HTMLAnchorElement) || !skipsTheDoor(link.href, sillyTavernPort)) return;
+      event.preventDefault();
+      void throughTheDoor.current();
+    };
+    document.addEventListener('click', onClick);
+    return () => document.removeEventListener('click', onClick);
+  }, [sillyTavernPort]);
   /*
    * SillyTavern in a tab of its own, with the tools window around it.
    *

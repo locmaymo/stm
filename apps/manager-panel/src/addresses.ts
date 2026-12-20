@@ -11,6 +11,15 @@ export function localHost(sillyTavernPort: number): string {
   return `127.0.0.1:${sillyTavernPort}`;
 }
 
+/**
+ * Whether `href` is SillyTavern's own port rather than the door in front of
+ * it. What STM adds to the page - the prompt tools, the notifications - is
+ * added by the door, so a page opened here has none of it.
+ */
+export function skipsTheDoor(href: string, sillyTavernPort: number): boolean {
+  try { return new URL(href).host === localHost(sillyTavernPort); } catch { return false; }
+}
+
 /** What a tunnel's public address is read from, whichever card is asking. */
 export type PublicTunnel = Pick<TunnelState, 'url' | 'proxyUrl' | 'proxyPending' | 'linkPreference'>;
 

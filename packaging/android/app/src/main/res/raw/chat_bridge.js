@@ -231,6 +231,8 @@
   }
 
   // SillyTavern sets its global while its modules load, a while after this runs.
+  // That can be minutes, and the app keeps this one page, so it is never given up on.
   let tries = 0;
-  const timer = setInterval(() => { if (hook() || ++tries >= 120) clearInterval(timer); }, 1000);
+  const wait = () => { if (!hook()) setTimeout(wait, ++tries < 120 ? 1000 : 5000); };
+  wait();
 })();

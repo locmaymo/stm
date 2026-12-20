@@ -96,12 +96,14 @@ final class SillyTavernHost {
      * Show SillyTavern from {@code next}. A page already running is kept rather
      * than loaded again - its chat, its extensions and a reply still arriving -
      * unless it is the tools window being swapped for SillyTavern alone, or the
-     * other way round.
+     * other way round, or it came from another port: SillyTavern's own port and
+     * the door in front of it both show SillyTavern, and only the door adds
+     * what STM adds to it.
      */
     static void load(Context caller, String next) {
         if (next == null) return;
         create(caller);
-        if (url != null && window(url) == window(next)) return;
+        if (url != null && window(url) == window(next) && port(url) == port(next)) return;
         url = next;
         page = null;
         caller.getApplicationContext().getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit().putString(LAST_URL, next).apply();
@@ -316,6 +318,10 @@ final class SillyTavernHost {
         whenReady.clear();
         for (Opened done : opening.values()) done.done("unavailable");
         opening.clear();
+    }
+
+    private static int port(String address) {
+        return Uri.parse(address).getPort();
     }
 
     private static boolean window(String address) {
