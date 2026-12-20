@@ -20,19 +20,19 @@
         "sha256": "623d84855e176f3f2a415d24c0e1d2f529356f4b5439bb3313e6d7ff0da4585c"
       },
       "ca-certificates": {
-        "version": "1:2026.11.05-1",
-        "filename": "pool/main/c/ca-certificates/ca-certificates_1:2026.11.05-1_all.deb",
-        "sha256": "12fc350fc5ad638338b06b04835bce897615f8c93f96d30ac396cdb39b850c6b"
+        "version": "1:2026.12.03",
+        "filename": "pool/main/c/ca-certificates/ca-certificates_1:2026.12.03_all.deb",
+        "sha256": "88f0589eed0543064cf74b3c327e5dfe17a83dd00081e285c778872fddce7540"
       },
       "cloudflared": {
-        "version": "2026.11.2",
-        "filename": "pool/main/c/cloudflared/cloudflared_2026.11.2_aarch64.deb",
-        "sha256": "46c81a58790aeca3bc432a56222259e9d1549c6039843d62a28e08779b70e6d1"
+        "version": "2026.12.2",
+        "filename": "pool/main/c/cloudflared/cloudflared_2026.12.2_aarch64.deb",
+        "sha256": "80698b072b98ca2ac1d1ea32afea60274466df8f8e588ea428fe176d531849e1"
       },
       "git": {
-        "version": "2.56.1",
-        "filename": "pool/main/g/git/git_2.56.1_aarch64.deb",
-        "sha256": "3343f56fc99e2f0631a553a39789769495435cb07b6ffb3c71a7fcb7bd561e95"
+        "version": "2.56.1-2",
+        "filename": "pool/main/g/git/git_2.56.1-2_aarch64.deb",
+        "sha256": "56ffa6bdaefded94efe076bfa3957c3bc188f812e11a6738546f4a0114a1236f"
       },
       "libc++": {
         "version": "30",
@@ -40,9 +40,9 @@
         "sha256": "53d0b84a7ba7459024257cb94d5b136fe13ef858567f65a8064b35950799f2ca"
       },
       "libcurl": {
-        "version": "8.23.0",
-        "filename": "pool/main/libc/libcurl/libcurl_8.23.0_aarch64.deb",
-        "sha256": "2011bb9709261bb3d5ecaa6672faa333be14cf48ad4af37031e3e365309557ac"
+        "version": "8.24.0-1",
+        "filename": "pool/main/libc/libcurl/libcurl_8.24.0-1_aarch64.deb",
+        "sha256": "b3c1eda3d9a32abeb81086e795cddfb61d97158d3fa167b894718922e29179e0"
       },
       "libexpat": {
         "version": "2.11.0",
@@ -59,6 +59,11 @@
         "filename": "pool/main/libi/libicu/libicu_79.1_aarch64.deb",
         "sha256": "83c980a010e957738e3567127801d66a1b9bd7e404a4fda98788048ee57d606c"
       },
+      "liblzma": {
+        "version": "5.8.5",
+        "filename": "pool/main/libl/liblzma/liblzma_5.8.5_aarch64.deb",
+        "sha256": "941f2d822b81dd649ff921d14c024f7823ae55d9ddb085292634a9eb430b0de7"
+      },
       "libnghttp2": {
         "version": "1.71.0",
         "filename": "pool/main/libn/libnghttp2/libnghttp2_1.71.0_aarch64.deb",
@@ -70,34 +75,39 @@
         "sha256": "8bb6fa31f9281cd48047ec9a571cadf153538f5b38f0203ad7a4e221344b14a6"
       },
       "libngtcp2": {
-        "version": "1.26.0",
-        "filename": "pool/main/libn/libngtcp2/libngtcp2_1.26.0_aarch64.deb",
-        "sha256": "8225ecde58104ef5aa234fa54a1bea5051a8a9ef2937e5ba996b3e8dda68c8eb"
+        "version": "1.26.0-1",
+        "filename": "pool/main/libn/libngtcp2/libngtcp2_1.26.0-1_aarch64.deb",
+        "sha256": "b6323bea0e0c758092ebfda42fca02da224acd36ac220f50b3a8403a4624b705"
       },
       "libsqlite": {
-        "version": "3.54.1-1",
-        "filename": "pool/main/libs/libsqlite/libsqlite_3.54.1-1_aarch64.deb",
-        "sha256": "661fb995f7215845007b222a85266ae99d9443e87e0604f8677edfd738e6b81a"
+        "version": "3.55.0",
+        "filename": "pool/main/libs/libsqlite/libsqlite_3.55.0_aarch64.deb",
+        "sha256": "0c8374c392f60b43eb61437dae1b30d1a45807960a6b80f356a398b6b722ea3a"
       },
       "libssh2": {
-        "version": "1.11.1-2",
-        "filename": "pool/main/libs/libssh2/libssh2_1.11.1-2_aarch64.deb",
-        "sha256": "1add4e0a926b848814e7e2f1817ea28b123c54cabd5bbc4e5cfd65291cbad84e"
+        "version": "1.11.1-3",
+        "filename": "pool/main/libs/libssh2/libssh2_1.11.1-3_aarch64.deb",
+        "sha256": "7116d89d473ea508412204f9ee3cb318274bacd96b49218b3d4193778aa3e0f8"
       },
       "nodejs-lts": {
-        "version": "24.22.3",
-        "filename": "pool/main/n/nodejs-lts/nodejs-lts_24.22.3_aarch64.deb",
-        "sha256": "80edcc73db025db0baa09be27e3d65a16e6f2a72ab925f1873a1b808ab857c28"
+        "version": "24.24.0-1",
+        "filename": "pool/main/n/nodejs-lts/nodejs-lts_24.24.0-1_aarch64.deb",
+        "sha256": "b7c171b8f490714933be33d522877fd933c49383e75646bb362019b2154a8678"
       },
       "openssl": {
-        "version": "1:3.6.5",
-        "filename": "pool/main/o/openssl/openssl_1:3.6.5_aarch64.deb",
-        "sha256": "a2fb7856875e63ef6b90442752e05974813372c3ca86d2513a78ea43c67a0f8b"
+        "version": "1:4.1.1",
+        "filename": "pool/main/o/openssl/openssl_1:4.1.1_aarch64.deb",
+        "sha256": "7fc9cc8ce4e8212cabb70d782dbfdebffab1a42a5f9aee15b706be19e51a5368"
+      },
+      "openssl3": {
+        "version": "3.6.5",
+        "filename": "pool/main/o/openssl3/openssl3_3.6.5_aarch64.deb",
+        "sha256": "8efc6eb4dc623d669ede8da9c05a52e263ea676d394cc6560cfade0d55ffdcf4"
       },
       "pcre2": {
-        "version": "10.49",
-        "filename": "pool/main/p/pcre2/pcre2_10.49_aarch64.deb",
-        "sha256": "c27995e5f52b8ecc9b8b3e662eb08e49f82a18bfd3f34343936acc7b23964724"
+        "version": "10.50",
+        "filename": "pool/main/p/pcre2/pcre2_10.50_aarch64.deb",
+        "sha256": "969ac071b689f7b18aff3443270be8ad87d10c55378de7d0acae86399fb292ee"
       },
       "termux-licenses": {
         "version": "2.2",
@@ -108,6 +118,11 @@
         "version": "1.4",
         "filename": "pool/main/z/zlib/zlib_1.4_aarch64.deb",
         "sha256": "e3027565ae50bcd8ba5113c988b589754ae192c9cc3e6afbe3e4ed7c06b2598e"
+      },
+      "zstd": {
+        "version": "1.6.0",
+        "filename": "pool/main/z/zstd/zstd_1.6.0_aarch64.deb",
+        "sha256": "c487af7d68664585cc5187330acc7a7a054614cb742fcbb1d8a62e214bb3368a"
       }
     },
     "x86_64": {
@@ -117,19 +132,19 @@
         "sha256": "ac96c37fcc9181d1a7095f60485457fe6c3d784a83b0e8e6e7af9b3bfceda237"
       },
       "ca-certificates": {
-        "version": "1:2026.11.05-1",
-        "filename": "pool/main/c/ca-certificates/ca-certificates_1:2026.11.05-1_all.deb",
-        "sha256": "12fc350fc5ad638338b06b04835bce897615f8c93f96d30ac396cdb39b850c6b"
+        "version": "1:2026.12.03",
+        "filename": "pool/main/c/ca-certificates/ca-certificates_1:2026.12.03_all.deb",
+        "sha256": "88f0589eed0543064cf74b3c327e5dfe17a83dd00081e285c778872fddce7540"
       },
       "cloudflared": {
-        "version": "2026.11.2",
-        "filename": "pool/main/c/cloudflared/cloudflared_2026.11.2_x86_64.deb",
-        "sha256": "4d1383fc3fe3e66979faf6652637088caee93dc858f988fe82b22758710c4ed0"
+        "version": "2026.12.2",
+        "filename": "pool/main/c/cloudflared/cloudflared_2026.12.2_x86_64.deb",
+        "sha256": "89aa338735022fd3154ae0b423898dd3ad30aa008bb980fe0cab2db990eeae85"
       },
       "git": {
-        "version": "2.56.1",
-        "filename": "pool/main/g/git/git_2.56.1_x86_64.deb",
-        "sha256": "c2b2e63b090c979ebedfb8610a06b87f052a9ce0477dd0a3a9d5bb9171c4550b"
+        "version": "2.56.1-2",
+        "filename": "pool/main/g/git/git_2.56.1-2_x86_64.deb",
+        "sha256": "d68384afe1fd0213a555365c7ea0d989db10a84fda15de8dcc2c37a9f1b5ed42"
       },
       "libc++": {
         "version": "30",
@@ -137,9 +152,9 @@
         "sha256": "c9bcd9a8067a19c9c0e4893a72d314a2e37d6b67ce8dd05c67b9bbacad044b4f"
       },
       "libcurl": {
-        "version": "8.23.0",
-        "filename": "pool/main/libc/libcurl/libcurl_8.23.0_x86_64.deb",
-        "sha256": "fa71ce8eca3d0aa48a748fc60e4519351fc9c4d51b20cac5722190cb002cfd1c"
+        "version": "8.24.0-1",
+        "filename": "pool/main/libc/libcurl/libcurl_8.24.0-1_x86_64.deb",
+        "sha256": "6fb567937225f570865d9c2ed9c9cf298ae816a20299435a0a6d3d50814d575a"
       },
       "libexpat": {
         "version": "2.11.0",
@@ -156,6 +171,11 @@
         "filename": "pool/main/libi/libicu/libicu_79.1_x86_64.deb",
         "sha256": "541410d7b425ebde5d4027c86218081925b15dc1e5cffaa45449bdc4b2256251"
       },
+      "liblzma": {
+        "version": "5.8.5",
+        "filename": "pool/main/libl/liblzma/liblzma_5.8.5_x86_64.deb",
+        "sha256": "20dc2c751cea414312fb1e06c9835e0c31f7ad7a57643745d78fe133878c49f7"
+      },
       "libnghttp2": {
         "version": "1.71.0",
         "filename": "pool/main/libn/libnghttp2/libnghttp2_1.71.0_x86_64.deb",
@@ -167,34 +187,39 @@
         "sha256": "b3fa3f6117a8d2c1e5c6535f733282c077d39760b79bd08eac4ffba8da7bc0e6"
       },
       "libngtcp2": {
-        "version": "1.26.0",
-        "filename": "pool/main/libn/libngtcp2/libngtcp2_1.26.0_x86_64.deb",
-        "sha256": "9a4ba347834cf4593cd80df9c9ad4caaf0486946ac0e1a812d10f0d712b5eae2"
+        "version": "1.26.0-1",
+        "filename": "pool/main/libn/libngtcp2/libngtcp2_1.26.0-1_x86_64.deb",
+        "sha256": "eb33cf0b2e5d715b336ca0113dabccb15439f2cad0495254e0fb453055b757fb"
       },
       "libsqlite": {
-        "version": "3.54.1-1",
-        "filename": "pool/main/libs/libsqlite/libsqlite_3.54.1-1_x86_64.deb",
-        "sha256": "497471806378934fec8a6f3b5db70cf52a3652828786a241e2e37eebc19112b0"
+        "version": "3.55.0",
+        "filename": "pool/main/libs/libsqlite/libsqlite_3.55.0_x86_64.deb",
+        "sha256": "442ae4df82e7777b04f04678de190a63dad8bed5ba8fde07bfa1cfdd55c419a9"
       },
       "libssh2": {
-        "version": "1.11.1-2",
-        "filename": "pool/main/libs/libssh2/libssh2_1.11.1-2_x86_64.deb",
-        "sha256": "00db1c1497e8703281efded7f1f2a63824b145c980d9ec309ae0ab7ccb9ce1c5"
+        "version": "1.11.1-3",
+        "filename": "pool/main/libs/libssh2/libssh2_1.11.1-3_x86_64.deb",
+        "sha256": "8b02b130eaeba13498e41af58144a196cebe68b87fd2b07024bfe3d0c5d839bc"
       },
       "nodejs-lts": {
-        "version": "24.22.3",
-        "filename": "pool/main/n/nodejs-lts/nodejs-lts_24.22.3_x86_64.deb",
-        "sha256": "d73ab1303aa1a8ecca188795f536279c7ef196c4e3f72b645e443501b03247e4"
+        "version": "24.24.0-1",
+        "filename": "pool/main/n/nodejs-lts/nodejs-lts_24.24.0-1_x86_64.deb",
+        "sha256": "5ab4f9fc2fd971f2e9648c285c0b8399cd96e10bbfdd9efa61c5e6e35d6d1374"
       },
       "openssl": {
-        "version": "1:3.6.5",
-        "filename": "pool/main/o/openssl/openssl_1:3.6.5_x86_64.deb",
-        "sha256": "540f144592d23d35672976e175ede1b5d8cf464f153f646df5d4e6dcd8491a15"
+        "version": "1:4.1.1",
+        "filename": "pool/main/o/openssl/openssl_1:4.1.1_x86_64.deb",
+        "sha256": "df37942cf8c626a925392607e920c1ba4e2afd6ff7a38c9b601bbce30c4e240c"
+      },
+      "openssl3": {
+        "version": "3.6.5",
+        "filename": "pool/main/o/openssl3/openssl3_3.6.5_x86_64.deb",
+        "sha256": "33c810354e863777744b9fe8e30ab370ccdd57f01a949fd5af7d1e6d9eb631f9"
       },
       "pcre2": {
-        "version": "10.49",
-        "filename": "pool/main/p/pcre2/pcre2_10.49_x86_64.deb",
-        "sha256": "4a6f66ac12565342897ce9b5cd11ba8ce6fce1fd1a91ae679c3468d7fc2ee541"
+        "version": "10.50",
+        "filename": "pool/main/p/pcre2/pcre2_10.50_x86_64.deb",
+        "sha256": "8e56597a60a92cd0074d3b55f548bc82032f915bf6b0f96d608a9a90844f0396"
       },
       "termux-licenses": {
         "version": "2.2",
@@ -205,6 +230,11 @@
         "version": "1.4",
         "filename": "pool/main/z/zlib/zlib_1.4_x86_64.deb",
         "sha256": "55ab8f16e492d6ed03c2e2bf701af52cf54a313442dd7adedd3d6f3e3eba2e4f"
+      },
+      "zstd": {
+        "version": "1.6.0",
+        "filename": "pool/main/z/zstd/zstd_1.6.0_x86_64.deb",
+        "sha256": "ca9b36002f306ce1f442867f778276eb9c3b7ce81e5f9ef61c6e03efbaf6b041"
       }
     }
   }
