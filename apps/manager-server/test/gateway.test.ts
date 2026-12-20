@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { gzipSync } from 'node:zlib';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createConnection } from 'node:net';
 import type { Duplex } from 'node:stream';
@@ -1071,4 +1072,118 @@ test('non-SSE chunked responses are never altered by SSE keep-alive', async (t) 
   const res = await fetch(`${base}/api/backends/chat-completions/generate`, { method: 'POST', headers: { cookie } });
   assert.equal(res.status, 200);
   assert.equal(await res.text(), '{"slow":true}');
+});
+
+const GENERATE = '/api/backends/chat-completions/generate';
+
+/** Asks for a reply the way SillyTavern's page does. */
+async function generate(base: string, body: Record<string, unknown>, init: { gzip?: boolean; path?: string } = {}): Promise<Response> {
+  const cookie = await signIn(base);
+  const text = JSON.stringify({ messages: [{ role: 'user', content: 'say "stream":true please' }], ...body });
+  return await fetch(`${base}${init.path ?? GENERATE}`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json', ...(init.gzip ? { 'content-encoding': 'gzip' } : {}) },
+    body: init.gzip ? gzipSync(text) : text,
+  });
+}
+
+test('a streamed reply is kept alive while SillyTavern has not answered at all', async (t) => {
+  let spoke = false;
+  const upstream = await startUpstream((request, response) => {
+    request.resume();
+    spoke = false;
+    setTimeout(() => {
+      spoke = true;
+      response.statusCode = 200;
+      response.write('data: {"n":1}\n\n');
+      setTimeout(() => response.end('data: [DONE]\n\n'), 110);
+    }, 600);
+  });
+  const { gateway, base } = await startGateway(upstream, { sseKeepAliveMs: 35 });
+  t.after(async () => { await gateway.close(); await upstream.close(); });
+
+  for (const gzip of [false, true]) {
+    const res = await generate(base, { stream: true }, { gzip });
+    assert.equal(spoke, false, 'the answer was started before SillyTavern said anything');
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type') ?? '', /^text\/event-stream/u);
+    const body = await res.text();
+    assert.ok(body.startsWith(':\n\n'));
+    assert.ok(body.indexOf(':\n\n', body.indexOf('data: {"n":1}')) > 0, 'a quiet spell later in the reply is covered too');
+    assert.deepEqual(body.split('\n\n').filter((block) => block.startsWith('data:')), ['data: {"n":1}', 'data: [DONE]']);
+  }
+});
+
+test('a whole reply is kept alive with white space its reader skips', async (t) => {
+  const upstream = await startUpstream((request, response) => {
+    request.resume();
+    setTimeout(() => {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end('{"choices":[{"message":{"content":"hi"}}]}');
+    }, 130);
+  });
+  const { gateway, base } = await startGateway(upstream, { sseKeepAliveMs: 35 });
+  t.after(async () => { await gateway.close(); await upstream.close(); });
+
+  const res = await generate(base, { stream: false });
+  assert.match(res.headers.get('content-type') ?? '', /^application\/json/u);
+  const text = await res.text();
+  assert.match(text, /^\n+\{/u);
+  assert.deepEqual(JSON.parse(text), { choices: [{ message: { content: 'hi' } }] });
+  assert.equal(upstream.seen.at(-1)?.headers['accept-encoding'], undefined, 'a reply that may already have started is asked for unzipped');
+});
+
+test('an error that comes after the wait is told inside the answer', async (t) => {
+  const answers: Record<string, [number, string, string]> = {
+    '/api/backends/chat-completions/generate': [502, 'application/json', '{"error":{"message":"no credit"}}'],
+    '/api/backends/text-completions/generate': [500, 'text/plain', 'Bad Gateway'],
+  };
+  const upstream = await startUpstream((request, response) => {
+    request.resume();
+    const [status, type, body] = answers[request.url ?? ''] ?? [404, 'text/plain', ''];
+    setTimeout(() => { response.writeHead(status, { 'content-type': type }); response.end(body); }, 90);
+  });
+  const { gateway, base } = await startGateway(upstream, { sseKeepAliveMs: 35 });
+  t.after(async () => { await gateway.close(); await upstream.close(); });
+
+  const streamed = await (await generate(base, { stream: true })).text();
+  const event = streamed.split('\n\n').find((block) => block.startsWith('data: ')) ?? '';
+  assert.deepEqual(JSON.parse(event.slice(6)), { error: { message: 'no credit' } });
+  assert.deepEqual(await (await generate(base, { stream: false })).json(), { error: { message: 'no credit' } });
+  assert.deepEqual(await (await generate(base, {}, { path: '/api/backends/text-completions/generate' })).json(), { error: { message: 'Bad Gateway', code: 500 } });
+});
+
+test('a reply that SillyTavern drops while it is waited for ends in words', async (t) => {
+  const upstream = await startUpstream((request) => { request.resume(); setTimeout(() => request.socket.destroy(), 90); });
+  const { gateway, base } = await startGateway(upstream, { sseKeepAliveMs: 35 });
+  t.after(async () => { await gateway.close(); await upstream.close(); });
+  const body = await (await generate(base, { stream: false })).json() as { error: { message: string } };
+  assert.match(body.error.message, /SillyTavern/u);
+});
+
+test('a prompt answer, and any other request, goes through as it came', async (t) => {
+  const upstream = await startUpstream((request, response) => {
+    request.resume();
+    if (request.url === GENERATE) { response.writeHead(401, { 'content-type': 'application/json' }); response.end('{"error":true}'); return; }
+    setTimeout(() => { response.writeHead(503, { 'content-type': 'text/plain' }); response.end('busy'); }, 90);
+  });
+  const { gateway, base } = await startGateway(upstream, { sseKeepAliveMs: 35 });
+  t.after(async () => { await gateway.close(); await upstream.close(); });
+  const prompt = await generate(base, { stream: true });
+  assert.equal(prompt.status, 401);
+  assert.equal(await prompt.text(), '{"error":true}');
+  const other = await generate(base, {}, { path: '/api/chats/save' });
+  assert.equal(other.status, 503);
+  assert.equal(await other.text(), 'busy');
+});
+
+test('the request to SillyTavern is dropped when the reader goes away mid-wait', async (t) => {
+  let dropped: () => void = () => undefined;
+  const gone = new Promise<void>((resolve) => { dropped = resolve; });
+  const upstream = await startUpstream((request, response) => { request.resume(); response.once('close', () => dropped()); });
+  const { gateway, base } = await startGateway(upstream, { sseKeepAliveMs: 35 });
+  t.after(async () => { await gateway.close(); await upstream.close(); });
+  const res = await generate(base, { stream: true });
+  await res.body?.cancel();
+  await gone;
 });

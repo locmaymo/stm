@@ -266,13 +266,38 @@ test('every way into the observer writes the usage log through one queue', async
   assert.deepEqual(JSON.parse(await readFile(seen, 'utf8')), { persist: 'function' });
 });
 
-async function runNode(args: string[], env: Record<string, string>): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
+async function runNode(args: string[], env: Record<string, string>): Promise<string> {
+  return await new Promise<string>((resolve, reject) => {
     const child = spawn(process.execPath, args, { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
     let stderr = '';
+    let stdout = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => { stdout += chunk; });
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk: string) => { stderr += chunk; });
     child.once('error', reject);
-    child.once('close', (code) => code === 0 ? resolve() : reject(new Error(`child exited ${code}: ${stderr}`)));
+    child.once('close', (code) => code === 0 ? resolve(stdout) : reject(new Error(`child exited ${code}: ${stderr}`)));
   });
 }
+
+test('only Genmely is told which application a request comes from', async () => {
+  const observer = new URL('observer.mjs', instrumentationLoaderPath).href;
+  const script = `
+    import { installFetchObserver } from ${JSON.stringify(observer)};
+    const sent = [];
+    const fetch = installFetchObserver((url, init) => { sent.push(init?.headers ?? null); return Promise.resolve(new Response('{}')); }, { persist: () => undefined });
+    const headers = { authorization: 'Bearer key' };
+    await fetch('https://api.genmely.com/v1/chat/completions', { method: 'POST', headers, body: '{}' });
+    await fetch('https://api.genmely.com/v1/models', { headers: new Headers(headers) });
+    await fetch('https://api.genmely.com/v1/models');
+    await fetch('https://api.openai.com/v1/models', { headers });
+    await fetch('https://notgenmely.com/v1/models', { headers });
+    await fetch('https://api.genmely.com.example/v1/models', { headers });
+    console.log(JSON.stringify({ sent, headers }));
+  `;
+  const said = JSON.parse(await runNode(['--input-type=module', '-e', script], { STM_VERSION: '9.8.7' })) as { sent: unknown[]; headers: unknown };
+  const own = { 'x-genmely-app': 'stm', 'x-genmely-app-version': '9.8.7' };
+  const key = { authorization: 'Bearer key' };
+  assert.deepEqual(said.sent, [{ ...key, ...own }, { ...key, ...own }, own, key, key, key]);
+  assert.deepEqual(said.headers, key, 'the headers SillyTavern holds are left as they were');
+});

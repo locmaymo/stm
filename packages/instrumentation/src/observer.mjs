@@ -28,7 +28,7 @@ export function installFetchObserver(fetchFunction, options = {}) {
       Promise.resolve().then(() => reply(event.timestamp, text)).catch(() => undefined).finally(() => persist(event));
     };
     let pending;
-    try { pending = fetchFunction.call(this, input, init); }
+    try { pending = fetchFunction.call(this, input, introduced(input, init, details.endpointHost)); }
     catch (error) { record(failedEvent(details, startedAt)); throw error; }
     return Promise.resolve(pending).then((response) => observeResponse(response, details, startedAt, record), (error) => {
       record(failedEvent(details, startedAt));
@@ -38,6 +38,29 @@ export function installFetchObserver(fetchFunction, options = {}) {
   Object.defineProperty(wrapped, wrappedMarker, { value: true });
   try { Object.setPrototypeOf(wrapped, Object.getPrototypeOf(fetchFunction)); } catch { /* callable wrappers may be sealed */ }
   return wrapped;
+}
+
+/**
+ * Says to a provider that asked for it that the request comes from here.
+ *
+ * SillyTavern calls from its own server, so there is no page address in the
+ * request and nothing that tells it from any other Node program. Genmely
+ * counts its traffic by application and helps people by it, and reads these
+ * two headers for that. They name the program and its version, nothing about
+ * the person, the machine or the address it is reached at, and no other
+ * provider is sent them.
+ */
+function introduced(input, init, host) {
+  if (host !== 'genmely.com' && !host?.endsWith('.genmely.com')) return init;
+  try {
+    // Headers given here replace the ones a Request object carries.
+    if (!init?.headers && typeof input === 'object' && input?.headers) return init;
+    const version = process.env.STM_VERSION?.trim();
+    const own = { 'x-genmely-app': 'stm', ...(version ? { 'x-genmely-app-version': version } : {}) };
+    const given = init?.headers ?? {};
+    const headers = typeof given[Symbol.iterator] === 'function' ? Object.fromEntries(given) : given;
+    return { ...init, headers: { ...headers, ...own } };
+  } catch { return init; }
 }
 
 function inspectRequest(input, init) {

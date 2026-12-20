@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import type { Duplex } from 'node:stream';
 import { logEvent, logLineText, type AccessGatewayState, type Job, type LogPage, type LogSink } from '../../../packages/contracts/src/index.js';
 import { windowJob, windowLogs, windowPage, type WindowLocale } from './gateway-window.js';
+import { GenerationHold, isGenerationRequest } from './generation-hold.js';
 import { DOWN_HEADER, INSTANCE_PATH, NOTIFY_PREFIX, NOTIFY_SCRIPT, NOTIFY_SCRIPT_PATH, NOTIFY_WORKER, NOTIFY_WORKER_PATH, PAGE_INSTANCE_HEADER, STALE_HEADER, withNotifyScript, type GatewayReplies } from './gateway-notify.js';
 import { isPageState, parseReplyReport } from './replies.js';
 import { validSubscription } from './web-push.js';
@@ -590,6 +591,16 @@ export class AccessGateway {
     const page = this.replies !== null && method === 'GET' && opensDocument(request);
     const headers = forwardedHeaders(request);
     if (page) for (const name of ['accept-encoding', 'if-none-match', 'if-modified-since']) delete headers[name];
+    let answered = false;
+    const hold = this.sseKeepAliveMs > 0 && isGenerationRequest(request)
+      ? new GenerationHold(request, response, {
+        intervalMs: this.sseKeepAliveMs,
+        headers: (own) => this.framed(own),
+        pipeStream: (from, to) => this.pipeSseStream(from, to, true),
+      })
+      : null;
+    // What was started as plain text cannot go on compressed.
+    if (hold) delete headers['accept-encoding'];
     const upstream = httpRequest({
       host: this.targetHost,
       port: this.targetPort,
@@ -598,6 +609,8 @@ export class AccessGateway {
       headers,
       agent: this.upstreamAgent,
     }, (upstreamResponse) => {
+      answered = true;
+      if (hold?.take(upstreamResponse)) return;
       if (page && (upstreamResponse.statusCode ?? 0) === 200 && isPlainHtml(upstreamResponse)) { this.injectNotify(upstreamResponse, response); return; }
       const candidate = this.sseKeepAliveMs > 0 ? sseCandidate(upstreamResponse) : 'no';
       const responseHdrs = this.framed(responseHeaders(upstreamResponse));
@@ -615,6 +628,11 @@ export class AccessGateway {
     });
     upstream.setTimeout(0);
     upstream.on('error', (error: Error) => {
+      if (hold?.holding && !answered) {
+        this.logger(logEvent('gateway.upstreamFailed', `[gateway] ${request.url ?? '/'} did not reach SillyTavern: ${error.message}`, { path: request.url ?? '/', reason: error.message }));
+        hold.fail('SillyTavern stopped before it answered');
+        return;
+      }
       if (response.headersSent) { response.destroy(); return; }
       // A connection closed before it answered is not an answer. Asking once
       // more costs nothing when the request carried no body, and it is the

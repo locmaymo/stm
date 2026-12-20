@@ -3,6 +3,7 @@ import { describeExit, logEvent, logLineText, STOP_REASON_TEXT, stopReasonCode, 
 import { assertInstallationMarker, RuntimeError, type RuntimeManager } from '../../../packages/sillytavern-runtime/src/index.js';
 import { SILLYTAVERN_PORT } from './ports.js';
 import { defaultHeapMb } from './heap.js';
+import { MANAGER_VERSION } from './version.js';
 
 /**
  * What Node writes when a process has used all the JavaScript memory it was
@@ -151,6 +152,7 @@ export class ProcessSupervisor {
       windowsHide: true,
       env: {
         ...process.env,
+        STM_VERSION: MANAGER_VERSION,
         ...(this.metricsFile ? { STM_METRICS_FILE: this.metricsFile } : {}),
         ...(this.replyFile ? { STM_REPLY_FILE: this.replyFile } : {}),
       },
