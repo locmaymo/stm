@@ -188,6 +188,7 @@ The manager sends a small, anonymous usage summary, never your chats, prompts, c
 | **Reach your own machine** | The console has its own link, behind the manager password, for administering the machine from somewhere else. It is a separate switch from the one you share. |
 | **Stay awake** | **Keep STM online** stops a battery saver, or a host that shuts idle programs down, from putting the manager to sleep — and SillyTavern with it. |
 | **Know your usage** | Requests, tokens, cache hits and latency per day, per provider and per model, measured from SillyTavern's own traffic. |
+| **Prompts you can read** | Search the prompts of a preset, read them with a translation beside the original, and edit them in your own language, inside SillyTavern's own page. Text goes to Google Translate only when you press translate. |
 | **Keep data separate** | Named profiles for separate SillyTavern data sets, switched from the panel, each with its own backups. |
 | **Speak your language** | English and Vietnamese, light and dark, desktop and phone. |
 | **Settings that save themselves** | Flip a SillyTavern setting and it is written and applied; several changes in a row restart SillyTavern once. |
@@ -643,6 +644,8 @@ In short: this project is not affiliated with SillyTavern; it clones the public 
 ### Telemetry
 
 Telemetry is part of this free project. The manager sends only an allowlisted summary: platform, application version, provider, model, endpoint hostname, streaming flag, max tokens, input/output/total tokens, cache usage, reasoning-token usage, status and duration. Once a day it adds how long the manager, SillyTavern and the console were in use, whether cloud backups are off or go to R2 (with keys or a Cloudflare sign-in) or to Google Drive, and three total sizes. The [Privacy Notice](https://stm.locmaymo.top/privacy) lists every field.
+
+Separately from telemetry, SillyTavern's requests to `genmely.com`, and to no other provider, carry the headers `x-genmely-app: stm` and `x-genmely-app-version`, so that provider can tell which program is calling. They say nothing about you or your machine.
 
 It does **not** send API keys, authorization headers, prompts, chats, model responses, request bodies, response bodies, request logs, file names, file paths, IP addresses or URL query strings. Events are written to a local outbox first and sent asynchronously, so a receiver outage never blocks SillyTavern.
 

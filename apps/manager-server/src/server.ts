@@ -556,6 +556,9 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
       const sync = (await r2.getConfig()).sync ?? null;
       return sync?.state === 'catching_up' && sync.ahead ? { state: 'paused', device: machineName(sync.ahead.label) } : { state: 'stopped' };
     },
+    // Searching, translating and reading the prompts of a preset, on
+    // SillyTavern's own page; see gateway-prompts.ts.
+    promptTools: true,
     // A character's reply, told to whoever subscribed from SillyTavern's own
     // page; see replies.ts. Called once requests arrive, like the tools.
     replies: {

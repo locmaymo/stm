@@ -6,6 +6,7 @@ import { logEvent, logLineText, type AccessGatewayState, type Job, type LogPage,
 import { windowJob, windowLogs, windowPage, type WindowLocale } from './gateway-window.js';
 import { GenerationHold, isGenerationRequest } from './generation-hold.js';
 import { DOWN_HEADER, INSTANCE_PATH, NOTIFY_PREFIX, NOTIFY_SCRIPT, NOTIFY_SCRIPT_PATH, NOTIFY_WORKER, NOTIFY_WORKER_PATH, PAGE_INSTANCE_HEADER, STALE_HEADER, withNotifyScript, type GatewayReplies } from './gateway-notify.js';
+import { PROMPTS_SCRIPT, PROMPTS_SCRIPT_ETAG, PROMPTS_SCRIPT_PATH, withPromptsScript } from './gateway-prompts.js';
 import { isPageState, parseReplyReport } from './replies.js';
 import { validSubscription } from './web-push.js';
 import { verifyPassword } from './password.js';
@@ -184,6 +185,8 @@ export interface AccessGatewayOptions {
   readonly tools?: GatewayTools;
   /** Reply notifications; see gateway-notify.ts. Without them SillyTavern's pages are passed through untouched. */
   readonly replies?: GatewayReplies;
+  /** The helper over SillyTavern's list of prompts; see gateway-prompts.ts. */
+  readonly promptTools?: boolean;
   /**
    * The manager's current run of SillyTavern, or null when there is none;
    * `ready` once it has answered. A page remembers the run that served it, and
@@ -243,6 +246,7 @@ export class AccessGateway {
   private readonly framePolicy: string;
   private readonly tools: GatewayTools | null;
   private readonly replies: GatewayReplies | null;
+  private readonly promptTools: boolean;
   private readonly instance: () => { readonly id: string; readonly ready: boolean } | null;
   private readonly whyDown: () => Promise<GatewayDown>;
   /** Whether the access link has ever been turned on; see `AccessGatewayState.opened`. */
@@ -306,6 +310,7 @@ export class AccessGateway {
     this.brandLogo = options.brandLogo ?? null;
     this.tools = options.tools ?? null;
     this.replies = options.replies ?? null;
+    this.promptTools = options.promptTools ?? false;
     this.instance = options.instance ?? (() => null);
     this.whyDown = options.whyDown ?? (() => Promise.resolve({ state: 'starting' }));
     // `'self'` so the sign-in page can still be reached inside whatever frame
@@ -456,6 +461,7 @@ export class AccessGateway {
       if (pathname === WINDOW_PATH) { this.sendWindow(request, response); return; }
       if (pathname.startsWith(TOOLS_PREFIX)) { void this.handleTools(request, response, pathname); return; }
       if (this.replies && (pathname === NOTIFY_SCRIPT_PATH || pathname === NOTIFY_WORKER_PATH || pathname.startsWith(NOTIFY_PREFIX))) { void this.handleNotify(request, response, pathname, this.replies); return; }
+      if (this.promptTools && pathname === PROMPTS_SCRIPT_PATH) { this.sendPromptsScript(request, response); return; }
       if (pathname === INSTANCE_PATH) { void this.sendInstance(request, response, text); return; }
       if (this.staleWrite(request)) {
         response.writeHead(409, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', [STALE_HEADER]: '1' });
@@ -585,10 +591,10 @@ export class AccessGateway {
   private proxy(request: IncomingMessage, response: ServerResponse, text: GatewayText, attempt = 0): void {
     const method = (request.method ?? 'GET').toUpperCase();
     const bodyless = method === 'GET' || method === 'HEAD';
-    // A page opened in the browser gets the reply script, so it is asked for
+    // A page opened in the browser gets scripts of this door's, so it is asked for
     // whole and unzipped: there is nothing to add to a compressed one, and an
     // answer that it has not changed would keep a copy without the script.
-    const page = this.replies !== null && method === 'GET' && opensDocument(request);
+    const page = (this.replies !== null || this.promptTools) && method === 'GET' && opensDocument(request);
     const headers = forwardedHeaders(request);
     if (page) for (const name of ['accept-encoding', 'if-none-match', 'if-modified-since']) delete headers[name];
     let answered = false;
@@ -775,7 +781,8 @@ export class AccessGateway {
   }
 
   /**
-   * SillyTavern's page with the reply script in it.
+   * SillyTavern's page with this door's scripts in it: the one for reply
+   * notifications and the prompt helper, whichever of them it has.
    *
    * The page is a hundred-odd kilobytes and is read whole before it is sent,
    * which it can be: nothing in it streams. One that is not a whole document,
@@ -798,8 +805,11 @@ export class AccessGateway {
     };
     const finish = (): void => {
       const original = Buffer.concat(chunks);
-      const changed = withNotifyScript(original.toString('utf8'), this.instance()?.id ?? null);
-      const body = changed === null ? original : Buffer.from(changed, 'utf8');
+      const html = original.toString('utf8');
+      let changed = html;
+      if (this.replies) changed = withNotifyScript(changed, this.instance()?.id ?? null) ?? changed;
+      if (this.promptTools) changed = withPromptsScript(changed) ?? changed;
+      const body = changed === html ? original : Buffer.from(changed, 'utf8');
       for (const name of Object.keys(headers)) {
         if (['content-length', 'etag', 'last-modified'].includes(name.toLowerCase())) delete headers[name];
       }
@@ -813,6 +823,22 @@ export class AccessGateway {
     upstreamResponse.on('data', collect);
     upstreamResponse.on('end', finish);
     upstreamResponse.on('error', () => response.destroy());
+  }
+
+  /** The prompt helper's script. It asks nothing of the manager, so this is all there is of it here. */
+  private sendPromptsScript(request: IncomingMessage, response: ServerResponse): void {
+    if ((request.method ?? 'GET').toUpperCase() !== 'GET') { sendJson(response, 405, { error: { code: 'method_not_allowed', message: 'Only GET' } }); return; }
+    // Asked about with every page, sent again only after an update: it is too
+    // long to go through a tunnel to a phone each time.
+    if (request.headers['if-none-match'] === PROMPTS_SCRIPT_ETAG) { response.writeHead(304, { etag: PROMPTS_SCRIPT_ETAG, 'cache-control': 'private, no-cache' }); response.end(); return; }
+    response.writeHead(200, {
+      'content-type': 'text/javascript; charset=utf-8',
+      'content-length': Buffer.byteLength(PROMPTS_SCRIPT),
+      'cache-control': 'private, no-cache',
+      etag: PROMPTS_SCRIPT_ETAG,
+      'x-content-type-options': 'nosniff',
+    });
+    response.end(PROMPTS_SCRIPT);
   }
 
   /** The reply script, its service worker, and the requests the script makes. */

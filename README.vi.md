@@ -188,6 +188,7 @@ Trình quản lý gửi một bản tóm tắt sử dụng nhỏ và ẩn danh, 
 | **Vào máy của mình từ xa** | Console có link riêng, nằm sau mật khẩu manager, để bạn quản trị máy từ nơi khác. Đó là một công tắc tách biệt với cái link bạn chia sẻ. |
 | **Luôn thức** | **Giữ STM online** để trình tiết kiệm pin, hay một host tự tắt chương trình đang rảnh, không cho manager ngủ — kéo theo cả SillyTavern. |
 | **Biết mình dùng bao nhiêu** | Số request, token, cache hit và độ trễ theo ngày, theo provider và theo model, đo từ chính lưu lượng của SillyTavern. |
+| **Prompt dễ đọc** | Tìm trong các prompt của preset, đọc bản dịch cạnh bản gốc và sửa bằng tiếng Việt, ngay trên trang của SillyTavern. Chữ chỉ gửi tới Google dịch khi bạn bấm dịch. |
 | **Tách dữ liệu** | Nhiều profile cho nhiều bộ dữ liệu SillyTavern, chuyển ngay trong panel, mỗi profile có bản sao lưu riêng. |
 | **Ngôn ngữ của bạn** | Tiếng Việt và tiếng Anh, giao diện sáng và tối, máy tính và điện thoại. |
 | **Thiết lập tự lưu** | Bật tắt một thiết lập SillyTavern là nó được ghi và áp dụng; đổi nhiều thứ liền nhau thì SillyTavern chỉ khởi động lại một lần. |
@@ -643,6 +644,8 @@ Nói ngắn: dự án này không liên kết với SillyTavern; nó clone kho m
 ### Telemetry
 
 Telemetry là một phần của dự án miễn phí này. Manager chỉ gửi summary trong allowlist: nền tảng, phiên bản ứng dụng, provider, model, hostname endpoint, cờ streaming, max tokens, input/output/total tokens, cache, reasoning token, status và duration. Mỗi ngày một lần, nó gửi thêm thời gian manager, SillyTavern và console được dùng, sao lưu cloud đang tắt hay lưu lên R2 (bằng khoá hay đăng nhập Cloudflare) hay Google Drive, và ba con số tổng dung lượng. [Thông báo quyền riêng tư](https://stm.locmaymo.top/vi/privacy) liệt kê đủ từng trường.
+
+Ngoài telemetry, các request của SillyTavern tới `genmely.com`, và không tới provider nào khác, có kèm header `x-genmely-app: stm` và `x-genmely-app-version` để bên đó biết chương trình nào đang gọi. Hai header này không nói gì về bạn hay máy của bạn.
 
 Manager **không** gửi API key, authorization header, prompt, chat, model response, request body, response body, request log, tên file, đường dẫn file, địa chỉ IP hay query string. Event được ghi vào outbox local trước rồi gửi bất đồng bộ, nên server nhận bị lỗi cũng không chặn SillyTavern.
 
