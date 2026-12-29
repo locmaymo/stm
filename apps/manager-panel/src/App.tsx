@@ -39,7 +39,7 @@ import type { DeviceSyncOutcome, DeviceSyncStatus } from '../../../packages/cont
 import { NotificationBell, PushOfferDialog, PushToggle } from './notification-bell.js';
 import { answerTermuxOffer, appFeatures, bubbleRequest, hasAppChannel, importZipFromApp, openInApp, updateApp, type AppFeatures, type AppUpdateEvent, type BubbleState, type ImportSource } from './app-bridge.js';
 import { BUBBLE_OFFER_KEY, bubbleOfferWanted, offerAccepted, offerDue, offerSnoozed, readOffer, writeOffer } from './offers.js';
-import { collectCloudflareResult, framed, inPhoneApp, inStmApp, openReturnWindow, popupsBlocked, whenAbandoned, type CollectedResult } from './oauth.js';
+import { collectCloudflareResult, forgetSignIn, framed, inPhoneApp, inStmApp, openReturnWindow, popupsBlocked, rememberSignIn, waitingSignIns, whenAbandoned, type CollectedResult, type WaitingSignIn } from './oauth.js';
 import type { OwnLinkState } from '../../../packages/contracts/src/index.js';
 import type { AccessGatewayState, AccessLinkKind, AccessLinkPreference, AccessLinkTarget, BackupManifest, CloudflareAccountProblem, ConfigDocument, ConsoleStatus, ConfigSettings, ConfigSettingsInput, ConfigUpdateInput, Installation, Job, LocalBackupSchedule, LegalReview, LogEntry, LogSourceFilter, ManagerRelease, ManagerSettingsOffer, ManagerUpdateStatus, NotificationSummary, OnlineState, MetricsBucket, SetupStatus, MetricsSnapshot, PortSettings, ProcessState, Profile, R2CheckResult, R2CloudflareUsage, R2Config, R2ConnectionMode, R2SnapshotSummary, R2Transfer, R2UsageResponse, R2UsageWarning, RestoreMode, RestorePreview, SaverState, SetupChecklistState, SetupStep, StartupSettings, StorageDurabilityReport, SystemSnapshot, TunnelState, VersionOption } from '../../../packages/contracts/src/index.js';
 import { BACKUP_KINDS, backupKind, backupSearchText, backupSortValue, formatBytes, isCloudJob, type BackupKind, metricsSearchText, metricsSortValue, snapshotSortValue } from '../../../packages/contracts/src/index.js';
@@ -331,6 +331,7 @@ function AuthGate() {
       // Held for the calls after this one, which may be the only thing keeping
       // a console inside another site's page signed in; see session.ts.
       if (payload.token) setSessionToken(payload.token);
+      forgetSignIn();
       if (!cancelled) { setPasswordCheck(payload.managerPassword === false); setCsrfToken(payload.session.csrfToken); setMode('ready'); }
     }).catch(() => { if (!cancelled) setMode('login'); });
     return () => { cancelled = true; };
@@ -355,6 +356,7 @@ function AuthGate() {
   const signedIn = (token: string, setUp = false, withAccount = false) => {
     // Arm the watch again: the session that expired is not the session now held.
     resetSessionWatch();
+    forgetSignIn();
     setSignedOut(false);
     setCsrfToken(token);
     setFirstRun(setUp);
@@ -474,7 +476,11 @@ function AuthScreen({ t, mode, signedOut, preferences, cloudflare, google, refus
       const payload = await response.json() as { session?: { csrfToken: string }; token?: string; firstRun?: boolean; error?: { code?: string; message?: string } };
       if (!response.ok || !payload.session) {
         const key = authErrorKey(payload.error?.code);
-        setError(key ? t(key) : fail.body(payload, t('setup.authError')));
+        // No password was ever set because an account opens this manager, so
+        // reloading brings no form to set one: the account is the way in.
+        const owner = google?.owner ? 'Google Drive' : cloudflare?.owner ? 'Cloudflare' : null;
+        if (payload.error?.code === 'setup_required' && owner) setError(t('setup.noPasswordUseAccount', { provider: owner }));
+        else setError(key ? t(key) : fail.body(payload, t('setup.authError')));
         return;
       }
       if (payload.token) setSessionToken(payload.token);
@@ -493,15 +499,41 @@ function AuthScreen({ t, mode, signedOut, preferences, cloudflare, google, refus
    * passcode and the chats back on its own - which is the reason this exists.
    */
   /*
-   * What the reader is waiting on while the window is open.
+   * The sign-ins this screen is waiting on, by name.
    *
-   * Kept so it stops when this screen goes away, and so a second press does
-   * not leave the first one still asking.
+   * Kept so they stop when this screen goes away. A second press adds to them
+   * rather than replacing the first: both pages may be open in the browser,
+   * and the reader finishes whichever they are looking at.
    */
-  const collecting = useRef<(() => void) | null>(null);
-  useEffect(() => () => collecting.current?.(), []);
+  const collecting = useRef(new Map<string, () => void>());
+  const stopCollecting = (handoff: string) => {
+    collecting.current.get(handoff)?.();
+    collecting.current.delete(handoff);
+    forgetSignIn(handoff);
+  };
+  const collect = (signIn: WaitingSignIn) => {
+    collecting.current.set(signIn.handoff, collectCloudflareResult(signIn.handoff, (result) => {
+      stopCollecting(signIn.handoff);
+      collected(result, signIn.setup);
+    }, {
+      lost: () => {
+        stopCollecting(signIn.handoff);
+        // Said only once there is nothing left that could still finish.
+        if (collecting.current.size > 0) return;
+        setCloudflareBusy(false);
+        setGoogleBusy(false);
+        setError(t('setup.cloudExpired'));
+      },
+    }));
+  };
+  // Sign-ins started before this page was made again; see `waitingSignIns`.
+  useEffect(() => {
+    for (const signIn of waitingSignIns()) collect(signIn);
+    const active = collecting.current;
+    return () => { for (const stop of active.values()) stop(); active.clear(); };
+  }, []);
 
-  const collected = (result: CollectedResult) => {
+  const collected = (result: CollectedResult, startedInSetup: boolean) => {
     setCloudflareBusy(false);
     setGoogleBusy(false);
     if (result.outcome === 'error') {
@@ -514,12 +546,11 @@ function AuthScreen({ t, mode, signedOut, preferences, cloudflare, google, refus
     // leave the reader watching a spinner that has stopped meaning anything.
     if (!result.session) { setError(t('setup.signInIncomplete', { code: result.outcome })); return; }
     setSessionToken(result.session.token);
-    onSignedIn(result.session.csrfToken, setup, true);
+    onSignedIn(result.session.csrfToken, startedInSetup, true);
   };
 
   const signInWithCloudflare = async () => {
     setHandOverUrl(null);
-    collecting.current?.();
     /*
      * Cloudflare's sign-in will not load in a frame, so a console inside
      * another site's page sends the reader to a window of its own - opened
@@ -546,9 +577,10 @@ function AuthScreen({ t, mode, signedOut, preferences, cloudflare, google, refus
       if (!response.ok || !payload.url) { opened?.close(); setCloudflareBusy(false); setError(fail.body(payload, t('setup.cloudSignInFailed'))); return; }
       if (!inFrame && !inApp) { window.location.assign(payload.url); return; }
       if (payload.handoff) {
-        const stopCollecting = collectCloudflareResult(payload.handoff, collected);
-        const stopWatching = opened ? whenAbandoned(opened, () => { stopCollecting(); setCloudflareBusy(false); }) : null;
-        collecting.current = () => { stopCollecting(); stopWatching?.(); };
+        const signIn: WaitingSignIn = { handoff: payload.handoff, setup, startedAt: Date.now() };
+        rememberSignIn(signIn);
+        collect(signIn);
+        if (opened) whenAbandoned(opened, () => { stopCollecting(signIn.handoff); setCloudflareBusy(false); });
       }
       if (opened) { opened.location.href = payload.url; return; }
       // The app hands this address to the system browser and this page stays
@@ -572,7 +604,6 @@ function AuthScreen({ t, mode, signedOut, preferences, cloudflare, google, refus
   /** The same as `signInWithCloudflare`, for the Google account whose Drive holds the backups. */
   const signInWithGoogle = async () => {
     setGoogleHandOverUrl(null);
-    collecting.current?.();
     const inFrame = framed();
     const inApp = inStmApp();
     const opened = inFrame && !popupsBlocked() ? openReturnWindow() : null;
@@ -583,9 +614,10 @@ function AuthScreen({ t, mode, signedOut, preferences, cloudflare, google, refus
       if (!response.ok || !payload.url) { opened?.close(); setGoogleBusy(false); setError(fail.body(payload, t('setup.googleSignInFailed'))); return; }
       if (!inFrame && !inApp) { window.location.assign(payload.url); return; }
       if (payload.handoff) {
-        const stopCollecting = collectCloudflareResult(payload.handoff, collected);
-        const stopWatching = opened ? whenAbandoned(opened, () => { stopCollecting(); setGoogleBusy(false); }) : null;
-        collecting.current = () => { stopCollecting(); stopWatching?.(); };
+        const signIn: WaitingSignIn = { handoff: payload.handoff, setup, startedAt: Date.now() };
+        rememberSignIn(signIn);
+        collect(signIn);
+        if (opened) whenAbandoned(opened, () => { stopCollecting(signIn.handoff); setGoogleBusy(false); });
       }
       if (opened) { opened.location.href = payload.url; return; }
       if (inApp) { setGoogleBusy(false); window.location.assign(payload.url); return; }

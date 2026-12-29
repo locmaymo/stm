@@ -1,12 +1,57 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { cloudflareReturn, collectCloudflareResult, inDesktopApp, inPhoneApp, inStmApp, isReturnWindow, popupsBlocked, savePopupsBlocked, whenAbandoned, type CollectedResult } from '../src/oauth.js';
+import { cloudflareReturn, collectCloudflareResult, forgetSignIn, inDesktopApp, inPhoneApp, inStmApp, isReturnWindow, popupsBlocked, rememberSignIn, savePopupsBlocked, waitingSignIns, whenAbandoned, type CollectedResult } from '../src/oauth.js';
 
 test('the outcome is read from the address the manager sent the browser back to', () => {
   assert.deepEqual(cloudflareReturn('?cloudflare=signed_in'), { outcome: 'signed_in', code: '', collected: false, app: false });
   assert.deepEqual(cloudflareReturn('?cloudflare=connected&handoff=1'), { outcome: 'connected', code: '', collected: true, app: false });
   assert.deepEqual(cloudflareReturn('?cloudflare=error&cloudflare_error=login_required'), { outcome: 'error', code: 'login_required', collected: false, app: false });
   assert.deepEqual(cloudflareReturn('?cloudflare=signed_in&handoff=1&app=1'), { outcome: 'signed_in', code: '', collected: true, app: true });
+});
+
+test('a Google sign-in that ends in the phone browser is sent back to the app too', () => {
+  const returned = cloudflareReturn('?google=signed_in&handoff=1&app=1');
+  assert.deepEqual(returned, { outcome: 'signed_in', code: '', collected: true, app: true });
+  assert.equal(isReturnWindow(returned, { opener: null }), true);
+  assert.deepEqual(cloudflareReturn('?google=error&google_error=google_not_owner&handoff=1'), { outcome: 'error', code: 'google_not_owner', collected: true, app: false });
+  // A console that went to Google itself is still a console when it comes back.
+  assert.equal(isReturnWindow(cloudflareReturn('?google=signed_in'), { opener: null }), false);
+});
+
+function memoryStorage() {
+  const store = new Map<string, string>();
+  return {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => { store.set(key, value); },
+    removeItem: (key: string) => { store.delete(key); },
+  };
+}
+
+test('sign-ins still waiting outlive the page that started them', () => {
+  const storage = memoryStorage();
+  const now = Date.now();
+  rememberSignIn({ handoff: 'first', setup: true, startedAt: now }, storage);
+  // Pressed again: the first page is still open in the browser, and counts.
+  rememberSignIn({ handoff: 'second', setup: false, startedAt: now + 1 }, storage);
+  assert.deepEqual(waitingSignIns(now, storage).map((item) => [item.handoff, item.setup]), [['first', true], ['second', false]]);
+
+  forgetSignIn('first', storage);
+  assert.deepEqual(waitingSignIns(now, storage).map((item) => item.handoff), ['second']);
+  // The manager has dropped it by then, so there is nothing left to ask for.
+  assert.deepEqual(waitingSignIns(now + 11 * 60 * 1000, storage), []);
+
+  forgetSignIn(undefined, storage);
+  assert.equal(storage.getItem('stm-signins-waiting'), null);
+});
+
+test('what cannot be read is no waiting sign-in, and nothing throws', () => {
+  for (const stored of ['{', '{}', '[1,null,{"handoff":""},{"handoff":"a"}]']) {
+    assert.deepEqual(waitingSignIns(0, { ...memoryStorage(), getItem: () => stored }), []);
+  }
+  const denied = () => { throw new Error('denied'); };
+  const blocked = { getItem: denied, setItem: denied, removeItem: denied };
+  assert.deepEqual(waitingSignIns(0, blocked), []);
+  assert.doesNotThrow(() => { rememberSignIn({ handoff: 'a', setup: false, startedAt: 0 }, blocked); forgetSignIn(undefined, blocked); });
 });
 
 test('an address that says nothing about a sign-in is not one', () => {
@@ -104,6 +149,18 @@ test('a name the manager does not know ends the asking', async () => {
   const stub = manager([{ error: { code: 'not_found' } }], 404);
   assert.equal(await settled(stub), null);
   assert.equal(stub.asked(), 1);
+});
+
+test('a sign-in that will never be answered is said to be lost, once', async () => {
+  let lost = 0;
+  collectCloudflareResult('gone', () => assert.fail('nothing was ready'), { fetchImpl: manager([{}], 404).fetchImpl, wait: immediately(), lost: () => { lost += 1; } });
+  for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+  assert.equal(lost, 1);
+
+  let now = 0;
+  collectCloudflareResult('slow', () => assert.fail('nothing was ready'), { fetchImpl: manager([{ ready: false }]).fetchImpl, now: () => { const at = now; now += 11 * 60 * 1000; return at; }, wait: immediately(), lost: () => { lost += 1; } });
+  for (let turn = 0; turn < 40; turn += 1) await Promise.resolve();
+  assert.equal(lost, 2);
 });
 
 test('nonsense in the answer is not an outcome', async () => {

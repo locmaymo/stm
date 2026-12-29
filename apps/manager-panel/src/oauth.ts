@@ -66,14 +66,21 @@ export interface CollectedResult {
   readonly session: CollectedSession | null;
 }
 
-/** What Cloudflare sent this page back with, if it sent it back at all. */
+/**
+ * What Cloudflare or Google sent this page back with, if either did.
+ *
+ * Google's answer comes home the same way, under its own name. Reading only
+ * Cloudflare's left a Google sign-in started in the phone app in the phone's
+ * browser, as a second console there, with nothing sending the reader back.
+ */
 export function cloudflareReturn(search: string): CloudflareReturn | null {
   const params = new URLSearchParams(search);
-  const outcome = params.get('cloudflare');
+  const provider = params.has('cloudflare') ? 'cloudflare' : 'google';
+  const outcome = params.get(provider);
   if (!outcome || !OUTCOMES.includes(outcome)) return null;
   return {
     outcome: outcome as CloudflareOutcome,
-    code: params.get('cloudflare_error') ?? '',
+    code: params.get(`${provider}_error`) ?? '',
     collected: params.get('handoff') === '1',
     app: params.get('app') === '1',
   };
@@ -113,6 +120,8 @@ export function collectCloudflareResult(handoff: string, settle: (result: Collec
   fetchImpl?: typeof fetch;
   now?: () => number;
   wait?: (run: () => void, ms: number) => void;
+  /** Told when there will be no answer: the name is unknown, or time ran out. */
+  lost?: () => void;
 } = {}): () => void {
   const fetchImpl = options.fetchImpl ?? ((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init));
   const now = options.now ?? Date.now;
@@ -130,7 +139,7 @@ export function collectCloudflareResult(handoff: string, settle: (result: Collec
         body: JSON.stringify({ handoff }),
       });
       // The name is spent or was never ours. Asking again cannot change that.
-      if (response.status === 404) { stopped = true; return; }
+      if (response.status === 404) { if (!stopped) { stopped = true; options.lost?.(); } return; }
       if (response.ok) {
         const payload = await response.json() as { ready?: boolean; outcome?: string; code?: string; session?: { csrfToken?: string }; token?: string };
         if (payload.ready === true && typeof payload.outcome === 'string' && OUTCOMES.includes(payload.outcome)) {
@@ -149,10 +158,77 @@ export function collectCloudflareResult(handoff: string, settle: (result: Collec
       // blinked. The answer is kept until it is collected, so asking again is
       // the whole of the fix.
     }
-    if (!stopped && now() < giveUpAt) wait(() => void ask(), ASK_EVERY_MS);
+    if (stopped) return;
+    if (now() < giveUpAt) wait(() => void ask(), ASK_EVERY_MS);
+    else { stopped = true; options.lost?.(); }
   };
   void ask();
   return () => { stopped = true; };
+}
+
+/** A sign-in this console started and has not collected yet. */
+export interface WaitingSignIn {
+  /** The name its answer is collected under. */
+  readonly handoff: string;
+  /** Whether it was started from the first-run screen. */
+  readonly setup: boolean;
+  readonly startedAt: number;
+}
+
+export type SignInStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+
+const WAITING_KEY = 'stm-signins-waiting';
+/** The manager holds no more than this many either. */
+const WAITING_LIMIT = 8;
+
+/**
+ * The sign-ins still to be collected, kept where a reload does not lose them.
+ *
+ * The phone app sends the reader to the phone's browser, and Android may take
+ * the console's page away while it is out of sight. The page made again on the
+ * way back had never heard of the sign-in: it was finished, its session was
+ * waiting under a name nobody held any more, and the reader was looking at the
+ * same sign-in screen with nothing on it, however many times they tried.
+ *
+ * `localStorage`, because a page made again is a new tab to `sessionStorage`.
+ * The name is a credential, so it is dropped once spent or once anybody is
+ * signed in, and the manager forgets it after ten minutes regardless.
+ *
+ * More than one, because the button can be pressed again while the first page
+ * is still open in the browser, and either may be the one that is finished.
+ */
+export function waitingSignIns(now: number = Date.now(), storage?: SignInStorage): readonly WaitingSignIn[] {
+  try {
+    const stored: unknown = JSON.parse((storage ?? safeLocalStorage())?.getItem(WAITING_KEY) ?? '[]');
+    return Array.isArray(stored) ? stored.filter((item): item is WaitingSignIn => isWaitingSignIn(item) && now - item.startedAt < ASK_FOR_MS) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function rememberSignIn(signIn: WaitingSignIn, storage?: SignInStorage): void {
+  writeWaiting([...waitingSignIns(signIn.startedAt, storage), signIn].slice(-WAITING_LIMIT), storage);
+}
+
+/** Forget one sign-in, or every one of them once somebody is in. */
+export function forgetSignIn(handoff?: string, storage?: SignInStorage): void {
+  writeWaiting(handoff === undefined ? [] : waitingSignIns(Date.now(), storage).filter((item) => item.handoff !== handoff), storage);
+}
+
+function writeWaiting(waiting: readonly WaitingSignIn[], storage?: SignInStorage): void {
+  try {
+    const store = storage ?? safeLocalStorage();
+    if (waiting.length > 0) store?.setItem(WAITING_KEY, JSON.stringify(waiting));
+    else store?.removeItem(WAITING_KEY);
+  } catch {
+    // Storage walled off: this page still collects, for as long as it lives.
+  }
+}
+
+function isWaitingSignIn(value: unknown): value is WaitingSignIn {
+  if (typeof value !== 'object' || value === null) return false;
+  const item = value as Record<string, unknown>;
+  return typeof item.handoff === 'string' && item.handoff !== '' && typeof item.setup === 'boolean' && typeof item.startedAt === 'number';
 }
 
 /** How often to look at the window, and how long to keep collecting after it goes. */
@@ -245,7 +321,7 @@ export function savePopupsBlocked(blocked: boolean, storage?: PopupStorage): voi
  * In a frame with site data blocked, the property access raises rather than
  * returning null, and this runs on exactly that kind of page.
  */
-function safeLocalStorage(): PopupStorage | undefined {
+function safeLocalStorage(): Storage | undefined {
   try {
     return window.localStorage;
   } catch {

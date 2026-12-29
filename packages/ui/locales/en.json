@@ -95,6 +95,7 @@
     "termsRequired": "The terms have to be accepted to carry on.",
     "alreadyConfigured": "This manager already has a password. Reload the page to sign in.",
     "setupNeeded": "This manager has no password yet. Reload the page to set one.",
+    "noPasswordUseAccount": "This manager has no password. Sign in with {provider} below, then you can set one.",
     "rateLimited": "Too many attempts. Wait a moment and try again.",
     "termsOpen": "Read the {name}"
   },

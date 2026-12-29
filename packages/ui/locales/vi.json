@@ -95,6 +95,7 @@
     "termsRequired": "Cần đồng ý với điều khoản để tiếp tục.",
     "alreadyConfigured": "Trình quản lý này đã có mật khẩu. Hãy tải lại trang để đăng nhập.",
     "setupNeeded": "Trình quản lý này chưa có mật khẩu. Hãy tải lại trang để đặt một mật khẩu.",
+    "noPasswordUseAccount": "Trình quản lý này chưa có mật khẩu. Hãy đăng nhập bằng {provider} ở bên dưới, sau đó bạn đặt được mật khẩu.",
     "rateLimited": "Thử quá nhiều lần. Hãy đợi một lát rồi thử lại.",
     "termsOpen": "Đọc {name}"
   },
