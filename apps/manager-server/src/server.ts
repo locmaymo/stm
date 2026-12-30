@@ -32,7 +32,7 @@ import { BackupError, BackupStore, MAX_ZIP_DIRECTORY_BYTES, type RestoreOptions 
 import { CloudflareConnection, GoogleConnection, R2Error, R2Manager, type R2UpdateInput } from '../../../packages/r2/src/index.js';
 import { CloudflareApiError, CloudflareOAuthError, CloudflareRateLimitError, DEFAULT_SCOPES, PROXY_WORKER_TARGETS, ProxyWorkerManager, type ProxyWorkerTarget } from '../../../packages/cloudflare/src/index.js';
 import { BackupScheduler, syncProfileToR2 } from './r2-scheduler.js';
-import { BackupEventHistory, backupHealth } from './backup-health.js';
+import { backupHealth } from './backup-health.js';
 import { DeviceSync } from './device-sync.js';
 import { fetchSnapshotToLibrary, isProfileEmpty, recoverProfileFromR2, restoreSnapshotInPlace } from './r2-restore.js';
 import { TransferMeter } from './progress.js';
@@ -1005,7 +1005,6 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
    * The bell, and what rings it. Read off the log the manager already writes
    * and off a slow clock for the things nothing logs; see `notifications.ts`.
    */
-  const backupEvents = new BackupEventHistory();
   const readBackupHealth = (): Promise<BackupHealth> => backupHealth({
     profile: async () => profiles.filling
       ? (await profiles.peek()).find((profile) => profile.active) ?? null
@@ -1015,7 +1014,7 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
     localSchedule: () => backups.getSchedule(),
     saving: () => backups.saving,
     cloud: () => r2.getConfig(),
-    events: () => backupEvents.events(),
+    scheduler: () => scheduler.health(),
   });
   const notifications = new NotificationCenter({ paths, locale: env.LANG?.toLowerCase().startsWith('vi') ? 'vi' : 'en' });
   await notifications.load();
@@ -1078,7 +1077,6 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
       }
     });
   }
-  jobs.onLine((line) => backupEvents.onLog(line));
   jobs.onLine((line) => notificationRules.onLog(line));
   jobs.onFinish((job) => notificationRules.onJob(job));
   if (!testRuntime) notificationRules.start();

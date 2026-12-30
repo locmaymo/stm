@@ -1162,6 +1162,7 @@
       "trimmedJunk": "Leaving out {count} file(s) SillyTavern can do without",
       "scheduledSnapshot": "Scheduled local snapshot {name}",
       "scheduleSkipped": "Scheduled backup skipped: {reason}",
+      "scheduleRecovered": "Scheduled backups are working again",
       "r2Synced": "{tier} cloud backup: {chunks} chunk(s) sent, {files} file(s) recorded",
       "r2SnapshotUnreadable": "The last cloud recovery point could not be read, so this run compares against nothing: {reason}",
       "phaseListedObsolete": "Listed the files the backup does not contain in {seconds}s",

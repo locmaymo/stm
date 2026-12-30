@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { logEvent, type BackupContents, type BackupManifest, type Profile, type R2Config } from '../../../packages/contracts/src/index.js';
+import type { BackupContents, BackupManifest, Profile, R2Config } from '../../../packages/contracts/src/index.js';
 import { WAITING_INSTALLATION } from '../../../packages/profiles/src/index.js';
-import { BackupEventHistory, backupHealth, type BackupHealthDeps, type BackupLogEvent } from '../src/backup-health.js';
+import { backupHealth, type BackupHealthDeps } from '../src/backup-health.js';
+import type { SchedulerHealth } from '../src/r2-scheduler.js';
 
 function makeProfile(overrides: Partial<Profile> = {}): Profile {
   return {
@@ -90,6 +91,8 @@ function makeR2Config(overrides: Partial<R2Config> = {}): R2Config {
   };
 }
 
+const CLEAN_SCHEDULER: SchedulerHealth = { failing: null, waiting: null, missing: 0 };
+
 function deps(overrides: Partial<BackupHealthDeps> = {}): BackupHealthDeps {
   return {
     profile: async () => makeProfile(),
@@ -98,7 +101,7 @@ function deps(overrides: Partial<BackupHealthDeps> = {}): BackupHealthDeps {
     localSchedule: async () => ({ intervalMinutes: 30 }),
     saving: () => false,
     cloud: async () => makeR2Config(),
-    events: () => [],
+    scheduler: () => CLEAN_SCHEDULER,
     ...overrides,
   };
 }
@@ -136,13 +139,12 @@ test('reconnect_required is detected from connection state even when config.conf
       lastUploadAt: '2026-09-28T09:00:00.000Z',
       google: { state: 'reconnect_required', email: 'user@example.com', name: 'User', connectedAt: '2026-09-01T00:00:00.000Z', lastError: 'revoked', displacedBy: null, storage: null },
     }),
-    events: () => [{ code: 'r2.cloudSignedOut', timestamp: '2026-09-28T10:00:00.000Z', params: { provider: 'Google Drive' } }],
   }));
   assert.equal(googleHealth.cloud.on, true, 'cloud remains marked on while reconnect is required');
   assert.equal(googleHealth.cloud.lastAt, '2026-09-28T09:00:00.000Z');
   assert.deepEqual(googleHealth.trouble, {
     code: 'reconnect_required',
-    since: '2026-09-28T10:00:00.000Z',
+    since: null,
     detail: 'Google Drive',
   });
 
@@ -176,11 +178,11 @@ test('reconnect_required is detected from connection state even when config.conf
 
 test('trouble priority is reconnect_required > waiting_for_answer > failing > nowhere > incomplete', async () => {
   const incompleteManifest = makeManifest({ createdAt: '2026-09-28T09:00:00.000Z', contents: makeContents(3) });
-  const events: BackupLogEvent[] = [
-    { code: 'backup.awaitingHandover', timestamp: '2026-09-28T09:10:00.000Z', params: { label: 'laptop' } },
-    { code: 'backup.scheduleSkipped', timestamp: '2026-09-28T09:20:00.000Z', params: { reason: 'disk full' } },
-    { code: 'r2.cloudSignedOut', timestamp: '2026-09-28T09:30:00.000Z', params: { provider: 'Google Drive' } },
-  ];
+  const troubledScheduler: SchedulerHealth = {
+    waiting: { since: '2026-09-28T09:10:00.000Z', label: 'laptop' },
+    failing: { since: '2026-09-28T09:20:00.000Z', reason: 'disk full' },
+    missing: 5,
+  };
 
   // 1. reconnect_required wins over everything else.
   const first = await backupHealth(deps({
@@ -191,7 +193,7 @@ test('trouble priority is reconnect_required > waiting_for_answer > failing > no
       configured: false,
       google: { state: 'reconnect_required', email: 'user@example.com', name: null, connectedAt: null, lastError: null, displacedBy: null, storage: null },
     }),
-    events: () => events,
+    scheduler: () => troubledScheduler,
   }));
   assert.equal(first.trouble?.code, 'reconnect_required');
 
@@ -205,7 +207,7 @@ test('trouble priority is reconnect_required > waiting_for_answer > failing > no
       lastUploadAt: null,
       google: { state: 'connected', email: 'user@example.com', name: null, connectedAt: null, lastError: null, displacedBy: null, storage: null },
     }),
-    events: () => events,
+    scheduler: () => troubledScheduler,
   }));
   assert.deepEqual(second.trouble, { code: 'waiting_for_answer', since: '2026-09-28T09:10:00.000Z', detail: 'laptop' });
 
@@ -219,7 +221,7 @@ test('trouble priority is reconnect_required > waiting_for_answer > failing > no
       lastUploadAt: '2026-09-28T08:00:00.000Z',
       google: { state: 'connected', email: 'user@example.com', name: null, connectedAt: null, lastError: null, displacedBy: null, storage: null },
     }),
-    events: () => events,
+    scheduler: () => troubledScheduler,
   }));
   assert.deepEqual(third.trouble, { code: 'failing', since: '2026-09-28T09:20:00.000Z', detail: 'disk full' });
 
@@ -228,91 +230,17 @@ test('trouble priority is reconnect_required > waiting_for_answer > failing > no
     backups: async () => [incompleteManifest],
     saving: () => true,
     cloud: async () => makeR2Config({ enabled: false, configured: false }),
-    events: () => events,
+    scheduler: () => troubledScheduler,
   }));
   assert.deepEqual(fourth.trouble, { code: 'nowhere', since: null, detail: null });
 
-  // 5. incomplete is reported when nothing higher is active.
+  // 5. incomplete takes max(localMissing, cloudMissing) when nothing higher is active.
   const fifth = await backupHealth(deps({
     backups: async () => [incompleteManifest],
-    events: () => [],
+    cloud: async () => makeR2Config({ lastUploadAt: '2026-09-28T09:30:00.000Z' }),
+    scheduler: () => ({ failing: null, waiting: null, missing: 5 }),
   }));
-  assert.deepEqual(fifth.trouble, { code: 'incomplete', since: '2026-09-28T09:00:00.000Z', detail: '3' });
-});
-
-test('a local snapshot succeeding does not clear a cloud failure, while r2Synced does', async () => {
-  const cloudConfig = makeR2Config({
-    mode: 'keys',
-    enabled: true,
-    configured: true,
-    endpoint: 'https://r2.example',
-    bucket: 'stm',
-    lastUploadAt: '2026-09-28T08:00:00.000Z',
-  });
-
-  // Tick 1: local ZIP succeeds, cloud fails (scheduleSkipped).
-  // Tick 2: local ZIP succeeds again, cloud fails with the same reason (suppressed by lastSkip).
-  const stillFailing = await backupHealth(deps({
-    cloud: async () => cloudConfig,
-    events: () => [
-      { code: 'backup.scheduledSnapshot', timestamp: '2026-09-28T09:00:00.000Z' },
-      { code: 'backup.scheduleSkipped', timestamp: '2026-09-28T09:00:05.000Z', params: { reason: 'storage ceiling' } },
-      { code: 'backup.scheduledSnapshot', timestamp: '2026-09-28T09:30:00.000Z' },
-    ],
-  }));
-  assert.deepEqual(stillFailing.trouble, {
-    code: 'failing',
-    since: '2026-09-28T09:00:05.000Z',
-    detail: 'storage ceiling',
-  });
-
-  // Once cloud sync succeeds, failing is cleared.
-  const recovered = await backupHealth(deps({
-    cloud: async () => cloudConfig,
-    events: () => [
-      { code: 'backup.scheduleSkipped', timestamp: '2026-09-28T09:00:05.000Z', params: { reason: 'storage ceiling' } },
-      { code: 'backup.scheduledSnapshot', timestamp: '2026-09-28T09:30:00.000Z' },
-      { code: 'backup.r2Synced', timestamp: '2026-09-28T09:35:00.000Z' },
-    ],
-  }));
-  assert.equal(recovered.trouble, null);
-
-  // Without cloud backup, a local scheduledSnapshot DOES clear failing.
-  const localRecovered = await backupHealth(deps({
-    cloud: async () => makeR2Config({ enabled: false, configured: false }),
-    events: () => [
-      { code: 'backup.scheduleSkipped', timestamp: '2026-09-28T09:00:05.000Z', params: { reason: 'disk full' } },
-      { code: 'backup.scheduledSnapshot', timestamp: '2026-09-28T09:30:00.000Z' },
-    ],
-  }));
-  assert.equal(localRecovered.trouble, null);
-});
-
-test('waiting_for_answer survives local snapshots and clears on r2Synced', async () => {
-  const cloudConfig = makeR2Config({
-    mode: 'keys',
-    enabled: true,
-    configured: true,
-    lastUploadAt: null,
-  });
-
-  const waiting = await backupHealth(deps({
-    cloud: async () => cloudConfig,
-    events: () => [
-      { code: 'backup.awaitingHandover', timestamp: '2026-09-28T09:00:00.000Z', params: { label: 'desktop' } },
-      { code: 'backup.scheduledSnapshot', timestamp: '2026-09-28T09:00:02.000Z' },
-    ],
-  }));
-  assert.deepEqual(waiting.trouble, { code: 'waiting_for_answer', since: '2026-09-28T09:00:00.000Z', detail: 'desktop' });
-
-  const resolved = await backupHealth(deps({
-    cloud: async () => cloudConfig,
-    events: () => [
-      { code: 'backup.awaitingHandover', timestamp: '2026-09-28T09:00:00.000Z', params: { label: 'desktop' } },
-      { code: 'backup.r2Synced', timestamp: '2026-09-28T09:05:00.000Z' },
-    ],
-  }));
-  assert.equal(resolved.trouble, null);
+  assert.deepEqual(fifth.trouble, { code: 'incomplete', since: '2026-09-28T09:30:00.000Z', detail: '5' });
 });
 
 test('nowhere fires when saver mode or interval 0 turns local off without cloud, but not before data exists', async () => {
@@ -335,15 +263,30 @@ test('nowhere fires when saver mode or interval 0 turns local off without cloud,
   assert.equal(emptyProfile.trouble, null);
 });
 
-test('incomplete reports the newest missing count while lastAt points to the newest good backup', async () => {
-  const result = await backupHealth(deps({
+test('incomplete uses max(local, cloud) missing files while local.lastAt points to the newest good backup', async () => {
+  const localOnly = await backupHealth(deps({
     backups: async () => [
       makeManifest({ id: 'old-good', createdAt: '2026-09-28T08:00:00.000Z' }),
       makeManifest({ id: 'newer-incomplete', createdAt: '2026-09-28T10:00:00.000Z', contents: makeContents(4) }),
     ],
   }));
-  assert.equal(result.local.lastAt, '2026-09-28T08:00:00.000Z');
-  assert.deepEqual(result.trouble, { code: 'incomplete', since: '2026-09-28T10:00:00.000Z', detail: '4' });
+  assert.equal(localOnly.local.lastAt, '2026-09-28T08:00:00.000Z');
+  assert.deepEqual(localOnly.trouble, { code: 'incomplete', since: '2026-09-28T10:00:00.000Z', detail: '4' });
+
+  const cloudOnly = await backupHealth(deps({
+    backups: async () => [
+      makeManifest({ id: 'good', createdAt: '2026-09-28T09:00:00.000Z', contents: makeContents(0) }),
+    ],
+    cloud: async () => makeR2Config({
+      mode: 'keys',
+      enabled: true,
+      configured: true,
+      lastUploadAt: '2026-09-28T10:05:00.000Z',
+    }),
+    scheduler: () => ({ failing: null, waiting: null, missing: 2 }),
+  }));
+  assert.equal(cloudOnly.local.lastAt, '2026-09-28T09:00:00.000Z');
+  assert.deepEqual(cloudOnly.trouble, { code: 'incomplete', since: '2026-09-28T10:05:00.000Z', detail: '2' });
 
   const noneGood = await backupHealth(deps({
     backups: async () => [
@@ -361,27 +304,4 @@ test('incomplete reports the newest missing count while lastAt points to the new
   }));
   assert.equal(fixed.local.lastAt, '2026-09-28T10:00:00.000Z');
   assert.equal(fixed.trouble, null);
-});
-
-test('BackupEventHistory preserves the start of a failure streak across repeated local snapshots and resets on r2Synced', () => {
-  let clock = Date.parse('2026-09-28T10:00:00.000Z');
-  const history = new BackupEventHistory(() => new Date(clock));
-  history.onLog(logEvent('backup.scheduleSkipped', 'skipped', { reason: 'first' }));
-  clock += 60_000;
-  history.onLog(logEvent('backup.scheduleSkipped', 'skipped', { reason: 'second' }));
-  clock += 60_000;
-  history.onLog(logEvent('backup.scheduleSkipped', 'skipped', { reason: 'third' }));
-  for (let count = 0; count < 50; count += 1) {
-    clock += 60_000;
-    history.onLog(logEvent('backup.scheduledSnapshot', 'local ok', { name: `snap-${count}.zip` }));
-  }
-  assert.equal(history.events().length, 3);
-  assert.equal(history.events()[0]?.timestamp, '2026-09-28T10:00:00.000Z');
-  assert.equal(history.events()[1]?.params?.reason, 'third');
-  assert.equal(history.events()[2]?.code, 'backup.scheduledSnapshot');
-
-  clock += 60_000;
-  history.onLog(logEvent('backup.r2Synced', 'synced', { tier: 'hot', chunks: 1, files: 1 }));
-  assert.equal(history.events().length, 1);
-  assert.equal(history.events()[0]?.code, 'backup.r2Synced');
 });

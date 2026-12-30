@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isLogEvent, type LogLine } from '../../../packages/contracts/src/index.js';
 import type { BackupStore } from '../../../packages/backup/src/index.js';
 import type { ProfileStore } from '../../../packages/profiles/src/index.js';
 import type { R2Manager } from '../../../packages/r2/src/index.js';
@@ -225,4 +226,128 @@ test('a bucket that is off is not written to at all', async () => {
 
   await scheduler.tick();
   assert.equal(saves, 0);
+});
+
+test('failing tracks the first failure timestamp across reason changes and clears on a clean no-op tick with one recovery event', async () => {
+  let clock = Date.parse('2026-09-28T10:00:00.000Z');
+  let failWith: string | null = 'network down';
+  const events: Array<{ code: string; reason?: string }> = [];
+  const backups = {
+    isOperationRunning: () => false,
+    pruneCreated: async () => 0,
+    fingerprint: async () => {
+      if (failWith) throw new Error(failWith);
+      return 'unchanged';
+    },
+    getSchedule: async () => ({ intervalMinutes: 0 }),
+    list: async () => [],
+  } as unknown as BackupStore;
+  const profiles = { getActive: async () => ({ id: 'p1', name: 'Main', dataPath: tmpdir() }) } as unknown as ProfileStore;
+  const r2 = {
+    getConfig: async () => ({ enabled: true, configured: true, schedule: { hotIntervalMinutes: 5 }, lastFingerprint: 'unchanged' }),
+    neverUploaded: async () => false,
+    coldDue: async () => false,
+    syncMetricsFile: async () => null,
+    pruneDue: async () => false,
+    reconcileDue: async () => false,
+  } as unknown as R2Manager;
+  const instance = new BackupScheduler({
+    backups,
+    profiles,
+    r2,
+    now: () => new Date(clock),
+    logger: (line: LogLine) => {
+      if (isLogEvent(line)) events.push({ code: line.code, ...(line.params?.reason !== undefined ? { reason: String(line.params.reason) } : {}) });
+    },
+  });
+
+  assert.deepEqual(instance.health(), { failing: null, waiting: null, missing: 0 });
+
+  // First failure starts the streak.
+  await instance.tick();
+  assert.deepEqual(instance.health().failing, { since: '2026-09-28T10:00:00.000Z', reason: 'network down' });
+
+  // Same reason repeated: suppressed in logs, same since.
+  clock += 60_000;
+  await instance.tick();
+  assert.deepEqual(instance.health().failing, { since: '2026-09-28T10:00:00.000Z', reason: 'network down' });
+
+  // Reason changes mid-streak: keeps original since and updates reason.
+  clock += 60_000;
+  failWith = 'storage ceiling';
+  await instance.tick();
+  assert.deepEqual(instance.health().failing, { since: '2026-09-28T10:00:00.000Z', reason: 'storage ceiling' });
+
+  // Next tick succeeds with nothing changed to upload: clears failing and logs recovery once.
+  clock += 60_000;
+  failWith = null;
+  await instance.tick();
+  assert.equal(instance.health().failing, null);
+
+  // Another clean tick emits no second recovery event.
+  clock += 60_000;
+  await instance.tick();
+  assert.equal(instance.health().failing, null);
+
+  assert.deepEqual(events, [
+    { code: 'backup.scheduleSkipped', reason: 'network down' },
+    { code: 'backup.scheduleSkipped', reason: 'storage ceiling' },
+    { code: 'backup.scheduleRecovered' },
+  ]);
+});
+
+test('handover wait is tracked separately from failures and clears once answered', async () => {
+  let clock = Date.parse('2026-09-28T10:00:00.000Z');
+  let pending: string | null = 'laptop';
+  let localFails = false;
+  const codes: string[] = [];
+  const backups = {
+    isOperationRunning: () => false,
+    pruneCreated: async () => 0,
+    fingerprint: async () => 'changed',
+    getSchedule: async () => ({ intervalMinutes: 60 }),
+    list: async () => [],
+    create: async () => {
+      if (localFails) throw new Error('disk full');
+      return { name: 'auto.zip' };
+    },
+  } as unknown as BackupStore;
+  const profiles = { getActive: async () => ({ id: 'p1', name: 'Main', dataPath: tmpdir() }) } as unknown as ProfileStore;
+  const r2 = {
+    getConfig: async () => ({ enabled: true, configured: true, schedule: { hotIntervalMinutes: 5 }, lastFingerprint: 'changed' }),
+    neverUploaded: async () => true,
+    coldDue: async () => false,
+    syncMetricsFile: async () => null,
+    pruneDue: async () => false,
+    reconcileDue: async () => false,
+  } as unknown as R2Manager;
+  const instance = new BackupScheduler({
+    backups,
+    profiles,
+    r2,
+    now: () => new Date(clock),
+    handoverPending: async () => pending,
+    logger: (line: LogLine) => { if (isLogEvent(line)) codes.push(line.code); },
+  });
+
+  await instance.tick();
+  assert.deepEqual(instance.health().waiting, { since: '2026-09-28T10:00:00.000Z', label: 'laptop' });
+  assert.equal(instance.health().failing, null);
+
+  // Local backup failing does not overwrite waiting or re-log awaitingHandover.
+  clock += 60_000;
+  localFails = true;
+  await instance.tick();
+  assert.deepEqual(instance.health().waiting, { since: '2026-09-28T10:00:00.000Z', label: 'laptop' });
+  assert.deepEqual(instance.health().failing, { since: '2026-09-28T10:01:00.000Z', reason: 'disk full' });
+
+  // Once handover recheck runs and returns null, waiting clears and recovery logs when local succeeds.
+  clock += 3 * 60_000;
+  pending = null;
+  localFails = false;
+  await instance.tick();
+  assert.equal(instance.health().waiting, null);
+  assert.equal(instance.health().failing, null);
+  assert.equal(codes.filter((code) => code === 'backup.awaitingHandover').length, 1);
+  assert.equal(codes.filter((code) => code === 'backup.scheduleRecovered').length, 1);
 });

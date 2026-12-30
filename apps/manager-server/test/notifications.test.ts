@@ -3,8 +3,13 @@ import assert from 'node:assert/strict';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { logEvent, type BackupHealth, type Job, type ManagerNotification } from '../../../packages/contracts/src/index.js';
+import { logEvent, type BackupHealth, type Job, type ManagerNotification, type R2Config } from '../../../packages/contracts/src/index.js';
 import { getPlatformPaths } from '../../../packages/platform/src/index.js';
+import type { BackupStore } from '../../../packages/backup/src/index.js';
+import type { ProfileStore } from '../../../packages/profiles/src/index.js';
+import type { R2Manager } from '../../../packages/r2/src/index.js';
+import { backupHealth } from '../src/backup-health.js';
+import { BackupScheduler } from '../src/r2-scheduler.js';
 import { NotificationCenter, NotificationRules, renderNotification, type NotificationRulesDeps } from '../src/notifications.js';
 
 async function center(now: () => Date = () => new Date('2026-09-28T10:00:00.000Z')): Promise<{ center: NotificationCenter; paths: ReturnType<typeof getPlatformPaths> }> {
@@ -72,8 +77,9 @@ test('what the manager logs rings the bell, and backups working again is said on
   watch.onLog(logEvent('sillytavern.exited', '[sillytavern] exited on its own (code 1)', { detail: 'code 1' }));
   watch.onLog(logEvent('backup.scheduleSkipped', '[backup] scheduled backup skipped: disk full', { reason: 'disk full' }));
   watch.onLog(logEvent('backup.scheduleSkipped', '[backup] scheduled backup skipped: bucket gone', { reason: 'bucket gone' }));
+  watch.onLog(logEvent('backup.scheduledSnapshot', '[backup] snapshot', { name: 'a.zip' }));
   watch.onLog(logEvent('backup.r2Synced', '[backup] synced', { tier: 'hot', chunks: 1, files: 1 }));
-  watch.onLog(logEvent('backup.r2Synced', '[backup] synced', { tier: 'hot', chunks: 1, files: 1 }));
+  watch.onLog(logEvent('backup.scheduleRecovered', '[backup] scheduled backups are working again'));
   watch.onLog('a plain line from SillyTavern itself');
   await settle();
   const kinds = (await bell.list()).items.map((item) => item.kind).reverse();
@@ -211,7 +217,7 @@ test('cloud sign-out notifies immediately, reminds every 24h while unresolved, a
   assert.equal((await restartedBell.list()).items.length, 2);
 });
 
-test('backupFailed repeats every 24h via look(), and a local snapshot alone does not claim recovery when cloud is failing', async () => {
+test('backupFailed repeats every 24h via look(), and recovery fires only on backup.scheduleRecovered', async () => {
   let clock = Date.parse('2026-09-28T10:00:00.000Z');
   const { center: bell } = await center(() => new Date(clock));
   let health: BackupHealth = {
@@ -226,7 +232,7 @@ test('backupFailed repeats every 24h via look(), and a local snapshot alone does
 
   watch.onLog(logEvent('backup.scheduleSkipped', 'skipped', { reason: 'storage ceiling' }));
   await settle();
-  // Local ZIP succeeds while cloud is still failing: must not say backupRecovered.
+  // Local ZIP alone does not claim recovery.
   watch.onLog(logEvent('backup.scheduledSnapshot', 'local ok', { name: 'a.zip' }));
   await settle();
   assert.deepEqual((await bell.list()).items.map((item) => item.kind), ['backupFailed']);
@@ -244,9 +250,9 @@ test('backupFailed repeats every 24h via look(), and a local snapshot alone does
   assert.equal(items[0]?.kind, 'backupFailed');
   assert.equal(items[0]?.params?.reason, 'storage ceiling');
 
-  // Once cloud sync succeeds, backupRecovered fires.
+  // Once the scheduler finishes a clean tick, backup.scheduleRecovered rings backupRecovered.
   health = { ...health, trouble: null };
-  watch.onLog(logEvent('backup.r2Synced', 'synced', { tier: 'hot', chunks: 1, files: 1 }));
+  watch.onLog(logEvent('backup.scheduleRecovered', 'recovered'));
   await settle();
   assert.equal((await bell.list()).items[0]?.kind, 'backupRecovered');
 });
@@ -297,4 +303,115 @@ test('backupIncomplete warns with file count at most every 24h, and backupNowher
   clock += 24 * 60 * 60 * 1000;
   await restartedWatch.look();
   assert.equal((await afterRestart.list()).items.filter((item) => item.kind === 'backupNowhere').length, 2);
+});
+
+test('a network failure followed by a clean no-op tick clears health and emits exactly one backupRecovered', async () => {
+  let clock = Date.parse('2026-09-28T10:00:00.000Z');
+  const { center: bell } = await center(() => new Date(clock));
+  let offline = true;
+  const r2Config = {
+    mode: 'keys',
+    cloudflare: null,
+    google: null,
+    enabled: true,
+    endpoint: 'https://r2.example',
+    bucket: 'stm',
+    environmentFields: [],
+    configured: true,
+    lastUploadAt: '2026-09-28T09:00:00.000Z',
+    transfer: null,
+    accessKeyIdMasked: null,
+    secretAccessKeyConfigured: true,
+    schedule: { hotIntervalMinutes: 5, coldIntervalHours: 6, reconcileIntervalHours: 24 },
+    retention: { keepRecent: 24, keepDaily: 30, keepWeekly: 0 },
+    limits: { maxStorageBytes: 8_000_000_000, maxWriteOperations: 800_000, maxReadOperations: 8_000_000 },
+    usage: {
+      storageBytes: 0,
+      blobCount: 0,
+      snapshotCount: 0,
+      writeOperations: 0,
+      readOperations: 0,
+      periodStartedAt: '2026-09-01T00:00:00.000Z',
+      legacyObjectCount: 0,
+      legacyBytes: 0,
+      lastReconciledAt: null,
+    },
+    lastFingerprint: 'unchanged',
+    lastRecovery: null,
+    owner: null,
+    sync: null,
+  } as R2Config;
+  const profile = {
+    id: 'p1',
+    name: 'Main',
+    installationId: 'install-1',
+    runtimePath: '/runtime',
+    configPath: '/runtime/config.yaml',
+    dataPath: tmpdir(),
+    layout: 'data' as const,
+    active: true,
+    createdAt: '2026-09-01T00:00:00.000Z',
+    updatedAt: '2026-09-01T00:00:00.000Z',
+    activatedAt: '2026-09-01T00:00:00.000Z',
+  };
+  const backups = {
+    isOperationRunning: () => false,
+    pruneCreated: async () => 0,
+    fingerprint: async () => 'unchanged',
+    getSchedule: async () => ({ intervalMinutes: 0 }),
+    list: async () => [],
+  } as unknown as BackupStore;
+  const profiles = { getActive: async () => profile } as unknown as ProfileStore;
+  const r2 = {
+    getConfig: async () => r2Config,
+    neverUploaded: async () => false,
+    coldDue: async () => {
+      if (offline) throw new Error('network unreachable');
+      return false;
+    },
+    syncMetricsFile: async () => null,
+    pruneDue: async () => false,
+    reconcileDue: async () => false,
+  } as unknown as R2Manager;
+
+  const watch = rules(bell, { now: () => new Date(clock) });
+  const scheduler = new BackupScheduler({
+    backups,
+    profiles,
+    r2,
+    now: () => new Date(clock),
+    logger: (line) => watch.onLog(line),
+  });
+  const readHealth = () => backupHealth({
+    profile: async () => profile,
+    hasData: async () => true,
+    backups: async () => [],
+    localSchedule: async () => ({ intervalMinutes: 0 }),
+    saving: () => false,
+    cloud: async () => r2Config,
+    scheduler: () => scheduler.health(),
+  });
+
+  // Network failure on tick 1 & tick 2.
+  await scheduler.tick();
+  clock += 60_000;
+  await scheduler.tick();
+  await settle();
+  assert.deepEqual((await readHealth()).trouble, {
+    code: 'failing',
+    since: '2026-09-28T10:00:00.000Z',
+    detail: 'network unreachable',
+  });
+
+  // Network comes back on tick 3, nothing changed so nothing is uploaded; tick 4 is also clean.
+  offline = false;
+  clock += 60_000;
+  await scheduler.tick();
+  clock += 60_000;
+  await scheduler.tick();
+  await settle();
+
+  assert.equal((await readHealth()).trouble, null);
+  const kinds = (await bell.list()).items.map((item) => item.kind).reverse();
+  assert.deepEqual(kinds, ['backupFailed', 'backupRecovered']);
 });

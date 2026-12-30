@@ -303,7 +303,6 @@ export interface NotificationRulesDeps {
 export class NotificationRules {
   private readonly deps: NotificationRulesDeps;
   private readonly tunnelGraceMs: number;
-  private backupFailing = false;
   private tunnelTimer: NodeJS.Timeout | null = null;
   private clock: NodeJS.Timeout | null = null;
 
@@ -344,29 +343,11 @@ export class NotificationRules {
       case 'backup.scheduleSkipped':
         // The scheduler suppresses repeated identical reasons; look() reminds
         // every 24 hours while the failure persists, sharing this dedupe key.
-        this.backupFailing = true;
         say('backupFailed', 'error', { dedupeKey: 'backupFailed', dedupeMs: 24 * HOUR });
         break;
-      case 'backup.scheduledSnapshot':
-        if (this.backupFailing) {
-          if (this.deps.backupHealth) {
-            void this.deps.backupHealth().then((health) => {
-              if (this.backupFailing && health.trouble?.code !== 'failing') {
-                this.backupFailing = false;
-                say('backupRecovered', 'success', { params: {} });
-              }
-            }).catch(() => undefined);
-          } else {
-            this.backupFailing = false;
-            say('backupRecovered', 'success', { params: {} });
-          }
-        }
-        break;
-      case 'backup.r2Synced':
-        if (this.backupFailing) {
-          this.backupFailing = false;
-          say('backupRecovered', 'success', { params: {} });
-        }
+      case 'backup.scheduleRecovered':
+        // Paired with the failure above: a network that comes and goes is one of each a day.
+        say('backupRecovered', 'success', { params: {}, dedupeKey: 'backupRecovered', dedupeMs: 24 * HOUR });
         break;
       case 'r2.cloudSignedOut':
         say('cloudSignedOut', 'error', { dedupeKey: 'cloudSignedOut', dedupeMs: 24 * HOUR });

@@ -1162,6 +1162,7 @@
       "trimmedJunk": "Bỏ qua {count} tệp mà SillyTavern không cần",
       "scheduledSnapshot": "Bản sao lưu cục bộ theo lịch {name}",
       "scheduleSkipped": "Bỏ qua sao lưu theo lịch: {reason}",
+      "scheduleRecovered": "Sao lưu theo lịch đã chạy lại bình thường",
       "r2Synced": "Sao lưu đám mây {tier}: đã gửi {chunks} khối, ghi nhận {files} tệp",
       "r2SnapshotUnreadable": "Không đọc được điểm khôi phục gần nhất trên đám mây, nên lần này không có gì để so sánh: {reason}",
       "phaseListedObsolete": "Đã liệt kê các tệp không có trong bản sao lưu trong {seconds}s",

@@ -107,6 +107,13 @@ const SHARED_HOT_INTERVAL_MINUTES = 1;
  */
 const HANDOVER_RECHECK_MS = 2 * 60 * 1000;
 
+/** Live state reported by the scheduler so health does not guess from logs. */
+export interface SchedulerHealth {
+  readonly failing: { readonly since: string; readonly reason: string } | null;
+  readonly waiting: { readonly since: string; readonly label: string } | null;
+  readonly missing: number;
+}
+
 /** Small, bounded scheduler. It only runs after the manager is ready and never blocks requests. */
 export class BackupScheduler {
   private readonly backups: BackupStore;
@@ -119,14 +126,17 @@ export class BackupScheduler {
   private running = false;
   private reportedBusy = false;
   /**
-   * The last reason a tick gave up, so a standing one is said once.
+   * Current standing failure streak, if the last tick threw.
    *
-   * Every minute is often enough that a reason which is not going to change on
-   * its own - another machine holds the bucket, the ceiling is reached, the
-   * network is down - fills the log with itself and buries the lines somebody
-   * is reading it for.
+   * Holds the first failure's timestamp (`since`) and the latest reason so
+   * repeated identical reasons are logged once while health reports how long
+   * backups have been failing.
    */
-  private lastSkip: string | null = null;
+  private failingState: { readonly since: string; readonly reason: string } | null = null;
+  /** Standing handover wait, kept separate from failures so neither masks the other. */
+  private waitingState: { readonly since: string; readonly label: string } | null = null;
+  /** Missing file count from the newest cloud backup, recorded when cloud sync reports it. */
+  private lastCloudMissing = 0;
   /** When the frequent tier last went up, so its clock survives a tick that did nothing. */
   private lastHotUploadAt: number | null = null;
   /** The same, for the usage log, which now has a clock rather than a tier. */
@@ -208,6 +218,25 @@ export class BackupScheduler {
     this.timer.unref();
   }
 
+  /** What the scheduler knows about its own standing trouble and newest cloud missing count. */
+  public health(): SchedulerHealth {
+    return {
+      failing: this.failingState ? { ...this.failingState } : null,
+      waiting: this.waitingState ? { ...this.waitingState } : null,
+      missing: this.lastCloudMissing,
+    };
+  }
+
+  private recordCloudMissing(count: number): void {
+    this.lastCloudMissing = Math.max(0, Math.floor(count));
+  }
+
+  private clearFailure(): void {
+    if (!this.failingState) return;
+    this.failingState = null;
+    this.logger(logEvent('backup.scheduleRecovered', '[backup] scheduled backups are working again'));
+  }
+
   public async tick(): Promise<void> {
     if (this.running) return;
     if (this.backups.isOperationRunning()) {
@@ -261,6 +290,7 @@ export class BackupScheduler {
       // A device on the line has its answer: what it holds is the line's, and
       // the setup another machine left here is not a question it is waiting on.
       const waiting = sharing === null ? await this.waitingOnHandover(config) : false;
+      if (!waiting) this.waitingState = null;
       if (config.enabled && config.configured && (sharing === 'ready' || sharing === 'catching_up')) {
         await this.sharing?.watch();
         // Looking may be what found another device ahead.
@@ -301,27 +331,28 @@ export class BackupScheduler {
        * recovery point there, and the machine that is about to install and
        * recover would be given back an empty profile.
        */
-      if (!profile || isWaitingProfile(profile)) return;
-      /*
-       * A profile whose data is not where it is recorded is not an empty one.
-       *
-       * The directory is gone, or not reachable from here: storage that has
-       * not come up, or a manager that looked for it in the wrong place. A
-       * copy taken now is a ZIP with nothing in it, written as the newest
-       * backup - the one a restore reaches for first.
-       */
-      if (!await lstat(profile.dataPath).then(() => true, () => false)) throw new Error(`the profile's data is not at ${profile.dataPath}, so there is nothing to copy from there`);
-      // Safety copies expire on a clock, not only when something new is written.
-      await this.backups.pruneCreated(profile.id);
-      const fingerprint = await this.backups.fingerprint(profile);
-      await this.runLocalSnapshot(profile, fingerprint, (await this.backups.getSchedule()).intervalMinutes);
-      if (!remote) return;
-      await this.runRemoteSync(profile, fingerprint, config);
-      this.lastSkip = null;
+      if (profile && !isWaitingProfile(profile)) {
+        /*
+         * A profile whose data is not where it is recorded is not an empty one.
+         *
+         * The directory is gone, or not reachable from here: storage that has
+         * not come up, or a manager that looked for it in the wrong place. A
+         * copy taken now is a ZIP with nothing in it, written as the newest
+         * backup - the one a restore reaches for first.
+         */
+        if (!await lstat(profile.dataPath).then(() => true, () => false)) throw new Error(`the profile's data is not at ${profile.dataPath}, so there is nothing to copy from there`);
+        // Safety copies expire on a clock, not only when something new is written.
+        await this.backups.pruneCreated(profile.id);
+        const fingerprint = await this.backups.fingerprint(profile);
+        await this.runLocalSnapshot(profile, fingerprint, (await this.backups.getSchedule()).intervalMinutes);
+        if (remote) await this.runRemoteSync(profile, fingerprint, config);
+      }
+      this.clearFailure();
     } catch (error: unknown) {
       const reason = error instanceof Error ? error.message : 'unknown error';
-      if (reason !== this.lastSkip) {
-        this.lastSkip = reason;
+      const previous = this.failingState;
+      this.failingState = { since: previous?.since ?? this.now().toISOString(), reason };
+      if (reason !== previous?.reason) {
         this.logger(logEvent('backup.scheduleSkipped', `[backup] scheduled backup skipped: ${reason}`, { reason }));
       }
     } finally {
@@ -375,8 +406,9 @@ export class BackupScheduler {
     }
     const label = this.handover.label;
     if (label === null) return false;
-    if (this.lastSkip !== label) {
-      this.lastSkip = label;
+    const previous = this.waitingState;
+    this.waitingState = { since: previous?.since ?? this.now().toISOString(), label };
+    if (previous?.label !== label) {
       this.logger(logEvent('backup.awaitingHandover', `[backup] nothing is being sent to this account yet: it holds the setup of ${label}, and this machine is waiting to be told whether to bring it back`, { label }));
     }
     return true;
