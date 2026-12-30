@@ -10,6 +10,8 @@
 .stm button:disabled { cursor: default; opacity: .5; }
 .stm .switch[aria-busy] { opacity: 1; }
 .stm button:focus-visible, .stm input:focus-visible, .stm textarea:focus-visible, .stm a:focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
+/* Takes the focus when it opens so the keyboard starts inside it; it is not a control itself. */
+.sheet:focus { outline: none; }
 .stm h1, .stm h2, .stm p { margin: 0; }
 .stm h1 { font-size: 24px; font-weight: 700; letter-spacing: -.02em; }
 .stm h1.h-small { font-size: 20px; }
@@ -34,6 +36,7 @@
 .stm .line { display: flex; align-items: center; gap: 10px; }
 .stm .half { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .stm .thirds { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.stm .page > .line:first-child { min-height: 44px; }
 .stm .two { display: flex; flex-direction: column; gap: 14px; }
 .stm .page { display: flex; flex-direction: column; gap: 14px; width: 100%; margin: 0 auto; padding: 18px 16px 28px; }
 .stm .screen { flex: 1; min-width: 0; padding-bottom: calc(64px + env(safe-area-inset-bottom)); }

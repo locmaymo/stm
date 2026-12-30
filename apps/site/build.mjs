@@ -1,6 +1,7 @@
 import { cp, mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 import process from 'node:process';
 import { homePage } from './src/pages/home.mjs';
 import { docsPage } from './src/pages/docs.mjs';
@@ -104,13 +105,22 @@ async function copyBrandAssets() {
   }
 }
 
+/** Where the typeface is installed, which in a git worktree is not this folder's own node_modules. */
+function fontFiles() {
+  try {
+    return join(dirname(createRequire(import.meta.url).resolve('@fontsource-variable/noto-sans/package.json')), 'files');
+  } catch {
+    throw new Error('Missing the site typeface. Run npm ci before building the site.');
+  }
+}
+
 /**
  * Two subsets of the panel's typeface, so the site is set in the same face as
  * the application it documents without carrying the other seven scripts that
  * package ships. Latin covers the English pages; Vietnamese covers the tones.
  */
 async function copyFonts() {
-  const source = join(repository, 'node_modules', '@fontsource-variable', 'noto-sans', 'files');
+  const source = fontFiles();
   const wanted = [
     ['noto-sans-latin-wght-normal.woff2', 'noto-sans-latin.woff2'],
     ['noto-sans-vietnamese-wght-normal.woff2', 'noto-sans-vietnamese.woff2'],

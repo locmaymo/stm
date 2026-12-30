@@ -119,7 +119,7 @@ export const home = {
           points: [
             'Compare chat and character counts before anything changes',
             'Turn on Also keep current chats to merge without losing messages',
-            'Previous data is kept so you can tap Undo anytime',
+            'Previous data is kept for up to 7 days, so you can tap Undo',
             'Skip extra files like thumbnails and caches when space is tight',
           ],
           shot: 'f-restore',
@@ -288,7 +288,7 @@ export const home = {
           points: [
             'So sánh số chat, nhân vật và dung lượng trước khi áp dụng',
             'Bật Giữ thêm chat đang có để gộp mà không mất tin nhắn',
-            'Luôn giữ bản cũ để bạn bấm Hoàn tác bất cứ lúc nào',
+            'Giữ bản cũ tối đa 7 ngày để bạn bấm Hoàn tác',
             'Có tuỳ chọn Bỏ tệp rác (ảnh thu nhỏ, bộ nhớ đệm) khi máy ít chỗ trống',
           ],
           shot: 'f-restore',
