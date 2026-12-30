@@ -216,26 +216,22 @@ export async function applyManagerSettings(deps: ManagerSettingsDeps, record: Ma
   readonly schedules: boolean;
   readonly ports: { readonly manager: number; readonly access: number };
   /**
-   * Leave the console's password alone if one is set by the time it would be
-   * written. For the restore nobody asked for; see `restoreFromBucketIfBlank`.
+   * True when the manager runs inside its own app (STM_APP_TOKEN), where
+   * cloud restore must not add a console password.
    */
-  readonly keepManagerPassword?: boolean;
+  readonly isApp?: boolean;
 }): Promise<ApplyManagerSettingsResult> {
   const logger: LogSink = deps.logger ?? ((line) => console.log(logLineText(line)));
   const applied: string[] = [];
   const skipped: string[] = [];
 
   if (wanted.passwords) {
-    if (record.adminPasswordHash && wanted.keepManagerPassword) {
-      // Only into a console that still has none, decided at the moment of
-      // writing rather than when the restore began.
+    // Never overwrite a running machine's STM password, and never adopt one
+    // into an app installation that enters passwordless. Only a non-app
+    // machine with no password yet adopts the cloud password.
+    if (record.adminPasswordHash && !wanted.isApp) {
       const saved = await deps.store.saveAdminPassword(record.adminPasswordHash, (await deps.store.getPersisted()).setupAcceptedAt ?? undefined);
       (saved ? applied : skipped).push('managerPassword');
-    } else if (record.adminPasswordHash) {
-      // The console's own door, set whether or not this machine already has
-      // one: a machine restoring settings may be in either state.
-      await deps.store.setAdminPassword(record.adminPasswordHash);
-      applied.push('managerPassword');
     } else skipped.push('managerPassword');
     if (record.accessPasswordHash) {
       await deps.store.setAccessPassword(record.accessPasswordHash, record.accessPasscode);
@@ -333,24 +329,19 @@ export async function applyManagerSettings(deps: ManagerSettingsDeps, record: Ma
  * signing in to it; the passwords go back only where none is set, so a sign-in
  * cannot quietly replace the password somebody is using.
  */
-export async function restoreFromBucketIfBlank(deps: ManagerSettingsDeps, options: { readonly ports: { readonly manager: number; readonly access: number } }): Promise<{ readonly applied: readonly string[]; readonly record: ManagerSettingsRecord } | null> {
+export async function restoreFromBucketIfBlank(deps: ManagerSettingsDeps, options: { readonly ports: { readonly manager: number; readonly access: number }; readonly isApp?: boolean }): Promise<{ readonly applied: readonly string[]; readonly record: ManagerSettingsRecord } | null> {
   const logger: LogSink = deps.logger ?? ((line) => console.log(logLineText(line)));
   const state = await deps.store.getPersisted();
   const record = await foreignManagerSettings(deps);
   if (!record) return null;
-  // Somebody set this machine up by hand and is now adding a Cloudflare
+  // Somebody set this machine up by hand and is now adding a cloud
   // account to it. Their password stays theirs.
   const blank = state.adminPasswordHash === null;
   if (!blank) {
     logger(logEvent('r2.settingsOffered', '[r2] this account holds settings from another machine; they are on the Data page rather than applied, because this one is already set up', {}));
     return null;
   }
-  /*
-   * The console asks somebody who signed in without a password to set one,
-   * and does so while this is still reading the bucket. A password they type
-   * in that moment is the one they know; the bucket's is not written over it.
-   */
-  const result = await applyManagerSettings(deps, record, { passwords: true, schedules: true, ports: options.ports, keepManagerPassword: true });
+  const result = await applyManagerSettings(deps, record, { passwords: true, schedules: true, ports: options.ports, ...(options.isApp ? { isApp: true } : {}) });
   // The record comes back with the outcome because it says more than was
   // applied here: which release this machine was running is not a setting to
   // write down, it is a thing to go and install.

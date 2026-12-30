@@ -1,18 +1,18 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
-import { readFile, readdir, rename, stat, writeFile } from 'node:fs/promises';
+import { readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { hostname, networkInterfaces } from 'node:os';
 import { createSocket } from 'node:dgram';
 import { extname, join, relative, resolve, sep } from 'node:path';
-import { applyQuery, BACKUP_PURPOSES, isLogEvent, availableUpdate, backupSearchText, backupSortValue, installationSearchText, installationSortValue, pageInfo, parseTableQuery, snapshotSearchText, snapshotSortValue, logEvent, logLineText, isConsoleStatusSection, KEEP_ONLINE_DEFAULT_MINUTES, OPERATION_JOB_KINDS, SETUP_STEPS, type AccessGatewayState, type ApiErrorBody, type BackupHealth, type BackupManifest, type BackupPurpose, type ConfigUpdateInput, type ConsoleStatus, type ConsoleStatusSection, type HealthResponse, type Installation, type Job, type JobKind, type JobState, type KeptData, type LogEntry, type LogEvent, type LogLine, type LogPage, type LogSink, type LogSourceFilter, type LegalReview, type ManagerPorts, type ManagerUpdateStatus, type OnlineState, type PortSettings, type Profile, type ProfileLayout, type RestorePreview, type SetupChecklistState, type SetupStatus, type SetupStep, type StartupSettings, type TunnelState, type VersionSelector } from '../../../packages/contracts/src/index.js';
+import { applyQuery, BACKUP_PURPOSES, isLogEvent, availableUpdate, backupSearchText, backupSortValue, installationSearchText, installationSortValue, pageInfo, parseTableQuery, snapshotSearchText, snapshotSortValue, logEvent, logLineText, isConsoleStatusSection, KEEP_ONLINE_DEFAULT_MINUTES, OPERATION_JOB_KINDS, SETUP_STEPS, type AccessGatewayState, type AdminSession, type ApiErrorBody, type BackupHealth, type BackupManifest, type BackupPurpose, type ConfigUpdateInput, type ConsoleStatus, type ConsoleStatusSection, type HealthResponse, type Installation, type Job, type JobKind, type JobState, type KeptData, type LogEntry, type LogEvent, type LogLine, type LogPage, type LogSink, type LogSourceFilter, type LegalReview, type ManagerPorts, type ManagerUpdateStatus, type OnlineState, type PortSettings, type Profile, type ProfileLayout, type RestorePreview, type SetupChecklistState, type SetupStatus, type SetupStep, type StartupSettings, type TunnelState, type VersionSelector } from '../../../packages/contracts/src/index.js';
 import { getPlatformPaths, onNetworkStorage, PROFILE_STORE_DIR, storageDurability, storageMedium, storageReport, workedFromLocalDisk, type PlatformPaths } from '../../../packages/platform/src/index.js';
 import { INSTALL_CANCELED, RuntimeError, RuntimeManager, type InstallationProgress } from '../../../packages/sillytavern-runtime/src/index.js';
 import { hashPassword, MIN_PASSWORD_LENGTH, validatePasscode, validatePassword, verifyPassword } from './password.js';
-import { RateLimiter } from './rate-limit.js';
+import { isLoopbackAddress, RateLimiter } from './rate-limit.js';
 import { parseSessionCookie, SessionStore, clearSessionCookie, sessionCookie } from './sessions.js';
 import { HandoffStore } from './cloudflare-handoff.js';
-import { StateStore, type CloudflareAccountRef, type CloudflareClaim, type GoogleClaim } from './state.js';
+import { StateStore } from './state.js';
 import { LOG_LIMITS, LogBuffer } from './log-buffer.js';
 import { eraseManagerData } from './reset.js';
 import { SystemStore } from './system.js';
@@ -321,16 +321,20 @@ interface RequestContext {
 
 export async function startManagerServer(options: ManagerServerOptions = {}): Promise<ManagerServer> {
   const env = options.env ?? process.env;
+  const appToken = env.STM_APP_TOKEN?.trim() || null;
   const paths = options.paths ?? getPlatformPaths({ env });
-  const store = options.store ?? new StateStore(
-    options.managerVersion ? { paths, managerVersion: options.managerVersion } : { paths },
-  );
-  // Kept with the manager's state so a restart does not sign everybody out.
-  const sessions = options.sessions ?? new SessionStore({ file: join(paths.state, 'sessions.json') });
-  const rateLimiter = options.rateLimiter ?? new RateLimiter();
   const baseLogger: LogSink = options.logger ?? ((line) => console.log(logLineText(line)));
   const jobs = new JobStore(options.logBuffer ?? new LogBuffer(paths));
   const logger: LogSink = (line) => { jobs.append('manager', line); baseLogger(line); };
+  const store = options.store ?? new StateStore({
+    paths,
+    ...(options.managerVersion ? { managerVersion: options.managerVersion } : {}),
+    logger,
+    needsResetOnCorrupt: appToken === null,
+  });
+  // Kept with the manager's state so a restart does not sign everybody out.
+  const sessions = options.sessions ?? new SessionStore({ file: join(paths.state, 'sessions.json') });
+  const rateLimiter = options.rateLimiter ?? new RateLimiter();
   /**
    * The port SillyTavern runs on, as everything that needs it reads it.
    *
@@ -407,6 +411,7 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
    */
   const followTunnel = async (target: ProxyWorkerTarget, url: string | null, options: { readonly create?: boolean } = {}): Promise<void> => {
     if (!proxy || !cloudflare) return;
+    if (target === 'manager' && (await store.getPersisted()).adminPasswordHash === null) return;
     const account = await cloudflare.workersAccount();
     if (!account) return;
     // Nothing to keep pointing anywhere: no tunnel now, none before, and no
@@ -440,12 +445,9 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
   // known before the tunnel has come back and asked for a redeploy.
   void proxy?.urlFor('manager').then((url) => { managerProxyOrigin = url; }).catch(() => undefined);
   const metrics = options.metrics ?? new MetricsStore(paths);
-  // Sign-ins that happened in a window of their own, waiting to be collected
-  // by the console that started them; see cloudflare-handoff.ts.
+  // OAuth connect flows that happened in a window of their own, waiting to be
+  // collected by the console that started them; see cloudflare-handoff.ts.
   const handoffs = new HandoffStore();
-  // Sign-ins whose settings - the console password among them - are still on
-  // their way back from the account; see `passwordRestoring` on the session.
-  const settingsComing = { count: 0 };
   const config = options.config ?? new ConfigStore({ managedPort: () => sillyTavernPort, logger: (line) => { jobs.append('manager', line); baseLogger(line); } });
   const lazyCharacters = new LargeProfileLazyLoad({ file: join(paths.state, 'lazy-characters.json'), config, userRoot: userDataRoot, logger });
   // Where the console binds, which is also which addresses its ports have to be
@@ -506,6 +508,7 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
   const gateway = options.gateway ?? new AccessGateway({
     port: accessPort,
     targetPort: sillyTavernPort,
+    keyFile: join(paths.state, 'gateway-session.key'),
     frameAncestors: [`http://127.0.0.1:${consolePort}`, `http://localhost:${consolePort}`],
     // The sign-in page shows SillyTavern's own mark, read from whatever
     // version is installed rather than kept in this repository.
@@ -868,7 +871,7 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
   if (!env.STM_RUNTIME_DIR && !env.STM_PROFILE_DATA_DIR && workedFromLocalDisk(paths.root) && !onNetworkStorage(paths.root)) {
     logger(logEvent('storage.stillLocal', `[manager] ${paths.root} does not look like network storage right now, but SillyTavern and the profiles have been worked on from this machine's disk before, so they still are`, { path: paths.root }));
   }
-  let persisted = await store.load();
+  let persisted = await store.load({ needsResetOnCorrupt: appToken === null, logger });
   r2.noteInstallation(persisted.installId);
   /*
    * Saver mode, settled before anything could write an archive.
@@ -1128,6 +1131,12 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
     persisted = await store.getPersisted();
     logger(logEvent('setup.passwordBootstrapped', '[setup] admin password bootstrapped from STM_ADMIN_PASSWORD'));
   }
+  await applyStartupPasswordResets(env, paths, store, sessions, logger);
+  persisted = await store.getPersisted();
+  const isManagerExposed = (): boolean =>
+    managerTunnel.getState().mode !== 'off'
+    || !isLoopbackAddress(host)
+    || environmentOrigin !== null;
   /*
    * How much of the day's Cloudflare Worker allowance is left.
    *
@@ -1155,7 +1164,8 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
       sessions,
       rateLimiter,
       handoffs,
-      settingsComing,
+      appToken,
+      isManagerExposed,
       startedAt,
       secureCookies,
       publicOrigins: publicOrigins(),
@@ -1277,7 +1287,7 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
    * download in front of a reader already waiting on Cloudflare. Fetched now,
    * while they are still on their way to the page; nothing is opened by it.
    */
-  const unclaimed = persisted.adminPasswordHash === null && persisted.ownerAccountId === null && persisted.googleOwnerId === null;
+  const unclaimed = persisted.adminPasswordHash === null && !persisted.needsReset && appToken === null;
   if (paths.platform === 'hosted' && unclaimed) {
     void managerTunnel.ensureBinary().catch(() => undefined);
   }
@@ -1377,8 +1387,8 @@ async function handleRequest(options: {
   readonly sessions: SessionStore;
   readonly rateLimiter: RateLimiter;
   readonly handoffs: HandoffStore;
-  /** Sign-ins still bringing their settings back; see `restoreAfterAccountSignIn`. */
-  readonly settingsComing: { count: number };
+  readonly appToken: string | null;
+  readonly isManagerExposed: () => boolean;
   readonly startedAt: number;
   readonly secureCookies: boolean;
   readonly publicOrigins: readonly string[];
@@ -1442,7 +1452,7 @@ async function handleRequest(options: {
   readonly onShutdownRequest: (() => void) | undefined;
   readonly onPushRequest: () => void;
 }): Promise<void> {
-  const { request, response, store, sessions, rateLimiter, handoffs, settingsComing, startedAt, publicOrigins, proxiedOrigin, ports, staticRoot, platform, logger, runtime, jobs, supervisor, tunnel, managerTunnel, earlyLink, gateway, profiles, backups, r2, cloudflare, google, metrics, activity, config, system, releases, online, notifications, push, proxy, publishProxies, budget, saver, diskSpace: measureDisk, readBackupHealth, shutdownToken, autoInstall, onShutdownRequest, onPushRequest } = options;
+  const { request, response, store, sessions, rateLimiter, handoffs, appToken, isManagerExposed, startedAt, publicOrigins, proxiedOrigin, ports, staticRoot, platform, logger, runtime, jobs, supervisor, tunnel, managerTunnel, earlyLink, gateway, profiles, backups, r2, cloudflare, google, metrics, activity, config, system, releases, online, notifications, push, proxy, publishProxies, budget, saver, diskSpace: measureDisk, readBackupHealth, shutdownToken, autoInstall, onShutdownRequest, onPushRequest } = options;
   // Whether the browser's side of this connection is HTTPS, which is not the
   // same question as whether ours is: a hosted console is reached over HTTPS
   // that a proxy terminates before us, and only the proxy's own header says so.
@@ -1499,36 +1509,12 @@ async function handleRequest(options: {
     }
   };
 
-  /*
-   * Put a blank machine back together after somebody signed in with an
-   * account, and say while its settings are still on their way.
-   *
-   * The settings carry the console password. The console asks somebody who
-   * signed in without one to set one, and waits for this first: on a machine
-   * that was wiped, the password they set before is about to come back, and
-   * asking for a new one a second before it does reads as being made to start
-   * over.
-   */
-  const restoreAfterAccountSignIn = (): Promise<void> => {
-    settingsComing.count += 1;
-    let settled = false;
-    const settle = (): void => { if (!settled) { settled = true; settingsComing.count -= 1; } };
-    return restoreAfterSignIn({
-      store, backups, r2, runtime, jobs, profiles, gateway, metrics, supervisor,
-      tunnel, managerTunnel, ports, firstInstall, adoptSillyTavernPort, adoptKeepOnline, logger: options.logger,
-      settingsSettled: settle,
-    }).finally(settle);
-  };
   if (pathname === CLOUDFLARE_CALLBACK_PATH && (request.method ?? 'GET') === 'GET') {
-    await handleCloudflareCallback(context, sessions, cloudflare, r2, publishProxies, options.logger, handoffs, {
-      store, backups, runtime, secureCookies, rateLimiter, restoreEverything: restoreAfterAccountSignIn,
-    });
+    await handleCloudflareCallback(context, sessions, cloudflare, r2, publishProxies, logger, handoffs);
     return;
   }
   if (pathname === GOOGLE_CALLBACK_PATH && (request.method ?? 'GET') === 'GET') {
-    await handleGoogleCallback(context, sessions, google, r2, options.logger, handoffs, {
-      store, backups, runtime, secureCookies, rateLimiter, restoreEverything: restoreAfterAccountSignIn,
-    });
+    await handleGoogleCallback(context, sessions, google, r2, logger, handoffs);
     return;
   }
   if (!pathname.startsWith('/api/v1/')) {
@@ -1550,7 +1536,7 @@ async function handleRequest(options: {
     const health: HealthResponse = {
       status: 'ok',
       manager: { version: state.managerVersion, port: ports.manager },
-      setupRequired: state.adminPasswordHash === null,
+      setupRequired: state.adminPasswordHash === null && !state.needsReset,
       uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
       // Asked of the filesystem the data is actually on, rather than of the
       // platform's name: the same image is durable with a volume mounted at the
@@ -1591,15 +1577,15 @@ async function handleRequest(options: {
 
   if (pathname === '/api/v1/setup/status' && method === 'GET') {
     const state = await store.getPersisted();
+    const needsReset = state.adminPasswordHash === null && state.needsReset;
     const status: SetupStatus = {
-      // A manager an account already owns is set up, password or no password:
-      // that account can open it, which is the whole of what setup produces.
-      setupRequired: state.adminPasswordHash === null && state.ownerAccountId === null && state.googleOwnerId === null,
+      setupRequired: state.adminPasswordHash === null && !needsReset,
       termsVersion: TERMS_VERSION,
       telemetryNoticeVersion: TELEMETRY_NOTICE_VERSION,
       notice: NOTICE,
-      cloudflareSignIn: { available: cloudflare !== null, owner: state.ownerAccountName ?? state.ownerAccountId },
-      googleSignIn: { available: google !== null, owner: state.googleOwnerEmail },
+      // Once there is a password, a browser may use it here as well.
+      ...(appToken && state.adminPasswordHash === null ? { app: true } : {}),
+      ...(needsReset && !appToken ? { needsReset: true } : {}),
     };
     sendJson(response, 200, status);
     return;
@@ -1607,7 +1593,7 @@ async function handleRequest(options: {
 
   if (pathname === '/api/v1/setup/own-link' && (method === 'GET' || method === 'POST')) {
     const state = await store.getPersisted();
-    const blank = state.adminPasswordHash === null && state.ownerAccountId === null && state.googleOwnerId === null;
+    const blank = state.adminPasswordHash === null && !state.needsReset && appToken === null;
     const available = blank && addressedOnTheInternet(context);
     if (method === 'POST' && available) earlyLink.open();
     const tunnelState = await withProxyUrl(managerTunnel.getState(), proxy, cloudflare, 'manager', budget, state.accessLinks.manager);
@@ -1625,83 +1611,29 @@ async function handleRequest(options: {
     return;
   }
 
-  /*
-   * Open the console with a Cloudflare account instead of a password.
-   *
-   * Unauthenticated on purpose - not having a session is the point - and rate
-   * limited like the password form beside it. The first account to sign in
-   * claims the manager; after that only that account is let in, which is the
-   * same rule as the first person to reach a manager with no password being
-   * the one who sets it.
-   *
-   * This is what makes a machine that is wiped every few days usable: there is
-   * nothing to set up again, because the sign-in is the setup and everything
-   * that was on the machine comes back with it.
-   */
-  if (pathname === '/api/v1/auth/cloudflare' && method === 'POST') {
-    if (!checkRateLimit(context, rateLimiter)) return;
-    if (!cloudflare) { sendError(response, 409, 'cloudflare_not_available', 'This manager has no Cloudflare sign-in configured'); return; }
-    const returnOrigin = panelOrigin(context);
-    if (!returnOrigin) { sendError(response, 400, 'invalid_origin', 'The panel origin could not be read'); return; }
-    const url = cloudflare.beginConnect(returnOrigin, 'signIn');
-    sendJson(response, 200, { url, ...openHandoff(context, handoffs, url) });
+  if (pathname === '/api/v1/auth/app' && method === 'POST') {
+    await handleAppAuth(context, appToken, sessions, rateLimiter, secureCookies);
     return;
   }
 
   /*
-   * Open the console with Google instead of a password: the Google account
-   * whose Drive holds this manager's backups.
-   *
-   * Unauthenticated and rate limited like the Cloudflare sign-in above it.
-   * Unlike that one, a Google account claims only a manager nobody has set
-   * up; one with a password lets in the Google account its owner connected
-   * from the console, and nobody else. See `claimGoogleOwner`.
-   */
-  if (pathname === '/api/v1/auth/google' && method === 'POST') {
-    if (!checkRateLimit(context, rateLimiter)) return;
-    if (!google) { sendError(response, 409, 'google_not_available', 'This manager has no Google sign-in configured'); return; }
-    const returnOrigin = panelOrigin(context);
-    if (!returnOrigin) { sendError(response, 400, 'invalid_origin', 'The panel origin could not be read'); return; }
-    const url = google.beginConnect(returnOrigin, undefined, 'signIn');
-    sendJson(response, 200, { url, ...openHandoff(context, handoffs, url) });
-    return;
-  }
-
-  /*
-   * Collect a sign-in that finished in a window of its own.
-   *
-   * Unauthenticated, because a sign-in is how a console gets a session in the
-   * first place - the name is the credential, and it is one this manager
-   * issued a moment ago to the page now asking for it. See
-   * cloudflare-handoff.ts for why the browser cannot carry this itself.
+   * Collect an OAuth account-connect result that finished in a window of its
+   * own (used by the desktop/Android app and framed consoles). Never issues a
+   * console session.
    */
   if (pathname === '/api/v1/cloudflare/handoff' && method === 'POST') {
     const body = await readJson(request);
     const secret = isRecord(body) && typeof body.handoff === 'string' ? body.handoff : '';
     const claim = secret ? handoffs.claim(secret) : null;
-    // Nothing is waiting under that name: never issued, already collected, or
-    // out of time. Said plainly, so the console stops asking.
     if (!claim) { sendError(response, 404, 'not_found', 'There is no sign-in waiting under that name'); return; }
     if (claim.status === 'waiting') { sendJson(response, 200, { ready: false }); return; }
-    const { outcome, code, sessionToken } = claim.result;
-    // The cookie as well as the token: a console that collected its sign-in
-    // this way - inside a frame, or in the phone app while the sign-in ran in
-    // the phone's browser - otherwise held it only in the tab, and was signed
-    // out again the next time it opened.
-    if (sessionToken && sessions.get(sessionToken)) response.setHeader('Set-Cookie', sessionCookie(sessionToken, secureCookies));
-    sendJson(response, 200, {
-      ready: true,
-      outcome,
-      code,
-      ...(sessionToken && sessions.get(sessionToken)
-        ? { session: sessions.get(sessionToken), token: sessionToken }
-        : {}),
-    });
+    const { outcome, code } = claim.result;
+    sendJson(response, 200, { ready: true, outcome, code });
     return;
   }
 
   if (pathname === '/api/v1/setup/password' && method === 'POST') {
-    await handlePasswordSetup(context, store, sessions, rateLimiter, secureCookies, firstInstall);
+    await handlePasswordSetup(context, store, sessions, rateLimiter, secureCookies, appToken, firstInstall);
     return;
   }
 
@@ -1713,17 +1645,10 @@ async function handleRequest(options: {
   if (pathname === '/api/v1/auth/session' && method === 'GET') {
     const session = requireSession(context, sessions);
     if (!session) return;
-    // The token comes back with it; see `parseSessionToken`. This request
-    // already carried the session, so saying which one it was grants nothing
-    // the caller did not just present.
-    // Whether the console has a password of its own, which a manager set up
-    // by signing in with an account does not until somebody gives it one -
-    // and whether one may still be on its way back from that account.
     sendJson(response, 200, {
-      session,
+      session: { expiresAt: session.expiresAt, csrfToken: session.csrfToken, fromApp: session.fromApp },
       token: context.sessionToken,
       managerPassword: (await store.getPersisted()).adminPasswordHash !== null,
-      passwordRestoring: settingsComing.count > 0,
     });
     return;
   }
@@ -1830,7 +1755,7 @@ async function handleRequest(options: {
     if (method !== 'GET' && !requireCsrf(context, session.csrfToken)) {
       return;
     }
-    await handleRuntimeRequest(context, store, runtime, jobs, supervisor, tunnel, managerTunnel, gateway, profiles, backups, r2, cloudflare, metrics, activity, config, system, online, proxy, publishProxies, budget, logger, handoffs, saver, sessions, notifications, push, google, readBackupHealth, measureDisk);
+    await handleRuntimeRequest(context, session, appToken !== null, isManagerExposed, store, runtime, jobs, supervisor, tunnel, managerTunnel, gateway, profiles, backups, r2, cloudflare, metrics, activity, config, system, online, proxy, publishProxies, budget, logger, handoffs, saver, sessions, notifications, push, google, readBackupHealth, measureDisk);
     return;
   }
 
@@ -2166,7 +2091,7 @@ async function adoptRestoredPort(deps: PortAdoptionDeps, port: number): Promise<
   }
 }
 
-async function handleRuntimeRequest(context: RequestContext, store: StateStore, runtime: RuntimeManager, jobs: JobStore, supervisor: ProcessSupervisor, tunnel: TunnelManager, managerTunnel: TunnelManager, gateway: AccessGateway, profiles: ProfileStore, backups: BackupStore, r2: R2Manager, cloudflare: CloudflareConnection | null, metrics: MetricsStore, activity: ActivityMeter, config: ConfigStore, system: SystemStore, online: OnlineKeeper, proxy: ProxyWorkerManager | null, publishProxies: () => void, budget: WorkerBudget, logger: LogSink, handoffs: HandoffStore, saver: SaverMode, sessions: SessionStore, notifications: NotificationCenter, push: WebPush, google: GoogleConnection | null, readBackupHealth: () => Promise<BackupHealth>, measureDisk?: (path: string) => Promise<number | null>): Promise<void> {
+async function handleRuntimeRequest(context: RequestContext, session: AdminSession, isApp: boolean, isManagerExposed: () => boolean, store: StateStore, runtime: RuntimeManager, jobs: JobStore, supervisor: ProcessSupervisor, tunnel: TunnelManager, managerTunnel: TunnelManager, gateway: AccessGateway, profiles: ProfileStore, backups: BackupStore, r2: R2Manager, cloudflare: CloudflareConnection | null, metrics: MetricsStore, activity: ActivityMeter, config: ConfigStore, system: SystemStore, online: OnlineKeeper, proxy: ProxyWorkerManager | null, publishProxies: () => void, budget: WorkerBudget, logger: LogSink, handoffs: HandoffStore, saver: SaverMode, sessions: SessionStore, notifications: NotificationCenter, push: WebPush, google: GoogleConnection | null, readBackupHealth: () => Promise<BackupHealth>, measureDisk?: (path: string) => Promise<number | null>): Promise<void> {
   const { pathname, ports, request, response, searchParams } = context;
   const method = request.method ?? 'GET';
   const adoptSillyTavernPort = (port: number): Promise<void> =>
@@ -2197,7 +2122,25 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
   });
   if (pathname === '/api/v1/auth/password' && method === 'POST') {
     const body = await readJson(request);
-    if (!isRecord(body) || typeof body.password !== 'string' || typeof body.confirmPassword !== 'string' || body.password !== body.confirmPassword) {
+    if (!isRecord(body)) {
+      sendError(response, 400, 'invalid_input', 'A JSON object is required');
+      return;
+    }
+    if (body.password === null) {
+      if (!session.fromApp) {
+        sendError(response, 403, 'app_session_required', 'Only the app on this device can remove the manager password');
+        return;
+      }
+      if (isManagerExposed()) {
+        sendError(response, 409, 'password_required', 'Close public and network access to the manager before removing its password');
+        return;
+      }
+      await store.clearAdminPassword();
+      sessions.revokeOthers(context.sessionToken);
+      sendJson(response, 200, { ok: true });
+      return;
+    }
+    if (typeof body.password !== 'string' || typeof body.confirmPassword !== 'string' || body.password !== body.confirmPassword) {
       sendError(response, 400, 'password_confirmation_mismatch', 'Enter the same manager password twice');
       return;
     }
@@ -2206,17 +2149,16 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
       sendError(response, 400, 'invalid_password', passwordError);
       return;
     }
-    /*
-     * Set, not changed: a console opened with a Cloudflare account has never
-     * had a password, and asking for one here is the only way to get one.
-     *
-     * This used to refuse that with "finish setting the manager up first", on
-     * a manager the reader was signed in to and using - which is also the
-     * advice least able to help, because the screen that sets a first password
-     * is the one they can no longer reach. Whoever is asking is already
-     * through the session check above, which is the whole of what this needs
-     * to know.
-     */
+    const persisted = await store.getPersisted();
+    // App sessions may set or change the password without the old one; regular
+    // sessions must confirm the current password when one already exists.
+    if (!session.fromApp && persisted.adminPasswordHash !== null) {
+      const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
+      if (!currentPassword || !verifyPassword(currentPassword, persisted.adminPasswordHash)) {
+        sendError(response, 403, 'invalid_password', 'That is not the current manager password');
+        return;
+      }
+    }
     await store.setAdminPassword(hashPassword(body.password));
     // Sessions last a month now, so ones opened with the old password end
     // here rather than outliving it. The one changing it stays signed in.
@@ -2475,7 +2417,7 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
     };
     void restoreAfterSignIn({
       store, backups, r2, runtime, jobs, profiles, gateway, metrics, supervisor,
-      tunnel, managerTunnel, ports, firstInstall: installRelease, adoptSillyTavernPort, adoptKeepOnline, logger, force: true,
+      tunnel, managerTunnel, ports, firstInstall: installRelease, adoptSillyTavernPort, adoptKeepOnline, logger, force: true, isApp,
     }).catch((error: unknown) => {
       logger(logEvent('r2.settingsRestoreFailed', `[r2] this machine could not be brought back from the bucket: ${error instanceof Error ? error.message : 'unknown error'}`, { reason: error instanceof Error ? error.message : 'unknown error' }));
     });
@@ -2490,6 +2432,7 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
       passwords: !isRecord(body) || body.passwords !== false,
       schedules: !isRecord(body) || body.schedules !== false,
       ports: { manager: ports.manager, access: ports.access },
+      isApp,
     });
     const restored = await store.getPersisted();
     gateway.setPassword(restored.accessPasswordHash, restored.accessPasscode);
@@ -3244,10 +3187,10 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
     const mode = isRecord(body) && (body.mode === 'off' || body.mode === 'quick' || body.mode === 'named') ? body.mode : null;
     if (!mode) { sendError(response, 400, 'invalid_tunnel_mode', 'Tunnel mode must be off, quick, or named'); return; }
     // This link reaches the console, which installs software, reads the whole
-    // data directory and holds the Cloudflare tokens. A password is the only
-    // thing between it and whoever finds the address.
+    // data directory and holds the cloud tokens. A password is the only thing
+    // between it and whoever finds the address.
     if (mode !== 'off' && (await store.getPersisted()).adminPasswordHash === null) {
-      sendError(response, 409, 'manager_password_required', 'Set the manager password before opening the console to the internet');
+      sendError(response, 409, 'password_required', 'Set the manager password before opening the console to the internet');
       return;
     }
     const state = mode === 'off' ? await managerTunnel.disable() : await managerTunnel.start(mode, isRecord(body) && typeof body.token === 'string' ? body.token : undefined);
@@ -3311,6 +3254,10 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
     const change: { preferred?: AccessLinkKind; showFixed?: boolean } = {};
     if (isRecord(body) && (body.preferred === 'fixed' || body.preferred === 'tunnel')) change.preferred = body.preferred;
     if (isRecord(body) && typeof body.showFixed === 'boolean') change.showFixed = body.showFixed;
+    if (target === 'manager' && (change.preferred === 'fixed' || change.showFixed === true) && (await store.getPersisted()).adminPasswordHash === null) {
+      sendError(response, 409, 'password_required', 'Set the manager password before enabling a public link for the console');
+      return;
+    }
     const accessLinks = await store.setAccessLink(target, change);
     void saveManagerSettings({ store, backups, r2, runtime, tunnel, managerTunnel, gateway, logger }).catch(() => false);
     sendJson(response, 200, { accessLinks });
@@ -4344,8 +4291,6 @@ async function handleGoogleRequest(context: RequestContext, google: GoogleConnec
       ? await r2.forgetThisDevice().catch(() => deleteBackups)
       : false;
     const result = await google.disconnect({ revoke: deleteBackups && alone });
-    // The account that was connected no longer opens this manager either.
-    await store.releaseGoogleOwner();
     await store.setPendingSettingsOffer(null);
     if ((await r2.getConfig()).mode === 'google') await r2.update({ enabled: false });
     sendJson(response, 200, { ...result, deletedBackups: deleteBackups, config: await r2.getConfig() });
@@ -4357,35 +4302,28 @@ async function handleGoogleRequest(context: RequestContext, google: GoogleConnec
 /**
  * Where the browser lands after Google, through the relay page.
  *
- * A page load that answers with a redirect to the panel carrying the outcome,
- * the same way the Cloudflare callback does, including the hand-off to a
- * console that opened the sign-in in a window of its own.
+ * Only for connecting Google Drive for backups from an authenticated session;
+ * OAuth never signs anybody into STM.
  */
-async function handleGoogleCallback(context: RequestContext, sessions: SessionStore, google: GoogleConnection | null, r2: R2Manager, logger: LogSink, handoffs: HandoffStore, signIn: CloudflareSignInDeps): Promise<void> {
+async function handleGoogleCallback(context: RequestContext, sessions: SessionStore, google: GoogleConnection | null, r2: R2Manager, logger: LogSink, handoffs: HandoffStore): Promise<void> {
   const { response, searchParams } = context;
   r2.noteAddress(forwardedValue(context.request, 'x-forwarded-host') ?? headerValue(context.request.headers.host));
   const state = searchParams.get('state') ?? '';
   const collected = handoffs.isOpen(state);
-  const phoneApp = collected && handoffs.forPhoneApp(state);
-  const redirect = (outcome: string, code?: string, page = '#data', sessionToken: string | null = null): void => {
-    if (collected) handoffs.settle(state, { outcome, code: code ?? '', sessionToken });
+  const inApp = collected && handoffs.forApp(state);
+  const redirect = (outcome: string, code?: string, page = '#data'): void => {
+    if (collected) handoffs.settle(state, { outcome, code: code ?? '' });
     const query = new URLSearchParams({
       google: outcome,
       ...(code ? { google_error: code } : {}),
       ...(collected ? { handoff: '1' } : {}),
-      ...(phoneApp ? { app: '1' } : {}),
+      ...(inApp ? { app: '1' } : {}),
     });
     response.writeHead(303, { location: `/?${query.toString()}${page}`, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
     response.end();
   };
   if (!google) { redirect('error', 'google_not_available'); return; }
-  if (!google.isPending(state)) { redirect('error', 'google_state_mismatch'); return; }
-  if (google.pendingPurpose(state) === 'signIn') {
-    await completeGoogleSignIn(context, sessions, google, r2, logger, signIn, redirect);
-    return;
-  }
-  // Whoever started this, rather than whoever is standing here; see the
-  // Cloudflare callback for why the returning browser may carry no session.
+  if (!google.isPending(state) || google.pendingPurpose(state) !== 'connect') { redirect('error', 'google_state_mismatch'); return; }
   const startedBy = google.pendingStartedBy(state);
   const connecting = startedBy && sessions.get(startedBy) ? startedBy : context.sessionToken;
   if (!sessions.get(connecting)) { redirect('error', 'login_required'); return; }
@@ -4394,10 +4332,6 @@ async function handleGoogleCallback(context: RequestContext, sessions: SessionSt
     if (status.state === 'connected') {
       await r2.update({ mode: 'google', enabled: true });
       await r2.devices({ atMostEvery: 0 }).catch(() => null);
-      // Connected by the signed-in owner, so this Google account may open the
-      // manager from now on - which is what brings it back after a wipe.
-      const account = await google.account();
-      if (account?.id) await signIn.store.recordGoogleOwner(account.id, account.email);
     }
     redirect(status.state);
   } catch (error: unknown) {
@@ -4405,61 +4339,6 @@ async function handleGoogleCallback(context: RequestContext, sessions: SessionSt
     logger(logEvent('r2.googleConnectFailed', `[r2] connecting Google Drive failed: ${error instanceof Error ? error.message : 'unknown error'}`, { reason: error instanceof Error ? error.message : 'unknown error' }));
     redirect('error', code);
   }
-}
-
-/**
- * Open the console because Google says who this is, the way the Cloudflare
- * sign-in does; see `completeCloudflareSignIn`.
- *
- * Who may come in is settled before anything is kept: a refused account's
- * grant is revoked and this manager's own Drive connection stays as it was.
- */
-async function completeGoogleSignIn(
-  context: RequestContext,
-  sessions: SessionStore,
-  google: GoogleConnection,
-  r2: R2Manager,
-  logger: LogSink,
-  deps: CloudflareSignInDeps,
-  redirect: (outcome: string, code?: string, page?: string, sessionToken?: string | null) => void,
-): Promise<void> {
-  const { searchParams } = context;
-  // Set from inside the check below, which is where both are decided.
-  const decided: { claim: GoogleClaim | null; claimedFor: string | null } = { claim: null, claimedFor: null };
-  let status;
-  try {
-    status = await google.completeConnect({ state: searchParams.get('state') ?? '', code: searchParams.get('code'), error: searchParams.get('error') }, {
-      accept: async (account) => {
-        const claim = await deps.store.claimGoogleOwner(account.id, account.email);
-        decided.claim = claim;
-        // The account this sign-in made the owner of a blank manager, to be
-        // given back if nobody ends up let in; see `StateStore.abandonClaim`.
-        if (claim.claimed) decided.claimedFor = account.id;
-        return claim.allowed ? true : claim.refusal ?? false;
-      },
-    });
-    if (status.state === 'connected') {
-      await r2.update({ mode: 'google', enabled: true });
-      await r2.devices({ atMostEvery: 0 }).catch(() => null);
-    }
-  } catch (error: unknown) {
-    const code = isRecord(error) && typeof error.code === 'string' ? error.code : 'google_connect_failed';
-    if (decided.claimedFor !== null) await deps.store.abandonClaim('google', decided.claimedFor).catch(() => false);
-    const owner = decided.claim?.owner ?? null;
-    if (decided.claim && !decided.claim.allowed) logger(logEvent('auth.googleRefused', `[auth] a Google sign-in was refused: this manager belongs to ${owner ?? 'its password'}`, { owner: owner ?? '' }));
-    else logger(logEvent('auth.googleFailed', `[auth] signing in with Google failed: ${error instanceof Error ? error.message : 'unknown error'}`, { reason: error instanceof Error ? error.message : 'unknown error' }));
-    redirect('error', code, '');
-    return;
-  }
-  clearRateLimit(context, deps.rateLimiter);
-  const created = sessions.create();
-  context.response.setHeader('Set-Cookie', sessionCookie(created.token, deps.secureCookies));
-  logger(logEvent('auth.googleSignedIn', `[auth] signed in with the Google account ${status.email ?? ''}`, { account: status.email ?? '' }));
-  void deps.restoreEverything().catch((error: unknown) => {
-    logger(logEvent('auth.googleRestoreFailed', `[auth] this machine could not be restored after signing in: ${error instanceof Error ? error.message : 'unknown error'}`, { reason: error instanceof Error ? error.message : 'unknown error' }));
-  });
-  // Signed in, whatever the Drive's state: a session was opened.
-  redirect('signed_in', undefined, '', created.token);
 }
 
 /**
@@ -4508,7 +4387,6 @@ async function handleCloudflareRequest(context: RequestContext, store: StateStor
     if (!/^[0-9a-f]{32}$/u.test(accountId)) { sendError(response, 400, 'invalid_account', 'A Cloudflare account ID is required'); return; }
     const status = await cloudflare.chooseAccount(accountId, await r2.keysBucket());
     if (status.state === 'connected') {
-      if (status.account) await store.recordCloudflareOwner(status.account);
       await r2.update({ mode: 'cloudflare', enabled: true });
       await r2.devices({ atMostEvery: 0 }).catch(() => null);
       // There is somewhere to put the fixed addresses now. Not waited for: a
@@ -4553,78 +4431,35 @@ async function handleCloudflareRequest(context: RequestContext, store: StateStor
  * top-level navigation back from Cloudflare still carries, so only a signed-in
  * admin can finish connecting this manager.
  */
-async function handleCloudflareCallback(context: RequestContext, sessions: SessionStore, cloudflare: CloudflareConnection | null, r2: R2Manager, publishProxies: () => void, logger: LogSink, handoffs: HandoffStore, signIn: CloudflareSignInDeps): Promise<void> {
+async function handleCloudflareCallback(context: RequestContext, sessions: SessionStore, cloudflare: CloudflareConnection | null, r2: R2Manager, publishProxies: () => void, logger: LogSink, handoffs: HandoffStore): Promise<void> {
   const { response, searchParams } = context;
-  // The sign-in is often the first thing a blank machine is opened for, and
-  // the claim it writes carries this machine's name; see `status`.
   r2.noteAddress(forwardedValue(context.request, 'x-forwarded-host') ?? headerValue(context.request.headers.host));
   const state = searchParams.get('state') ?? '';
-  /*
-   * Whether a console is waiting to collect this, rather than reading it here.
-   *
-   * It decides both halves of the answer: the result is left where that
-   * console can fetch it, and the page this redirects to is told it is a
-   * window to be closed rather than a console to become. Said in the address
-   * because the address is the one thing that survives the trip - the window
-   * comes back from Cloudflare with its opener severed and its storage in a
-   * different partition, and can no longer tell what it is on its own.
-   */
   const collected = handoffs.isOpen(state);
-  const phoneApp = collected && handoffs.forPhoneApp(state);
-  const redirect = (outcome: string, code?: string, page = '#data', sessionToken: string | null = null): void => {
-    if (collected) handoffs.settle(state, { outcome, code: code ?? '', sessionToken });
+  const inApp = collected && handoffs.forApp(state);
+  const redirect = (outcome: string, code?: string, page = '#data'): void => {
+    if (collected) handoffs.settle(state, { outcome, code: code ?? '' });
     const query = new URLSearchParams({
       cloudflare: outcome,
       ...(code ? { cloudflare_error: code } : {}),
       ...(collected ? { handoff: '1' } : {}),
-      // The page this lands on is in the phone's browser, and its job is to
-      // send the reader back to the app; see cloudflare-return.tsx.
-      ...(phoneApp ? { app: '1' } : {}),
+      ...(inApp ? { app: '1' } : {}),
     });
     response.writeHead(303, {
       location: `/?${query.toString()}${page}`,
       'cache-control': 'no-store',
-      // The address this was reached at holds the authorization code.
       'referrer-policy': 'no-referrer',
     });
     response.end();
   };
   if (!cloudflare) { redirect('error', 'cloudflare_not_available'); return; }
-  /*
-   * A sign-in is finished without a session, because not having one is what it
-   * is for. Which of the two this is was decided when it was started, and is
-   * held in this process - not in the state Cloudflare hands back, which a
-   * browser could edit.
-   */
   const purpose = cloudflare.pendingPurpose(state);
-  if (purpose === 'signIn') {
-    await completeCloudflareSignIn(context, sessions, cloudflare, r2, logger, signIn, redirect);
-    return;
-  }
-  /*
-   * Nothing at all is waiting on this state: a sign-in that already finished,
-   * a page reloaded out of history, or one left open past its ten minutes.
-   * Saying "sign in first" to somebody who has just come back from Cloudflare
-   * is the one answer that cannot be acted on; what happened is that this
-   * particular sign-in is no longer the one to finish.
-   */
-  if (!purpose && !sessions.get(context.sessionToken)) { redirect('error', 'cloudflare_state_mismatch'); return; }
-  /*
-   * Whoever started this, rather than whoever is standing here.
-   *
-   * Cloudflare will not load inside a frame, so a framed console sends the
-   * reader to a window of its own - which is a different place for cookies
-   * than the frame is. The browser coming back can therefore hold no session
-   * while the console that sent it is still signed in, and answering "sign in
-   * first" to somebody who never signed out is the one reply that cannot be
-   * acted on. The session is taken from the sign-in this callback belongs to,
-   * which is held here and not in anything the browser can edit.
-   */
+  if (purpose !== 'connect' && purpose !== 'links') { redirect('error', 'cloudflare_state_mismatch'); return; }
   const startedBy = cloudflare.pendingStartedBy(state);
   const connecting = startedBy && sessions.get(startedBy) ? startedBy : context.sessionToken;
   if (!sessions.get(connecting)) { redirect('error', 'login_required'); return; }
   if (purpose === 'links') {
-    await completeCloudflareForLinks(cloudflare, r2, logger, signIn.store, publishProxies, state, searchParams, redirect);
+    await completeCloudflareForLinks(cloudflare, r2, logger, publishProxies, state, searchParams, redirect);
     return;
   }
   try {
@@ -4635,12 +4470,8 @@ async function handleCloudflareCallback(context: RequestContext, sessions: Sessi
       errorDescription: searchParams.get('error_description'),
     }, await r2.keysBucket());
     if (status.state === 'connected') {
-      // Connected by somebody signed in, so this account opens the manager too.
-      if (status.account) await signIn.store.recordCloudflareOwner(status.account);
       await r2.update({ mode: 'cloudflare', enabled: true });
       await r2.devices({ atMostEvery: 0 }).catch(() => null);
-      // There is somewhere to put the fixed addresses again. Not waited for:
-      // the reader is waiting on a redirect, not on two Workers.
       publishProxies();
     }
     redirect(status.state);
@@ -4651,22 +4482,10 @@ async function handleCloudflareCallback(context: RequestContext, sessions: Sessi
   }
 }
 
-/**
- * Connect a Cloudflare account for the fixed addresses, and only for them.
- *
- * Pressed beside a link, by somebody who wants an address that does not change
- * - very often somebody backing up to the Drive because Cloudflare asks for a
- * card before it turns R2 on. So the backups stay where they go, and an
- * account without R2 is not a failure: the Workers that carry the addresses
- * are on every account. A bucket is still made where R2 is there to make one,
- * so choosing Cloudflare for the backups later is a choice and not another
- * sign-in.
- */
 async function completeCloudflareForLinks(
   cloudflare: CloudflareConnection,
   r2: R2Manager,
   logger: LogSink,
-  store: StateStore,
   publishProxies: () => void,
   state: string,
   searchParams: URLSearchParams,
@@ -4688,12 +4507,7 @@ async function completeCloudflareForLinks(
     }
   }
   const account = await cloudflare.workersAccount();
-  // Signed in, but not to anything the addresses can be put on: more than one
-  // account and none chosen, or Workers not granted.
   if (!account) { redirect('error', 'cloudflare_account_required'); return; }
-  // Connected by somebody signed in, so this account opens the manager too.
-  await store.recordCloudflareOwner(account);
-  // Backing up to Cloudflare already - a reconnect - goes on doing so.
   const config = await r2.getConfig();
   if (config.mode === 'cloudflare' && (await cloudflare.status()).state === 'connected') {
     await r2.update({ enabled: true });
@@ -4701,19 +4515,6 @@ async function completeCloudflareForLinks(
   }
   publishProxies();
   redirect('links', undefined, '');
-}
-
-/**
- * Whether the backups go to the Drive now.
- *
- * A sign-in with Cloudflare used to make Cloudflare the place they go, which
- * for somebody backing up to the Drive quietly moved them - often to an
- * account with no R2 to put them in. Signing in is who you are; where the
- * backups go is chosen in the dialog for it.
- */
-async function backingUpToDrive(r2: R2Manager): Promise<boolean> {
-  const config = await r2.getConfig();
-  return config.mode === 'google' && config.enabled && config.configured;
 }
 
 /**
@@ -4766,8 +4567,7 @@ interface RestoreAfterSignInDeps {
    * first, so what was here is still in the backup library afterwards.
    */
   readonly force?: boolean;
-  /** Told once the settings have been put back, or have failed to be. */
-  readonly settingsSettled?: () => void;
+  readonly isApp?: boolean;
   readonly logger: LogSink;
 }
 
@@ -4818,7 +4618,6 @@ async function bringThisMachineBack(
     logger(logEvent('r2.settingsRestoreFailed', `[r2] the settings in the bucket could not be applied: ${error instanceof Error ? error.message : 'unknown error'}`, { reason: error instanceof Error ? error.message : 'unknown error' }));
     return null;
   });
-  deps.settingsSettled?.();
   if (restored) {
     /*
      * The usage history, which is not part of a recovery point and so comes
@@ -4898,14 +4697,11 @@ async function restoreSettings(
   settings: ManagerSettingsDeps,
 ): Promise<{ readonly applied: readonly string[]; readonly record: ManagerSettingsRecord } | null> {
   const ports = { manager: deps.ports.manager, access: deps.ports.access };
-  if (!deps.force) return await restoreFromBucketIfBlank(settings, { ports });
-  // The machine the card named, which may be the record kept beside the
-  // current one; see `foreignManagerSettings`.
+  const isApp = deps.isApp === true;
+  if (!deps.force) return await restoreFromBucketIfBlank(settings, { ports, isApp });
   const record = await foreignManagerSettings(settings);
   if (!record) return null;
-  const result = await applyManagerSettings(settings, record, { passwords: true, schedules: true, ports });
-  // The gateway is holding the credential and the binding this machine had a
-  // moment ago, neither of which is what it has just been told to use.
+  const result = await applyManagerSettings(settings, record, { passwords: true, schedules: true, ports, isApp });
   const state = await deps.store.getPersisted();
   deps.gateway.setPassword(state.accessPasswordHash, state.accessPasscode);
   await deps.gateway.setLan(state.accessLanEnabled).catch(() => undefined);
@@ -4987,137 +4783,6 @@ async function metricsFileIsEmpty(path: string): Promise<boolean> {
   } catch {
     return true;
   }
-}
-
-/** What finishing a Cloudflare sign-in needs beyond the connection itself. */
-interface CloudflareSignInDeps {
-  readonly store: StateStore;
-  readonly backups: BackupStore;
-  readonly runtime: RuntimeManager;
-  readonly secureCookies: boolean;
-  /** The same limiter the sign-in was started against, to give the attempt back. */
-  readonly rateLimiter: RateLimiter;
-  /** Bring this machine's data and settings back, for one that has neither. */
-  readonly restoreEverything: () => Promise<void>;
-}
-
-/**
- * Open the console because Cloudflare says who this is.
- *
- * The account that owns this manager is the credential: the one recorded, or
- * the one the console connected. A manager with neither is claimed by the
- * first account to sign in only when it has no password either - the same
- * rule as the first person to reach a manager with no password being the one
- * who sets it. A console exposed to the internet is not a door the next
- * Cloudflare user gets a key to; see `StateStore.claimCloudflareOwner`.
- *
- * What makes this worth having is what follows it. A machine that loses its
- * disk every few days has nothing: no password, no profile, no settings, no
- * idea where its backups are. One sign-in gives it all four, without a single
- * question, because everything needed to answer them is in the bucket the
- * account already owns.
- */
-async function completeCloudflareSignIn(
-  context: RequestContext,
-  sessions: SessionStore,
-  cloudflare: CloudflareConnection,
-  r2: R2Manager,
-  logger: LogSink,
-  deps: CloudflareSignInDeps,
-  redirect: (outcome: string, code?: string, page?: string, sessionToken?: string | null) => void,
-): Promise<void> {
-  const { searchParams } = context;
-  let status;
-  // Set from inside the check below, which is where a refusal is decided -
-  // and where the account let in is named, before anything else can fail.
-  const decided: { refused: CloudflareClaim | null; admitted: CloudflareAccountRef | null; claimed: boolean } = { refused: null, admitted: null, claimed: false };
-  /*
-   * A sign-in that let nobody in gives back the claim it made.
-   *
-   * The claim is written while the sign-in is still on its way, and what
-   * follows it can fail. Left behind, it was the lock-out: a manager with an
-   * owner and nobody signed in to it, no first-run screen, a first password
-   * refused, and the other provider refused because this one got there first.
-   */
-  const giveBack = async (): Promise<void> => {
-    if (decided.claimed && decided.admitted) await deps.store.abandonClaim('cloudflare', decided.admitted.id).catch(() => false);
-  };
-  try {
-    // Who this is is settled before the sign-in is kept, so a refused one
-    // never replaces the connection the owner's backups go through.
-    status = await cloudflare.completeConnect({
-      state: searchParams.get('state') ?? '',
-      code: searchParams.get('code'),
-      error: searchParams.get('error'),
-      errorDescription: searchParams.get('error_description'),
-    }, await r2.keysBucket(), async (offered, connected) => {
-      const claim = await deps.store.claimCloudflareOwner(offered, connected);
-      const admitted = claim.account ? offered.find((entry) => entry.id === claim.account?.id) : undefined;
-      if (admitted) {
-        decided.admitted = admitted;
-        decided.claimed = claim.claimed;
-        return admitted;
-      }
-      decided.refused = claim;
-      throw new R2Error(claim.refusal ?? 'cloudflare_not_owner', 'This Cloudflare account does not open this manager');
-    });
-  } catch (error: unknown) {
-    const code = isRecord(error) && typeof error.code === 'string' ? error.code : 'cloudflare_connect_failed';
-    /*
-     * The account has no R2, which Cloudflare turns on only once a payment
-     * card is on file - so a new account very often has none.
-     *
-     * That says nothing about who signed in, which is all a sign-in is for:
-     * the owner gets in, and the Data page says what to turn on for backups
-     * to go there. Refusing it here was the commonest way to be locked out,
-     * because every later sign-in with the same account failed the same way.
-     */
-    if (code === 'cloudflare_r2_not_enabled' && decided.admitted) {
-      status = await cloudflare.status();
-    } else {
-      await giveBack();
-      const claim = decided.refused;
-      if (claim) logger(logEvent('auth.cloudflareRefused', `[auth] a Cloudflare sign-in was refused: this manager belongs to ${claim.owner ?? 'another account'}`, { owner: claim.owner ?? '' }));
-      else logger(logEvent('auth.cloudflareFailed', `[auth] signing in with Cloudflare failed: ${error instanceof Error ? error.message : 'unknown error'}`, { reason: error instanceof Error ? error.message : 'unknown error' }));
-      redirect('error', code, '');
-      return;
-    }
-  }
-  const account = status.account ?? decided.admitted;
-  if (!account) {
-    // Cloudflare returned without settling which account this is - more than
-    // one was offered and none chosen. There is nobody to let in yet.
-    await giveBack();
-    redirect('error', 'cloudflare_account_required', '');
-    return;
-  }
-  try {
-    if (status.state === 'connected' && !await backingUpToDrive(r2)) {
-      await r2.update({ mode: 'cloudflare', enabled: true });
-      await r2.devices({ atMostEvery: 0 }).catch(() => null);
-    }
-  } catch (error: unknown) {
-    await giveBack();
-    logger(logEvent('auth.cloudflareFailed', `[auth] signing in with Cloudflare failed: ${error instanceof Error ? error.message : 'unknown error'}`, { reason: error instanceof Error ? error.message : 'unknown error' }));
-    redirect('error', 'cloudflare_connect_failed', '');
-    return;
-  }
-  // Starting the sign-in cost this visitor an attempt; it turned out to be the
-  // owner of the manager, so it is given back the same way a password is.
-  clearRateLimit(context, deps.rateLimiter);
-  const created = sessions.create();
-  context.response.setHeader('Set-Cookie', sessionCookie(created.token, deps.secureCookies));
-  logger(logEvent('auth.cloudflareSignedIn', `[auth] signed in with the Cloudflare account ${account.name}`, { account: account.name }));
-  // Detached: putting a profile back is minutes of downloading, and the reader
-  // is waiting on a redirect. The console shows the job like any other.
-  void deps.restoreEverything().catch((error: unknown) => {
-    logger(logEvent('auth.cloudflareRestoreFailed', `[auth] this machine could not be restored after signing in: ${error instanceof Error ? error.message : 'unknown error'}`, { reason: error instanceof Error ? error.message : 'unknown error' }));
-  });
-  // The session goes with it, for a console that is waiting to collect this
-  // rather than reading it in its own address; see cloudflare-handoff.ts.
-  // Signed in whatever the bucket's state, R2 turned off included: a session
-  // was opened, and the Data page says what is left to do for backups.
-  redirect('signed_in', undefined, '', created.token);
 }
 
 /**
@@ -5321,23 +4986,123 @@ function isLogSourceFilter(value: string): value is LogSourceFilter {
   return value === 'all' || value === 'manager' || value === 'sillytavern' || value === 'cloudflared' || value === 'installer' || value === 'backup';
 }
 
+const FORWARDING_HEADERS = ['cf-connecting-ip', 'x-forwarded-for', 'x-forwarded-host', 'forwarded'] as const;
+
+function isDirectLoopback(request: IncomingMessage): boolean {
+  if (!isLoopbackAddress(request.socket.remoteAddress)) return false;
+  return FORWARDING_HEADERS.every((name) => request.headers[name] === undefined);
+}
+
+async function applyStartupPasswordResets(
+  env: NodeJS.ProcessEnv,
+  paths: PlatformPaths,
+  store: StateStore,
+  sessions: SessionStore,
+  logger: LogSink,
+): Promise<void> {
+  const envReset = env.STM_RESET_PASSWORD;
+  if (typeof envReset === 'string' && envReset.length > 0) {
+    const persisted = await store.getPersisted();
+    if (!persisted.appliedResetHash || !verifyPassword(envReset, persisted.appliedResetHash)) {
+      const reason = validatePassword(envReset);
+      if (reason) {
+        logger(logEvent('setup.resetPasswordInvalid', `[setup] ignored STM_RESET_PASSWORD: ${reason}`, { source: 'STM_RESET_PASSWORD', reason }));
+      } else {
+        const hash = hashPassword(envReset);
+        await store.applyPasswordReset(hash, hash);
+        sessions.revokeAll();
+        logger(logEvent('setup.passwordReset', '[setup] manager password was reset from STM_RESET_PASSWORD and all sessions were ended', { source: 'STM_RESET_PASSWORD' }));
+      }
+    }
+  }
+
+  const resetFile = join(paths.state, 'reset-password.txt');
+  let raw: string;
+  try {
+    raw = await readFile(resetFile, 'utf8');
+  } catch (error: unknown) {
+    if (isRecord(error) && error.code === 'ENOENT') return;
+    const reason = error instanceof Error ? error.message : 'could not read file';
+    logger(logEvent('setup.resetPasswordInvalid', `[setup] ignored state/reset-password.txt: ${reason}`, { source: 'state/reset-password.txt', reason }));
+    return;
+  }
+  const line = raw.replace(/^\uFEFF/u, '').replace(/\r?\n$/u, '');
+  if (line.includes('\n') || line.includes('\r')) {
+    logger(logEvent('setup.resetPasswordInvalid', '[setup] ignored state/reset-password.txt: file must contain a single line', { source: 'state/reset-password.txt', reason: 'file must contain a single line' }));
+    return;
+  }
+  const reason = validatePassword(line);
+  if (reason) {
+    logger(logEvent('setup.resetPasswordInvalid', `[setup] ignored state/reset-password.txt: ${reason}`, { source: 'state/reset-password.txt', reason }));
+    return;
+  }
+  await store.applyPasswordReset(hashPassword(line));
+  sessions.revokeAll();
+  await rm(resetFile, { force: true }).catch(() => undefined);
+  logger(logEvent('setup.passwordReset', '[setup] manager password was reset from state/reset-password.txt and all sessions were ended', { source: 'state/reset-password.txt' }));
+}
+
+async function handleAppAuth(
+  context: RequestContext,
+  appToken: string | null,
+  sessions: SessionStore,
+  rateLimiter: RateLimiter,
+  secureCookies: boolean,
+): Promise<void> {
+  if (!appToken) {
+    sendError(context.response, 404, 'not_found', 'Route not found');
+    return;
+  }
+  if (!isDirectLoopback(context.request)) {
+    sendError(context.response, 403, 'forbidden', 'App sign-in is only accepted directly from this machine');
+    return;
+  }
+  if (!checkRateLimit(context, rateLimiter)) {
+    return;
+  }
+  const body = await readJson(context.request);
+  const supplied = isRecord(body) && typeof body.token === 'string' ? body.token : '';
+  if (!supplied || !constantTimeStringEqual(supplied, appToken)) {
+    sendError(context.response, 401, 'invalid_credentials', 'The app token is incorrect');
+    return;
+  }
+  clearRateLimit(context, rateLimiter);
+  const created = sessions.create({ fromApp: true });
+  context.response.setHeader('Set-Cookie', sessionCookie(created.token, secureCookies));
+  sendJson(context.response, 200, { ok: true, session: created.session, token: created.token });
+}
+
 async function handlePasswordSetup(
   context: RequestContext,
   store: StateStore,
   sessions: SessionStore,
   rateLimiter: RateLimiter,
   secureCookies: boolean,
+  appToken: string | null,
   /** Run once the password is saved, after the answer is on its way back. */
   afterSetup?: () => Promise<void>,
 ): Promise<void> {
   if (!checkRateLimit(context, rateLimiter)) {
     return;
   }
+  // When running inside the app, unauthenticated setup is blocked so nobody on
+  // the network can claim the machine before the owner opens the app.
+  if (appToken !== null) {
+    const session = sessions.get(context.sessionToken);
+    if (!session) {
+      sendError(context.response, 403, 'open_the_app', 'Open the ST Manager app on this device to set up the manager');
+      return;
+    }
+    if (!requireCsrf(context, session.csrfToken)) {
+      return;
+    }
+  }
   const state = await store.getPersisted();
-  // A manager an account already opens - Cloudflare or Google - has an owner:
-  // its password is set from inside the console, not on the first-run page by
-  // whoever reaches it.
-  if (state.adminPasswordHash || state.ownerAccountId !== null || state.googleOwnerId) {
+  if (state.needsReset && !state.adminPasswordHash) {
+    sendError(context.response, 409, 'reset_required', 'This manager already has data without a password. Set a password using STM_RESET_PASSWORD or state/reset-password.txt');
+    return;
+  }
+  if (state.adminPasswordHash) {
     sendError(context.response, 409, 'already_configured', 'The manager admin password is already configured');
     return;
   }
@@ -5360,15 +5125,11 @@ async function handlePasswordSetup(
     sendError(context.response, 400, 'notice_acceptance_required', 'Terms and the telemetry notice must be accepted');
     return;
   }
-  // Refused for a manager a Cloudflare account already opens: it is set up,
-  // and this screen is open to whoever reaches it.
   const saved = await store.saveFirstAdminPassword(hashPassword(password));
   if (!saved) {
     sendError(context.response, 409, 'already_configured', 'The manager admin password is already configured');
     return;
   }
-  // Set up to leave for a link of its own: the first run waits for the
-  // sign-in at that link; see `firstRunDeferred`.
   const deferred = body.deferFirstRun === true;
   if (deferred) await store.setFirstRunDeferred(true);
   clearRateLimit(context, rateLimiter);
@@ -5376,8 +5137,6 @@ async function handlePasswordSetup(
   context.response.setHeader('Set-Cookie', sessionCookie(created.token, secureCookies));
   const session = created.session;
   sendJson(context.response, 201, { ok: true, setupRequired: false, session, token: created.token });
-  // After the answer, not before it: what follows takes minutes, and the
-  // reader is waiting to be let into the console.
   if (afterSetup && !deferred) await afterSetup().catch(() => undefined);
 }
 
@@ -5415,7 +5174,7 @@ async function handleLogin(
   if (deferred && firstRun) await firstRun().catch(() => undefined);
 }
 
-function requireSession(context: RequestContext, sessions: SessionStore): { csrfToken: string } | null {
+function requireSession(context: RequestContext, sessions: SessionStore): AdminSession | null {
   const session = sessions.get(context.sessionToken);
   if (!session) {
     sendError(context.response, 401, 'unauthorized', 'Manager admin authentication is required');
@@ -5434,7 +5193,7 @@ function requireCsrf(context: RequestContext, csrfToken: string): boolean {
 }
 
 function checkRateLimit(context: RequestContext, rateLimiter: RateLimiter): boolean {
-  const result = rateLimiter.check(rateLimitKey(context));
+  const result = rateLimiter.checkRequest(context.request);
   if (!result.allowed) {
     context.response.setHeader('Retry-After', result.retryAfterSeconds.toString(10));
     sendError(context.response, 429, 'rate_limited', 'Too many attempts; try again later');
@@ -5453,47 +5212,7 @@ function checkRateLimit(context: RequestContext, rateLimiter: RateLimiter): bool
  * quarter of an hour. Failures still count, and still count strictly.
  */
 function clearRateLimit(context: RequestContext, rateLimiter: RateLimiter): void {
-  rateLimiter.clear(rateLimitKey(context));
-}
-
-/**
- * Which visitor an attempt is counted against.
- *
- * The socket's address, except that through the tunnel there is only one. A
- * request that arrives from the internet goes Worker, tunnel, `cloudflared`,
- * and reaches this process over the loopback like every other - so everybody
- * outside shares a single address with the browser on the machine itself, and
- * ten bad passwords from anywhere lock out the person sitting in front of it.
- *
- * So where something in front of this manager says who is behind it, that is
- * the visitor. `CF-Connecting-IP` is the answer Cloudflare writes itself and
- * overwrites whatever a client sent, which is why it is preferred;
- * `X-Forwarded-For` is a chain each hop appends to, so the last entry is the
- * one added nearest here and the earlier ones may be anything the client typed.
- */
-function rateLimitKey(context: RequestContext): string {
-  return forwardedClientAddress(context.request) ?? context.request.socket.remoteAddress ?? 'unknown';
-}
-
-/**
- * The visitor's address according to a proxy, when there is one to believe.
- *
- * Believed only on the tunnel path: the request reached this process over the
- * loopback - which is where `cloudflared` connects from - while being addressed
- * to somewhere that is not this machine. A browser on the machine itself asks
- * for `localhost` and fails that test, and a browser on the LAN connects from
- * its own address rather than the loopback, so neither can put a header on a
- * request and be counted as somebody else. Anything already on this machine can
- * do far more than skew a counter, so it is not what this is guarding against.
- */
-function forwardedClientAddress(request: IncomingMessage): string | null {
-  if (!isLoopbackHost(request.socket.remoteAddress ?? '')) return null;
-  if (!requestAddressedElsewhere(request)) return null;
-  const connecting = headerValue(request.headers['cf-connecting-ip'])?.trim();
-  if (connecting) return connecting;
-  const chain = headerValue(request.headers['x-forwarded-for']);
-  const nearest = chain?.split(',').at(-1)?.trim();
-  return nearest ? nearest : null;
+  rateLimiter.clearRequest(context.request);
 }
 
 /**
@@ -5536,17 +5255,6 @@ function addressedOnTheInternet(context: RequestContext): boolean {
   if (!origin) return false;
   try {
     return !isLocalHostname(new URL(origin).hostname);
-  } catch {
-    return false;
-  }
-}
-
-/** Whether the request was made to an address that is not this machine. */
-function requestAddressedElsewhere(request: IncomingMessage): boolean {
-  const addressed = forwardedValue(request, 'x-forwarded-host') ?? headerValue(request.headers.host);
-  if (!addressed) return false;
-  try {
-    return !isLoopbackHost(new URL(`http://${addressed}`).hostname);
   } catch {
     return false;
   }
@@ -5647,6 +5355,12 @@ function isLoopbackHost(hostname: string): boolean {
 }
 
 function isTrustedOrigin(request: IncomingMessage, publicOrigins: readonly string[]): boolean {
+  // Browsers forbid scripts from setting Sec-Fetch-Site, so `same-origin`
+  // guarantees the request came from the same origin even when a proxy rewrites
+  // Host or an embedded view sends `Origin: null`.
+  if (headerValue(request.headers['sec-fetch-site'])?.trim().toLowerCase() === 'same-origin') {
+    return true;
+  }
   const origin = headerValue(request.headers.origin);
   if (!origin) {
     return true;
@@ -5714,8 +5428,8 @@ function openHandoff(context: RequestContext, handoffs: HandoffStore, url: strin
   // right place for it. What comes back is the secret, and that is in the body.
   if (context.searchParams.get('handoff') !== '1') return {};
   const state = new URL(url).searchParams.get('state');
-  const phoneApp = /\bSTMAndroid\//u.test(headerValue(context.request.headers['user-agent']) ?? '');
-  return state ? { handoff: handoffs.open(state, { phoneApp }) } : {};
+  const app = /\bSTM(?:Android|Desktop)\//u.test(headerValue(context.request.headers['user-agent']) ?? '');
+  return state ? { handoff: handoffs.open(state, { app }) } : {};
 }
 
 /**

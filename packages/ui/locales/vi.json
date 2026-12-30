@@ -977,6 +977,10 @@
     "profile_not_found": "Hồ sơ đó không còn nữa.",
     "profile_required": "Tạo một hồ sơ trước đã.",
     "manager_password_required": "Hãy đặt mật khẩu trình quản lý trước khi mở console ra internet.",
+    "password_required": "Hãy đặt mật khẩu STM trước khi mở trình quản lý ra mạng.",
+    "open_the_app": "Hãy mở ứng dụng ST Manager trên thiết bị này để tiếp tục.",
+    "app_session_required": "Chỉ ứng dụng ST Manager trên thiết bị này mới thực hiện được.",
+    "reset_required": "Trình quản lý này đã có dữ liệu nhưng chưa có mật khẩu. Hãy đặt mật khẩu mới bằng STM_RESET_PASSWORD hoặc tệp state/reset-password.txt.",
     "public_access_password_required": "Đặt mật khẩu SillyTavern trước khi cho thiết bị khác vào.",
     "r2_chunk_damaged": "Một tệp trong điểm khôi phục này bị hỏng từ lúc sao lưu nên không lấy lại được. Hãy chọn một điểm khôi phục khác.",
     "r2_disabled": "Sao lưu lên Cloudflare R2 đang tắt.",
@@ -1033,7 +1037,14 @@
       "releaseCheckFailed": "Không đọc được danh sách phiên bản đã phát hành: {reason}"
     },
     "setup": {
-      "passwordBootstrapped": "Đã lấy mật khẩu quản trị từ STM_ADMIN_PASSWORD"
+      "passwordBootstrapped": "Đã lấy mật khẩu quản trị từ STM_ADMIN_PASSWORD",
+      "passwordReset": "Đã đặt lại mật khẩu STM từ {source} và đăng xuất mọi phiên",
+      "resetPasswordInvalid": "Đã bỏ qua {source}: {reason}"
+    },
+    "state": {
+      "restoredFromBackup": "Không đọc được manager-state.json (đã chuyển sang {file}); đã khôi phục từ manager-state.json.bak",
+      "recreatedNeedsReset": "Không đọc được cả manager-state.json lẫn bản dự phòng; đã khởi động với trạng thái mới và yêu cầu đặt lại mật khẩu",
+      "recreatedFresh": "Không đọc được cả manager-state.json lẫn bản dự phòng; đã khởi động với trạng thái mới"
     },
     "legal": {
       "acknowledged": "Đã xác nhận điều khoản có hiệu lực từ {revision}"

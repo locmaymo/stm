@@ -65,6 +65,7 @@ export interface ManagerState {
 export interface AdminSession {
   readonly expiresAt: string;
   readonly csrfToken: string;
+  readonly fromApp: boolean;
 }
 
 export interface SetupStatus {
@@ -77,31 +78,16 @@ export interface SetupStatus {
     readonly disclaimer: string;
   };
   /**
-   * How this manager can be opened.
-   *
-   * A password is always one of them once one is set. A Cloudflare account is
-   * offered where this build has an OAuth client, and is what makes a machine
-   * that loses its disk usable: signing in is the whole of the setup, and
-   * everything that was on the machine before comes back with it.
-   *
-   * Absent on a manager too old to have been asked.
+   * True when this manager runs inside its own Android or Windows app, which
+   * opens it with a token of its own rather than a password.
    */
-  readonly cloudflareSignIn?: {
-    /** Whether this build can start a sign-in at all. */
-    readonly available: boolean;
-    /** What the account that already owns this manager is called, if one does. */
-    readonly owner: string | null;
-  };
+  readonly app?: boolean;
   /**
-   * Opening this manager with the Google account whose Drive holds its
-   * backups. Offered below Cloudflare's: it brings a wiped machine back the
-   * same way, and Cloudflare stays the way this project recommends.
+   * True when this manager has data but no password anybody knows, so it must
+   * not be taken for a new one: only the machine's owner can set one, from
+   * outside (`STM_RESET_PASSWORD`).
    */
-  readonly googleSignIn?: {
-    readonly available: boolean;
-    /** The address of the Google account that may open this manager, if one may. */
-    readonly owner: string | null;
-  };
+  readonly needsReset?: boolean;
 }
 
 /**

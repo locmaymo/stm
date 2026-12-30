@@ -39,20 +39,18 @@ const HANDOFF_TTL_MS = 10 * 60 * 1000;
 const HANDOFF_LIMIT = 8;
 
 export interface HandoffResult {
-  /** `signed_in`, `connected`, `choose_account` or `error`. */
+  /** `connected`, `links`, `choose_account` or `error`. */
   readonly outcome: string;
   /** The reason, where the outcome is `error`, and empty otherwise. */
   readonly code: string;
-  /** The session a sign-in opened, for the console waiting to become it. */
-  readonly sessionToken: string | null;
 }
 
 interface Handoff {
   readonly secret: string;
   readonly state: string;
   readonly createdAt: number;
-  /** Started by the Android app, whose sign-in finishes in the phone's browser. */
-  readonly phoneApp: boolean;
+  /** Started by the Android or desktop app, whose connect finishes in the system browser. */
+  readonly app: boolean;
   result: HandoffResult | null;
 }
 
@@ -70,26 +68,26 @@ export class HandoffStore {
     this.ttlMs = options.ttlMs ?? HANDOFF_TTL_MS;
   }
 
-  /** Name this sign-in, and hand the name to the console that asked for it. */
-  public open(state: string, options: { phoneApp?: boolean } = {}): string {
+  /** Name this connect flow, and hand the name to the console that asked for it. */
+  public open(state: string, options: { app?: boolean } = {}): string {
     const secret = randomBytes(32).toString('base64url');
-    this.prune().push({ secret, state, createdAt: this.now(), phoneApp: options.phoneApp === true, result: null });
+    this.prune().push({ secret, state, createdAt: this.now(), app: options.app === true, result: null });
     while (this.waiting.length > HANDOFF_LIMIT) this.waiting.shift();
     return secret;
   }
 
-  /** Whether a sign-in is being collected this way, which decides the return page. */
+  /** Whether a connect flow is being collected this way, which decides the return page. */
   public isOpen(state: string): boolean {
     return this.prune().some((entry) => entry.state === state);
   }
 
   /**
-   * Whether the console collecting this is the Android app's. Its sign-in
-   * ends in the phone's browser, and the page it ends on sends the reader
-   * back to the app rather than closing itself.
+   * Whether the console collecting this is the Android or desktop app's. Its
+   * connect flow ends in the system browser, and the page it ends on sends the
+   * reader back to the app rather than closing itself.
    */
-  public forPhoneApp(state: string): boolean {
-    return this.prune().some((entry) => entry.state === state && entry.phoneApp);
+  public forApp(state: string): boolean {
+    return this.prune().some((entry) => entry.state === state && entry.app);
   }
 
   /** Leave the answer for whoever is waiting on it. */

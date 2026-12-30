@@ -33,6 +33,7 @@ interface StoredSession {
   readonly csrfToken: string;
   readonly expiresAt: string;
   readonly lastUsedAt: number;
+  readonly fromApp?: boolean;
 }
 
 export interface SessionStoreOptions {
@@ -66,7 +67,7 @@ export class SessionStore {
     this.load();
   }
 
-  public create(): { token: string; session: AdminSession } {
+  public create(options: { readonly fromApp?: boolean } = {}): { token: string; session: AdminSession } {
     /*
      * The one place this map grows, and so the place to drop what has expired.
      *
@@ -87,6 +88,7 @@ export class SessionStore {
       id: randomUUID(),
       expiresAt: new Date(now + this.ttlMs).toISOString(),
       csrfToken: randomBytes(32).toString('base64url'),
+      fromApp: options.fromApp === true,
       lastUsedAt: now,
     };
     this.sessions.set(digest(token), record);
@@ -187,7 +189,7 @@ export class SessionStore {
     const now = this.now();
     for (const item of list) {
       if (!isStoredSession(item) || Date.parse(item.expiresAt) <= now) continue;
-      this.sessions.set(item.hash, { id: item.id, csrfToken: item.csrfToken, expiresAt: item.expiresAt, lastUsedAt: item.lastUsedAt });
+      this.sessions.set(item.hash, { id: item.id, csrfToken: item.csrfToken, expiresAt: item.expiresAt, fromApp: item.fromApp === true, lastUsedAt: item.lastUsedAt });
     }
   }
 
@@ -200,7 +202,7 @@ export class SessionStore {
     if (!this.file) return;
     this.prune();
     const sessions: StoredSession[] = [...this.sessions].map(([hash, record]) => ({
-      hash, id: record.id, csrfToken: record.csrfToken, expiresAt: record.expiresAt, lastUsedAt: record.lastUsedAt,
+      hash, id: record.id, csrfToken: record.csrfToken, expiresAt: record.expiresAt, fromApp: record.fromApp, lastUsedAt: record.lastUsedAt,
     }));
     const temporary = `${this.file}.${randomBytes(4).toString('hex')}.tmp`;
     try {
@@ -216,6 +218,7 @@ export class SessionStore {
     return {
       expiresAt: record.expiresAt,
       csrfToken: record.csrfToken,
+      fromApp: record.fromApp,
     };
   }
 }

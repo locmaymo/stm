@@ -451,7 +451,7 @@ test('authenticated admins can change the manager password without losing persis
   const login = await fetch(`${base}/api/v1/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: '123456' }) });
   const cookie = cookieFrom(login);
   const csrf = (await login.json() as { session: { csrfToken: string } }).session.csrfToken;
-  const changed = await fetch(`${base}/api/v1/auth/password`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrf, 'content-type': 'application/json' }, body: JSON.stringify({ password: '654321', confirmPassword: '654321' }) });
+  const changed = await fetch(`${base}/api/v1/auth/password`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrf, 'content-type': 'application/json' }, body: JSON.stringify({ currentPassword: '123456', password: '654321', confirmPassword: '654321' }) });
   assert.equal(changed.status, 200);
   const oldLogin = await fetch(`${base}/api/v1/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: '123456' }) });
   assert.equal(oldLogin.status, 401);

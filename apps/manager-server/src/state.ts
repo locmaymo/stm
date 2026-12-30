@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { KEEP_ONLINE_DEFAULT_MINUTES, parseAccessLinks, SETUP_STEPS, type AccessLinkPreference, type AccessLinkPreferences, type AccessLinkTarget, type ManagerState, type SetupStep } from '../../../packages/contracts/src/index.js';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { KEEP_ONLINE_DEFAULT_MINUTES, logEvent, parseAccessLinks, SETUP_STEPS, type AccessLinkPreference, type AccessLinkPreferences, type AccessLinkTarget, type LogSink, type ManagerState, type SetupStep } from '../../../packages/contracts/src/index.js';
 import { getPlatformPaths, type PlatformPaths } from '../../../packages/platform/src/index.js';
 import { LEGAL_META } from '../../../packages/legal/src/index.js';
 import { SILLYTAVERN_PORT } from './ports.js';
@@ -9,6 +9,7 @@ import { intervalMinutes } from './online.js';
 import { MANAGER_VERSION } from './version.js';
 
 const STATE_FILE_NAME = 'manager-state.json';
+const STATE_BACKUP_FILE_NAME = 'manager-state.json.bak';
 const STATE_SCHEMA_VERSION = 1 as const;
 /*
  * What an operator agreed to, named by the revision of the text they were
@@ -19,13 +20,25 @@ const STATE_SCHEMA_VERSION = 1 as const;
 const TERMS_VERSION = LEGAL_META.effective;
 const TELEMETRY_NOTICE_VERSION = LEGAL_META.effective;
 
-interface PersistedManagerState {
+export interface PersistedManagerState {
   readonly schemaVersion: 1;
   readonly managerVersion: string;
   readonly installId: string;
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly adminPasswordHash: string | null;
+  /**
+   * True when this installation has prior ownership or lost both state files
+   * without an app token, so it must not be treated as a fresh setup until the
+   * host owner sets a password via `STM_RESET_PASSWORD` or `reset-password.txt`.
+   */
+  readonly needsReset: boolean;
+  /**
+   * Scrypt hash of the last `STM_RESET_PASSWORD` value applied, so leaving the
+   * environment variable set across restarts does not overwrite a password
+   * changed later.
+   */
+  readonly appliedResetHash: string | null;
   /** The password the access gateway asks for, separate from the one above. */
   readonly accessPasswordHash: string | null;
   /** Whether that hash came from a six-digit passcode; see AccessGatewayState. */
@@ -102,35 +115,6 @@ interface PersistedManagerState {
    */
   readonly keepOnlineOrigin: string | null;
   /**
-   * The Cloudflare account allowed to sign in to this manager, if one has
-   * claimed it.
-   *
-   * A manager can be opened with a password, with a Cloudflare account, or
-   * with either - and the second is what makes a machine that loses its disk
-   * every few days usable at all: there is nothing to set up again, because
-   * the sign-in is the setup. The first account to sign in claims the manager,
-   * exactly as the first person to reach a manager with no password is the one
-   * who sets it; afterwards only that account is let in.
-   *
-   * The account's identifier, never a token. The tokens live in the Cloudflare
-   * connection's own file, and this says nothing about whether one is valid -
-   * only about whose manager this is.
-   */
-  readonly ownerAccountId: string | null;
-  /** What to call that account on screen, so a refusal can name it. */
-  readonly ownerAccountName: string | null;
-  /**
-   * The Google account that may open this manager, by its stable Drive user
-   * id (never a token), and its address to show.
-   *
-   * Recorded two ways only: when a manager nobody has set up is opened with
-   * Google, and when the signed-in owner connects Google Drive from the
-   * console. A manager with a password is never claimed by a stranger's
-   * Google sign-in.
-   */
-  readonly googleOwnerId: string | null;
-  readonly googleOwnerEmail: string | null;
-  /**
    * Saver mode as the panel's switch last set it, or null for never.
    *
    * Null is not off: it leaves the answer to how much memory the machine has.
@@ -141,10 +125,10 @@ interface PersistedManagerState {
   /**
    * Whether the first run was put off until the next sign-in.
    *
-   * Set up inside a studio's frame and asked for a link of its own, the reader
-   * is about to leave for that link. Installing SillyTavern while they go
-   * would be work started in a place they have already left, so it waits for
-   * them to sign in at the link.
+   * Set up inside a frame and asked for a link of its own, the reader is about
+   * to leave for that link. Installing SillyTavern while they go would be work
+   * started in a place they have already left, so it waits for them to sign in
+   * at the link.
    */
   readonly firstRunDeferred: boolean;
   /** The checklist steps seen done, which stay done; see `SetupChecklistState`. */
@@ -160,47 +144,21 @@ interface PersistedManagerState {
   readonly pendingSettingsOffer: string | null;
 }
 
-/** A Cloudflare account as a sign-in names it. */
-export interface CloudflareAccountRef {
-  readonly id: string;
-  readonly name: string;
-}
-
-/** What `claimCloudflareOwner` decided: the account let in, or why nobody is. */
-export interface CloudflareClaim {
-  readonly account: CloudflareAccountRef | null;
-  /** The account that does open this manager, to name in a refusal. */
-  readonly owner: string | null;
-  readonly refusal: 'cloudflare_not_owner' | 'cloudflare_password_first' | 'cloudflare_google_first' | 'cloudflare_account_required' | 'cloudflare_no_account' | null;
-  /**
-   * Whether this claim is what made the account the owner, on a manager
-   * nobody had set up. A sign-in that fails after this must give it back;
-   * see `abandonClaim`.
-   */
-  readonly claimed: boolean;
-}
-
-/** What `claimGoogleOwner` decided. */
-export interface GoogleClaim {
-  readonly allowed: boolean;
-  /** The account that does open this manager, to name in a refusal. */
-  readonly owner: string | null;
-  /** Why the account is not let in; null when it is. */
-  readonly refusal: 'google_not_owner' | 'google_password_first' | 'google_cloudflare_first' | null;
-  /** The same as `CloudflareClaim.claimed`. */
-  readonly claimed: boolean;
-}
-
 export interface StateStoreOptions {
   readonly paths?: PlatformPaths;
   readonly managerVersion?: string;
   readonly now?: () => Date;
+  readonly logger?: LogSink;
+  /** Mark a recreated state file as `needsReset` when both state and backup are unreadable. */
+  readonly needsResetOnCorrupt?: boolean;
 }
 
 export class StateStore {
   readonly paths: PlatformPaths;
   private readonly managerVersion: string;
   private readonly now: () => Date;
+  private readonly logger: LogSink | undefined;
+  private readonly needsResetOnCorrupt: boolean;
   private state: PersistedManagerState | null = null;
   private adminWriteQueue: Promise<void> = Promise.resolve();
 
@@ -208,69 +166,124 @@ export class StateStore {
     this.paths = options.paths ?? getPlatformPaths();
     this.managerVersion = options.managerVersion ?? MANAGER_VERSION;
     this.now = options.now ?? (() => new Date());
+    this.logger = options.logger;
+    this.needsResetOnCorrupt = options.needsResetOnCorrupt ?? true;
   }
 
-  public async load(): Promise<PersistedManagerState> {
+  public async load(options: { readonly needsResetOnCorrupt?: boolean; readonly logger?: LogSink } = {}): Promise<PersistedManagerState> {
     if (this.state) {
       return this.state;
     }
     await this.ensureDirectories();
+    const logger = options.logger ?? this.logger;
+    const needsResetOnCorrupt = options.needsResetOnCorrupt ?? this.needsResetOnCorrupt;
     try {
       const raw = await readFile(this.stateFile(), 'utf8');
-      const parsed: unknown = JSON.parse(raw);
-      const stored = this.parsePersistedState(parsed);
-      /*
-       * The version is recorded when the file is created, and an installation
-       * outlives many versions of the manager that reads it. Left alone, a
-       * state file written on a first install reported that version for the
-       * rest of its life - in the banner, in the health response, and on every
-       * usage summary. It is refreshed here, once, on the start that finds it
-       * stale.
-       */
-      this.state = stored.managerVersion === this.managerVersion
-        ? stored
-        : { ...stored, managerVersion: this.managerVersion, updatedAt: this.now().toISOString() };
-      if (this.state !== stored) await this.write(this.state);
-      return this.state;
+      const stored = this.parsePersistedState(JSON.parse(raw) as unknown);
+      return await this.adoptLoaded(stored);
     } catch (error: unknown) {
-      if (!isFileNotFound(error)) {
-        throw error;
+      if (isFileNotFound(error)) {
+        // Recover from .bak if a crash happened between replacing the primary file.
+        try {
+          const backupRaw = await readFile(this.backupFile(), 'utf8');
+          const backupState = this.parsePersistedState(JSON.parse(backupRaw) as unknown);
+          logger?.(logEvent('state.restoredFromBackup', `[state] ${STATE_FILE_NAME} was missing; restored from ${STATE_BACKUP_FILE_NAME}`, { file: STATE_FILE_NAME }));
+          return await this.adoptLoaded(backupState, true);
+        } catch (backupError: unknown) {
+          if (isFileNotFound(backupError)) {
+            const state = this.freshState(false);
+            await this.write(state);
+            this.state = state;
+            return state;
+          }
+          await this.quarantine(this.backupFile());
+          return await this.recreateAfterCorruption(needsResetOnCorrupt, logger);
+        }
       }
-      const now = this.now().toISOString();
-      const state: PersistedManagerState = {
-        schemaVersion: STATE_SCHEMA_VERSION,
-        managerVersion: this.managerVersion,
-        installId: randomUUID(),
-        createdAt: now,
-        updatedAt: now,
-        adminPasswordHash: null,
-        accessPasswordHash: null,
-        accessPasscode: false,
-        accessLanEnabled: false,
-        sillyTavernPort: SILLYTAVERN_PORT,
-        setupAcceptedAt: null,
-        termsVersion: TERMS_VERSION,
-        telemetryNoticeVersion: TELEMETRY_NOTICE_VERSION,
-        noticeAcknowledgedAt: null,
-        autoStartSillyTavern: true,
-        firstInstallStartedAt: null,
-        keepOnline: true,
-        keepOnlineMinutes: KEEP_ONLINE_DEFAULT_MINUTES,
-        keepOnlineOrigin: null,
-        ownerAccountId: null,
-        ownerAccountName: null,
-        googleOwnerId: null,
-        googleOwnerEmail: null,
-        saverMode: null,
-        accessLinkOpened: false,
-        firstRunDeferred: false,
-        setupStepsDone: [],
-        accessLinks: parseAccessLinks(null),
-        pendingSettingsOffer: null,
-      };
-      await this.write(state);
-      this.state = state;
-      return state;
+      // Primary state file is damaged: move it aside and fall back to .bak.
+      const moved = await this.quarantine(this.stateFile());
+      try {
+        const backupRaw = await readFile(this.backupFile(), 'utf8');
+        const backupState = this.parsePersistedState(JSON.parse(backupRaw) as unknown);
+        logger?.(logEvent('state.restoredFromBackup', `[state] ${STATE_FILE_NAME} was unreadable and moved to ${moved}; restored from ${STATE_BACKUP_FILE_NAME}`, { file: moved }));
+        return await this.adoptLoaded(backupState, true);
+      } catch (backupError: unknown) {
+        if (!isFileNotFound(backupError)) {
+          await this.quarantine(this.backupFile());
+        }
+        return await this.recreateAfterCorruption(needsResetOnCorrupt, logger);
+      }
+    }
+  }
+
+  private async adoptLoaded(stored: PersistedManagerState, forceWrite = false): Promise<PersistedManagerState> {
+    /*
+     * The version is recorded when the file is created, and an installation
+     * outlives many versions of the manager that reads it. Left alone, a
+     * state file written on a first install reported that version for the
+     * rest of its life - in the banner, in the health response, and on every
+     * usage summary. It is refreshed here, once, on the start that finds it
+     * stale.
+     */
+    const next = stored.managerVersion === this.managerVersion
+      ? stored
+      : { ...stored, managerVersion: this.managerVersion, updatedAt: this.now().toISOString() };
+    this.state = next;
+    if (forceWrite || next !== stored) await this.write(next);
+    return next;
+  }
+
+  private async recreateAfterCorruption(needsReset: boolean, logger?: LogSink): Promise<PersistedManagerState> {
+    const state = this.freshState(needsReset);
+    await this.write(state);
+    this.state = state;
+    logger?.(needsReset
+      ? logEvent('state.recreatedNeedsReset', '[state] manager-state.json and its backup could not be read; started with fresh state and password reset required')
+      : logEvent('state.recreatedFresh', '[state] manager-state.json and its backup could not be read; started with fresh state'));
+    return state;
+  }
+
+  private freshState(needsReset: boolean): PersistedManagerState {
+    const now = this.now().toISOString();
+    return {
+      schemaVersion: STATE_SCHEMA_VERSION,
+      managerVersion: this.managerVersion,
+      installId: randomUUID(),
+      createdAt: now,
+      updatedAt: now,
+      adminPasswordHash: null,
+      needsReset,
+      appliedResetHash: null,
+      accessPasswordHash: null,
+      accessPasscode: false,
+      accessLanEnabled: false,
+      sillyTavernPort: SILLYTAVERN_PORT,
+      setupAcceptedAt: null,
+      termsVersion: TERMS_VERSION,
+      telemetryNoticeVersion: TELEMETRY_NOTICE_VERSION,
+      noticeAcknowledgedAt: null,
+      autoStartSillyTavern: true,
+      firstInstallStartedAt: null,
+      keepOnline: true,
+      keepOnlineMinutes: KEEP_ONLINE_DEFAULT_MINUTES,
+      keepOnlineOrigin: null,
+      saverMode: null,
+      accessLinkOpened: false,
+      firstRunDeferred: false,
+      setupStepsDone: [],
+      accessLinks: parseAccessLinks(null),
+      pendingSettingsOffer: null,
+    };
+  }
+
+  private async quarantine(filePath: string): Promise<string> {
+    const stamp = this.now().toISOString().replace(/[:.]/gu, '-');
+    const target = `${filePath}.corrupt-${stamp}-${randomBytes(3).toString('hex')}`;
+    try {
+      await rename(filePath, target);
+      return basename(target);
+    } catch {
+      return basename(filePath);
     }
   }
 
@@ -284,6 +297,7 @@ export class StateStore {
       const updated: PersistedManagerState = {
         ...state,
         adminPasswordHash: passwordHash,
+        needsReset: false,
         setupAcceptedAt: acceptedAt,
         updatedAt: acceptedAt,
       };
@@ -350,9 +364,6 @@ export class StateStore {
         termsVersion: revision,
         telemetryNoticeVersion: revision,
         noticeAcknowledgedAt: now,
-        // A manager claimed by a Cloudflare account on a machine that lost its
-        // disk can reach this with nothing on record; the acknowledgement is
-        // an acceptance in that case, and there is no earlier one to keep.
         setupAcceptedAt: state.setupAcceptedAt ?? now,
         updatedAt: now,
       };
@@ -546,17 +557,16 @@ export class StateStore {
   /**
    * The password chosen on the first-run screen, for a manager nobody owns.
    *
-   * Refused once there is a password or a Cloudflare account that opens the
-   * manager: either one means it is set up, and the first-run screen is open
-   * to anyone who reaches it.
+   * Refused once there is a password or `needsReset` is set: either means the
+   * first-run screen must not hand ownership to whoever reaches it.
    */
   public async saveFirstAdminPassword(passwordHash: string): Promise<boolean> {
     let saved = false;
     const operation = async (): Promise<void> => {
       const state = await this.load();
-      if (state.adminPasswordHash || state.ownerAccountId !== null || state.googleOwnerId !== null) return;
+      if (state.adminPasswordHash || state.needsReset) return;
       const now = this.now().toISOString();
-      const updated: PersistedManagerState = { ...state, adminPasswordHash: passwordHash, setupAcceptedAt: now, updatedAt: now };
+      const updated: PersistedManagerState = { ...state, adminPasswordHash: passwordHash, needsReset: false, setupAcceptedAt: now, updatedAt: now };
       await this.write(updated);
       this.state = updated;
       saved = true;
@@ -575,17 +585,7 @@ export class StateStore {
     return this.saveAdminPassword(passwordHash);
   }
 
-  /**
-   * Set the console's password, whether or not there was one before.
-   *
-   * `saveAdminPassword` refuses when one exists and `changeAdminPassword`
-   * refuses when one does not, which between them cover setup and the settings
-   * page - but not the console that was opened with a Cloudflare account and
-   * has never had a password at all. Somebody there asking for one was told to
-   * "finish setting the manager up first", on a manager they were already
-   * signed in to. This is for callers that have already established who is
-   * asking and only need the hash written.
-   */
+  /** Set the console's password, whether or not there was one before. */
   public async setAdminPassword(passwordHash: string): Promise<void> {
     const operation = async (): Promise<void> => {
       const state = await this.load();
@@ -593,8 +593,50 @@ export class StateStore {
       const updated: PersistedManagerState = {
         ...state,
         adminPasswordHash: passwordHash,
-        // A manager claimed by a Cloudflare account accepted the terms on the
-        // screen that offered the sign-in, so this is usually already set.
+        needsReset: false,
+        setupAcceptedAt: state.setupAcceptedAt ?? now,
+        updatedAt: now,
+      };
+      await this.write(updated);
+      this.state = updated;
+    };
+    const previous = this.adminWriteQueue;
+    this.adminWriteQueue = previous.then(operation, operation);
+    await this.adminWriteQueue;
+  }
+
+  /** Remove the console's password (only allowed from a local app session when not exposed). */
+  public async clearAdminPassword(): Promise<void> {
+    const operation = async (): Promise<void> => {
+      const state = await this.load();
+      if (state.adminPasswordHash === null && !state.needsReset) return;
+      const updated: PersistedManagerState = {
+        ...state,
+        adminPasswordHash: null,
+        needsReset: false,
+        updatedAt: this.now().toISOString(),
+      };
+      await this.write(updated);
+      this.state = updated;
+    };
+    const previous = this.adminWriteQueue;
+    this.adminWriteQueue = previous.then(operation, operation);
+    await this.adminWriteQueue;
+  }
+
+  /**
+   * Apply a startup recovery password and optionally remember its hash so a
+   * forgotten `STM_RESET_PASSWORD` env var is only applied once.
+   */
+  public async applyPasswordReset(passwordHash: string, appliedResetHash?: string): Promise<void> {
+    const operation = async (): Promise<void> => {
+      const state = await this.load();
+      const now = this.now().toISOString();
+      const updated: PersistedManagerState = {
+        ...state,
+        adminPasswordHash: passwordHash,
+        needsReset: false,
+        ...(appliedResetHash !== undefined ? { appliedResetHash } : {}),
         setupAcceptedAt: state.setupAcceptedAt ?? now,
         updatedAt: now,
       };
@@ -616,6 +658,7 @@ export class StateStore {
       const updated: PersistedManagerState = {
         ...state,
         adminPasswordHash: passwordHash,
+        needsReset: false,
         updatedAt: this.now().toISOString(),
       };
       await this.write(updated);
@@ -626,206 +669,6 @@ export class StateStore {
     this.adminWriteQueue = previous.then(operation, operation);
     await this.adminWriteQueue;
     return changed;
-  }
-
-  /**
-   * Which Cloudflare account, of those a sign-in reaches, may open this
-   * manager - or why none may.
-   *
-   * The recorded owner is let in and nobody else. With none recorded, the
-   * account this manager is already connected to stands in for it: somebody
-   * signed in connected it from the console, so it is theirs, and it is
-   * recorded now. With neither, only a manager nobody has set up - no password
-   * - is claimed by the first account to ask, which is a wiped machine coming
-   * back. A manager with a password is not, or anyone who could reach its
-   * sign-in page could open it with their own account.
-   *
-   * Asked before the sign-in is kept, so a refused one changes nothing here or
-   * in the connection the owner's backups go through.
-   *
-   * Through the same queue as every other write, so two sign-ins landing
-   * together cannot both be told they are the owner.
-   */
-  public async claimCloudflareOwner(offered: readonly CloudflareAccountRef[], connected: CloudflareAccountRef | null): Promise<CloudflareClaim> {
-    let claim: CloudflareClaim = { account: null, owner: null, refusal: 'cloudflare_not_owner', claimed: false };
-    const operation = async (): Promise<void> => {
-      const state = await this.load();
-      const owner = state.ownerAccountName ?? state.ownerAccountId;
-      if (state.ownerAccountId !== null) {
-        const account = offered.find((entry) => entry.id === state.ownerAccountId) ?? null;
-        claim = account ? { account, owner, refusal: null, claimed: false } : { account: null, owner, refusal: 'cloudflare_not_owner', claimed: false };
-        return;
-      }
-      let account: CloudflareAccountRef | null;
-      // Whether nothing at all opened this manager before this sign-in.
-      const blank = state.adminPasswordHash === null && state.googleOwnerId === null;
-      if (connected !== null) {
-        account = offered.find((entry) => entry.id === connected.id) ?? null;
-        if (!account) { claim = { account: null, owner: connected.name, refusal: 'cloudflare_not_owner', claimed: false }; return; }
-      } else if (state.adminPasswordHash !== null) {
-        claim = { account: null, owner: null, refusal: 'cloudflare_password_first', claimed: false };
-        return;
-      } else if (state.googleOwnerId !== null) {
-        // Opened with Google and no password: set up all the same, so it is
-        // not the next Cloudflare account's to claim.
-        claim = { account: null, owner: state.googleOwnerEmail, refusal: 'cloudflare_google_first', claimed: false };
-        return;
-      } else {
-        account = offered.length === 1 ? offered[0] ?? null : null;
-        if (!account) { claim = { account: null, owner: null, refusal: offered.length === 0 ? 'cloudflare_no_account' : 'cloudflare_account_required', claimed: false }; return; }
-      }
-      const now = this.now().toISOString();
-      const updated: PersistedManagerState = {
-        ...state,
-        ownerAccountId: account.id,
-        ownerAccountName: account.name,
-        // Claiming a manager with a Cloudflare account is setting it up, so
-        // the terms were accepted on the screen that offered the sign-in.
-        setupAcceptedAt: state.setupAcceptedAt ?? now,
-        updatedAt: now,
-      };
-      await this.write(updated);
-      this.state = updated;
-      claim = { account, owner: account.name, refusal: null, claimed: blank };
-    };
-    const previous = this.adminWriteQueue;
-    this.adminWriteQueue = previous.then(operation, operation);
-    await this.adminWriteQueue;
-    return claim;
-  }
-
-  /**
-   * The signed-in owner connected this Cloudflare account from the console, so
-   * it may open the manager from now on, in place of any account before it.
-   */
-  public async recordCloudflareOwner(account: CloudflareAccountRef): Promise<void> {
-    const operation = async (): Promise<void> => {
-      const state = await this.load();
-      if (state.ownerAccountId === account.id && state.ownerAccountName === account.name) return;
-      const updated: PersistedManagerState = { ...state, ownerAccountId: account.id, ownerAccountName: account.name, updatedAt: this.now().toISOString() };
-      await this.write(updated);
-      this.state = updated;
-    };
-    const previous = this.adminWriteQueue;
-    this.adminWriteQueue = previous.then(operation, operation);
-    await this.adminWriteQueue;
-  }
-
-  /**
-   * Let this Google account open the manager, if it may.
-   *
-   * The recorded account is let in and nobody else. With none recorded, only
-   * a manager nobody has set up - no password, no Cloudflare owner - is
-   * claimed: that is the machine coming back after being wiped. A manager
-   * that has a password is not, or anyone who could reach its sign-in page
-   * could take it with their own Google account.
-   */
-  public async claimGoogleOwner(id: string, email: string): Promise<GoogleClaim> {
-    let claim: GoogleClaim = { allowed: false, owner: null, refusal: 'google_not_owner', claimed: false };
-    const operation = async (): Promise<void> => {
-      const state = await this.load();
-      const owner = state.googleOwnerEmail ?? state.googleOwnerId;
-      if (state.googleOwnerId !== null) {
-        claim = state.googleOwnerId === id ? { allowed: true, owner, refusal: null, claimed: false } : { allowed: false, owner, refusal: 'google_not_owner', claimed: false };
-        return;
-      }
-      // Set up some other way, and that way is named, so the refusal can say
-      // which door to use instead of only "not this one".
-      if (state.adminPasswordHash !== null) { claim = { allowed: false, owner: null, refusal: 'google_password_first', claimed: false }; return; }
-      if (state.ownerAccountId !== null) { claim = { allowed: false, owner: state.ownerAccountName ?? state.ownerAccountId, refusal: 'google_cloudflare_first', claimed: false }; return; }
-      const now = this.now().toISOString();
-      const updated: PersistedManagerState = { ...state, googleOwnerId: id, googleOwnerEmail: email, setupAcceptedAt: state.setupAcceptedAt ?? now, updatedAt: now };
-      await this.write(updated);
-      this.state = updated;
-      claim = { allowed: true, owner: email, refusal: null, claimed: true };
-    };
-    const previous = this.adminWriteQueue;
-    this.adminWriteQueue = previous.then(operation, operation);
-    await this.adminWriteQueue;
-    return claim;
-  }
-
-  /**
-   * Give back a claim a sign-in made and then could not finish.
-   *
-   * The claim is written before the sign-in is done, so two sign-ins landing
-   * together cannot both become the owner. But a sign-in that then fails -
-   * Cloudflare refusing to make a bucket, a disk that would not take the
-   * grant - opened no session for anybody, and left a manager that had an
-   * owner and no way in: the first-run screen is gone once there is an owner,
-   * a first password is refused for the same reason, and the other provider
-   * is refused because this one got there first. That was the lock-out.
-   *
-   * Only the claim this sign-in made, and only while it is still the whole of
-   * what opens the manager: a password set or another account recorded in the
-   * meantime means somebody did get in, and that is left alone.
-   */
-  public async abandonClaim(provider: 'cloudflare' | 'google', id: string): Promise<boolean> {
-    let abandoned = false;
-    const operation = async (): Promise<void> => {
-      const state = await this.load();
-      if (state.adminPasswordHash !== null) return;
-      const mine = provider === 'cloudflare'
-        ? state.ownerAccountId === id && state.googleOwnerId === null
-        : state.googleOwnerId === id && state.ownerAccountId === null;
-      if (!mine) return;
-      const updated: PersistedManagerState = {
-        ...state,
-        ...(provider === 'cloudflare' ? { ownerAccountId: null, ownerAccountName: null } : { googleOwnerId: null, googleOwnerEmail: null }),
-        // Nothing opens it now, so it is not set up either.
-        setupAcceptedAt: null,
-        updatedAt: this.now().toISOString(),
-      };
-      await this.write(updated);
-      this.state = updated;
-      abandoned = true;
-    };
-    const previous = this.adminWriteQueue;
-    this.adminWriteQueue = previous.then(operation, operation);
-    await this.adminWriteQueue;
-    return abandoned;
-  }
-
-  /** The signed-in owner connected this Google account, so it may open the manager from now on. */
-  public async recordGoogleOwner(id: string, email: string): Promise<void> {
-    await this.setGoogleOwner(id, email);
-  }
-
-  /** Stop letting a Google account open this manager. */
-  public async releaseGoogleOwner(): Promise<void> {
-    await this.setGoogleOwner(null, null);
-  }
-
-  public async googleOwner(): Promise<{ readonly id: string; readonly email: string | null } | null> {
-    const state = await this.load();
-    return state.googleOwnerId ? { id: state.googleOwnerId, email: state.googleOwnerEmail } : null;
-  }
-
-  private async setGoogleOwner(id: string | null, email: string | null): Promise<void> {
-    const operation = async (): Promise<void> => {
-      const state = await this.load();
-      if (state.googleOwnerId === id && state.googleOwnerEmail === email) return;
-      const updated: PersistedManagerState = { ...state, googleOwnerId: id, googleOwnerEmail: email, updatedAt: this.now().toISOString() };
-      await this.write(updated);
-      this.state = updated;
-    };
-    const previous = this.adminWriteQueue;
-    this.adminWriteQueue = previous.then(operation, operation);
-    await this.adminWriteQueue;
-  }
-
-  /** Stop letting a Cloudflare account open this manager. */
-  public async releaseCloudflareOwner(): Promise<void> {
-    const operation = async (): Promise<void> => {
-      const state = await this.load();
-      if (state.ownerAccountId === null) return;
-      const updated: PersistedManagerState = { ...state, ownerAccountId: null, ownerAccountName: null, updatedAt: this.now().toISOString() };
-      await this.write(updated);
-      this.state = updated;
-    };
-    const previous = this.adminWriteQueue;
-    this.adminWriteQueue = previous.then(operation, operation);
-    await this.adminWriteQueue;
   }
 
   /** Remember or clear a pending manager-settings offer from another machine. */
@@ -904,6 +747,10 @@ export class StateStore {
     return join(this.paths.state, STATE_FILE_NAME);
   }
 
+  private backupFile(): string {
+    return join(this.paths.state, STATE_BACKUP_FILE_NAME);
+  }
+
   private async ensureDirectories(): Promise<void> {
     await Promise.all([
       mkdir(this.paths.state, { recursive: true }),
@@ -920,10 +767,31 @@ export class StateStore {
   private async write(state: PersistedManagerState): Promise<void> {
     await this.ensureDirectories();
     const target = this.stateFile();
+    const backup = this.backupFile();
+    // Preserve the previous good file as .bak before overwriting the primary file.
+    try {
+      const existing = await readFile(target, 'utf8');
+      this.parsePersistedState(JSON.parse(existing) as unknown);
+      const backupTemp = `${backup}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+      try {
+        await writeFile(backupTemp, existing, { encoding: 'utf8', mode: 0o600 });
+        await rename(backupTemp, backup);
+      } catch (error: unknown) {
+        await rm(backupTemp, { force: true }).catch(() => undefined);
+        throw error;
+      }
+    } catch {
+      // Nothing valid to back up yet (first write or primary was already moved aside).
+    }
     const temporary = `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
     const serialized = `${JSON.stringify(state, null, 2)}\n`;
-    await writeFile(temporary, serialized, { encoding: 'utf8', mode: 0o600 });
-    await rename(temporary, target);
+    try {
+      await writeFile(temporary, serialized, { encoding: 'utf8', mode: 0o600 });
+      await rename(temporary, target);
+    } catch (error: unknown) {
+      await rm(temporary, { force: true }).catch(() => undefined);
+      throw error;
+    }
   }
 
   private parsePersistedState(input: unknown): PersistedManagerState {
@@ -949,6 +817,12 @@ export class StateStore {
     if (!isNullableString(input.setupAcceptedAt)) {
       throw new Error('Invalid manager state timestamp field');
     }
+    // Legacy state files owned by a cloud account without a console password
+    // must not reopen first-run setup to strangers.
+    const hadLegacyOwner = (typeof input.ownerAccountId === 'string' && input.ownerAccountId.length > 0)
+      || (typeof input.googleOwnerId === 'string' && input.googleOwnerId.length > 0);
+    const needsReset = input.adminPasswordHash === null && (input.needsReset === true || hadLegacyOwner);
+    const appliedResetHash = isNullableString(input.appliedResetHash) ? input.appliedResetHash : null;
     // State written before the access gateway existed has neither key, and a
     // missing one means the same as its default rather than a broken file.
     const accessPasswordHash = isNullableString(input.accessPasswordHash) ? input.accessPasswordHash : null;
@@ -976,13 +850,6 @@ export class StateStore {
     const keepOnline = input.keepOnline !== false;
     const keepOnlineMinutes = intervalMinutes(input.keepOnlineMinutes);
     const keepOnlineOrigin = isNullableString(input.keepOnlineOrigin) ? input.keepOnlineOrigin : null;
-    // Absent in a file written before a Cloudflare account could open this
-    // manager, which is a manager nobody has claimed that way.
-    const ownerAccountId = isNullableString(input.ownerAccountId) ? input.ownerAccountId : null;
-    const ownerAccountName = isNullableString(input.ownerAccountName) ? input.ownerAccountName : null;
-    // Absent in a file written before Google could open this manager.
-    const googleOwnerId = isNullableString(input.googleOwnerId) ? input.googleOwnerId : null;
-    const googleOwnerEmail = isNullableString(input.googleOwnerEmail) ? input.googleOwnerEmail : null;
     // Absent in every file written before the terms could be revised under a
     // running installation, which is one that has never been asked.
     const noticeAcknowledgedAt = isNullableString(input.noticeAcknowledgedAt) ? input.noticeAcknowledgedAt : null;
@@ -1000,7 +867,35 @@ export class StateStore {
     // fixed one first, and shown, which is what the console always did.
     const accessLinks = parseAccessLinks(input.accessLinks);
     const pendingSettingsOffer = isNullableString(input.pendingSettingsOffer) ? input.pendingSettingsOffer : null;
-    return { ...input, accessPasswordHash, accessPasscode, accessLanEnabled, sillyTavernPort, autoStartSillyTavern, firstInstallStartedAt, keepOnline, keepOnlineMinutes, keepOnlineOrigin, ownerAccountId, ownerAccountName, googleOwnerId, googleOwnerEmail, noticeAcknowledgedAt, saverMode, accessLinkOpened, firstRunDeferred, setupStepsDone, accessLinks, pendingSettingsOffer } as unknown as PersistedManagerState;
+    return {
+      schemaVersion: STATE_SCHEMA_VERSION,
+      managerVersion: input.managerVersion as string,
+      installId: input.installId as string,
+      createdAt: input.createdAt as string,
+      updatedAt: input.updatedAt as string,
+      adminPasswordHash: input.adminPasswordHash,
+      needsReset,
+      appliedResetHash,
+      accessPasswordHash,
+      accessPasscode,
+      accessLanEnabled,
+      sillyTavernPort,
+      setupAcceptedAt: input.setupAcceptedAt,
+      termsVersion: input.termsVersion as string,
+      telemetryNoticeVersion: input.telemetryNoticeVersion as string,
+      noticeAcknowledgedAt,
+      autoStartSillyTavern,
+      firstInstallStartedAt,
+      keepOnline,
+      keepOnlineMinutes,
+      keepOnlineOrigin,
+      saverMode,
+      accessLinkOpened,
+      firstRunDeferred,
+      setupStepsDone,
+      accessLinks,
+      pendingSettingsOffer,
+    };
   }
 }
 
