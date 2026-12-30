@@ -15,6 +15,8 @@ import { WelcomeScreen } from './welcome.js';
 
 export type Place = 'home' | 'data' | 'access' | 'settings' | 'logs' | 'chat';
 const PLACES: readonly Place[] = ['home', 'data', 'access', 'settings', 'logs', 'chat'];
+/** How long an installed SillyTavern gets to begin starting before the console opens without it. */
+const STARTS_WITHIN_MS = 6000;
 const TABS = [{ id: 'home', label: 'shell.home' }, { id: 'data', label: 'shell.data' }, { id: 'settings', label: 'shell.settings' }] as const;
 
 function placeFromHash(): Place {
@@ -38,15 +40,38 @@ export function Shell() {
   const { t, status } = useManager();
   const installed = useResource('installations');
   const [place, go] = usePlace();
+  const ready = installed ? installed.installations.some((item) => item.status === 'ready') : null;
+  const process = status?.process.status ?? null;
+  const working = Boolean(status?.install);
+
+  // The first screens stay until the SillyTavern they installed is up, which is
+  // a little after the installation itself is ready, so they can open it.
+  const [welcoming, setWelcoming] = useState(false);
+  useEffect(() => {
+    if (ready === false) { setWelcoming(true); return undefined; }
+    if (!welcoming || ready === null || working || process === 'starting') return undefined;
+    if (process === 'running' || process === 'error') { setWelcoming(false); return undefined; }
+    const timer = window.setTimeout(() => setWelcoming(false), STARTS_WITHIN_MS);
+    return () => window.clearTimeout(timer);
+  }, [process, ready, welcoming, working]);
+
+  // SillyTavern stays loaded behind the console, so coming back to it is not a
+  // reload and does not lose what was being typed.
+  const [chatKept, setChatKept] = useState(false);
+  useEffect(() => {
+    if (place === 'chat') setChatKept(true);
+    else if (process !== 'running') setChatKept(false);
+  }, [place, process]);
 
   // Until the manager has said what is installed there is nothing true to draw.
   if (!installed || !status) return <div className="stm" role="status" aria-busy="true" />;
   // Nothing to run yet: the only things to do are to begin, or to bring data in.
-  if (!installed.installations.some((item) => item.status === 'ready')) return <div className="stm"><WelcomeScreen /></div>;
+  if (!ready || welcoming) return <div className="stm"><WelcomeScreen /></div>;
 
   const at = place === 'access' ? 'home' : place === 'logs' ? 'settings' : place;
   return <div className="stm" data-place={place}>
-    {place === 'chat' ? <ChatScreen onLeave={() => go('home')} /> : <>
+    {place === 'chat' || chatKept ? <ChatScreen active={place === 'chat'} onLeave={() => go('home')} /> : null}
+    {place === 'chat' ? null : <>
       <nav className="nav" aria-label={t('shell.main')}>
         <div className="nav-brand"><Mark />STM</div>
         {TABS.map((tab) => <button key={tab.id} type="button" aria-current={at === tab.id ? 'page' : undefined} onClick={() => go(tab.id)}><Icon name={tab.id} />{t(tab.label)}</button>)}

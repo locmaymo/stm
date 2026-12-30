@@ -34,6 +34,8 @@ export function DataScreen() {
   const snapshotsData = useResource('snapshots');
   const keptData = useResource('kept');
   const profilesData = useResource('profiles');
+  // A ZIP is made on this machine's disk, which saver mode is there to spare.
+  const saving = useResource('saver')?.saver.enabled === true;
 
   const [checkedDevices, setCheckedDevices] = useState<DevicesStatus | null>(null);
   const [profilesOpen, setProfilesOpen] = useState(false);
@@ -292,7 +294,7 @@ export function DataScreen() {
 
         <div className="half">
           <Button onClick={pickZip}>{t('dataview.importZip')}</Button>
-          <Button disabled={zipBusy} onClick={downloadZip}>{t('dataview.downloadZip')}</Button>
+          {saving ? null : <Button disabled={zipBusy} onClick={downloadZip}>{t('dataview.downloadZip')}</Button>}
         </div>
       </div>
 
