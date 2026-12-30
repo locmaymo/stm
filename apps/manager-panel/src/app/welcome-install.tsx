@@ -4,7 +4,7 @@
 import type { Installation, InstallationStatus, Job, ProcessStatus } from '../../../../packages/contracts/src/index.js';
 import type { Translate } from '../i18n.js';
 import type { InstallProgressView } from '../install-ui.js';
-import { Bar, Button, Mark, Options, Sheet, type Option } from './kit.js';
+import { Bar, Button, Mark, Options, Sheet, useEasedPercent, type Option } from './kit.js';
 
 export type InstallPhase = 'downloading' | 'installing' | 'starting';
 
@@ -117,11 +117,12 @@ export function InstallStage({
   onStop: () => void;
   onHaveData: () => void;
 }) {
+  const eased = useEasedPercent(percent);
   return <div className="stage">
     <Mark size={120} state="busy" />
     <div className="welcome-progress">
       <h1>{t(PHASE_KEYS[phase])}</h1>
-      <Bar percent={percent} />
+      <Bar percent={eased} />
       <p className="sm mu">{t('welcome.willOpen')}</p>
     </div>
     <div className="stage-box">

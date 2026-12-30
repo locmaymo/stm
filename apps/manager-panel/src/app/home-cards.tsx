@@ -8,7 +8,7 @@ import { appFeatures, updateApp, type AppUpdateEvent } from '../app-bridge.js';
 import type { CloudProvider } from '../cloud-connect.js';
 import { useConnect } from './connect.js';
 import { providerDisplayName, type HomeNotice } from './home-model.js';
-import { Bar, Button, Icon, Notice, useTalk } from './kit.js';
+import { Bar, Button, Icon, Notice, useEasedPercent, useTalk } from './kit.js';
 import { Refusal, useAct, useManager } from './manager.js';
 import { useRestore } from './restore.js';
 import type { Place } from './shell.js';
@@ -72,7 +72,8 @@ function InstallNotice({ job, target, progress, stoppable, running }: {
 }) {
   const { t, call, stepText } = useManager();
   const [stopping, act] = useAct();
-  const percent = Number.isFinite(progress.progress) ? Math.min(100, Math.max(0, Math.round(progress.progress))) : null;
+  const eased = useEasedPercent(Number.isFinite(progress.progress) ? Math.min(100, Math.max(0, progress.progress)) : null);
+  const percent = eased === null ? null : Math.round(eased);
   const detail = stepText(progress);
   const title = target ? t('homeview.preparingVersion', { version: target }) : t('homeview.preparingUpdate');
   const stop = () => {

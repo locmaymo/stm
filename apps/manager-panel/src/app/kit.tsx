@@ -114,6 +114,26 @@ export function Options({ items }: { items: readonly Option[] }) {
   ))}</div>;
 }
 
+/** The points an install reports at; between two of them it can be quiet for a minute. */
+const INSTALL_STEPS = [15, 45, 70, 90, 99];
+
+/** Where a quiet install is drawn: towards its next point, slower and slower, never reaching it first. */
+export function easedPercent(reported: number, quietMs: number): number {
+  const next = INSTALL_STEPS.find((step) => step > reported) ?? 100;
+  return reported + (next - reported) * 0.9 * (1 - Math.exp(-quietMs / 40_000));
+}
+
+export function useEasedPercent(percent: number | null): number | null {
+  const [quiet, setQuiet] = useState<{ readonly at: number | null; readonly ms: number }>({ at: percent, ms: 0 });
+  useEffect(() => {
+    if (percent === null || percent >= 100) return undefined;
+    const since = Date.now();
+    const timer = window.setInterval(() => setQuiet({ at: percent, ms: Date.now() - since }), 1000);
+    return () => window.clearInterval(timer);
+  }, [percent]);
+  return percent === null || percent >= 100 ? percent : easedPercent(percent, quiet.at === percent ? quiet.ms : 0);
+}
+
 /** How far along something is; `null` when the work cannot say. */
 export function Bar({ percent }: { percent: number | null }) {
   const known = percent !== null && Number.isFinite(percent);
