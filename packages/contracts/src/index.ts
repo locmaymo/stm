@@ -1531,8 +1531,8 @@ export type AccessGatewayStatus = 'stopped' | 'running' | 'error';
  * from 1.12 on and so left every older version with no password at all.
  */
 export interface TailscaleAccess {
-  /** `missing`: not installed. `off`: installed, but not connected right now. */
-  readonly status: 'missing' | 'off' | 'ready';
+  /** `ready` when this machine is on the private network right now. */
+  readonly status: 'off' | 'ready';
   /** Whether SillyTavern may be opened over it. */
   readonly enabled: boolean;
   /** The address other machines open, while it is ready. */
