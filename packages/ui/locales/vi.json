@@ -239,7 +239,7 @@
     "keepOnlineLast": "Kiểm tra lần cuối lúc {when}.",
     "keepOnlineSaveFailed": "Không lưu được tuỳ chọn này",
     "keepOnlineSaved": "Đã lưu.",
-    "installStop": "Dừng",
+    "installStop": "Dừng cài",
     "installStopping": "Đang dừng",
     "installStopConfirm": "Dừng cài đặt này?",
     "installStopConfirmBody": "Phần đã tải sẽ bị bỏ đi và trình quản lý trả máy về như cũ. Bạn có thể cài lại bất cứ lúc nào.",

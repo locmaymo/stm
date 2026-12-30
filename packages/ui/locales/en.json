@@ -239,7 +239,7 @@
     "keepOnlineLast": "Last checked {when}.",
     "keepOnlineSaveFailed": "Could not save that setting",
     "keepOnlineSaved": "Saved.",
-    "installStop": "Stop",
+    "installStop": "Stop installing",
     "installStopping": "Stopping",
     "installStopConfirm": "Stop this installation?",
     "installStopConfirmBody": "What has been downloaded so far is thrown away and the manager puts the machine back the way it was. You can install again at any time.",

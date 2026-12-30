@@ -458,6 +458,7 @@ test('tidyInstallations recovers from crashes at every milestone and ignores emp
   await restarted.settled();
   assert.equal(await exists(first.runtimePath), false, 'old slot removed by tidy');
   assert.equal((await restarted.getActiveInstallation())?.id, second.id);
+  assert.deepEqual((await restarted.listInstallations()).map((item) => item.id), [second.id]);
   assert.equal(await readFile(join(slot2, 'plugins', 'p1', 'index.js'), 'utf8'), 'one\n');
   assert.equal(await readFile(join(slot2, 'plugins', 'p2', 'index.js'), 'utf8'), 'two\n');
   assert.equal(await readFile(join(slot2, 'plugins', 'p3', 'index.js'), 'utf8'), 'three\n');

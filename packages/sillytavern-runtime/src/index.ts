@@ -497,6 +497,10 @@ export class RuntimeManager {
     if (this.replaced && samePath(this.replaced.previous.runtimePath, other)) {
       this.replaced = null;
     }
+    // A record still marked ready for a version that is no longer on disk.
+    const listed = await this.listInstallations();
+    const kept = listed.filter((item) => item.id === active.id || item.status !== 'ready' || !this.isRuntimeSlot(item.runtimePath));
+    if (kept.length !== listed.length) await this.writeInstallations(kept);
     const otherRoot = resolve(other);
     if (this.ownsRuntimeRoot(otherRoot)) {
       this.later(async () => {
