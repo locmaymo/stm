@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { chmod, lstat, mkdir, open, readFile, readdir, rename, rm, rmdir, stat, truncate, writeFile } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
-import { BACKUP_KINDS, BACKUP_PURPOSES, backupKind, defaultBackupName, R2_CONNECTION_MODES, REMOTE_NAME_SLUG, type BackupContents, type BackupPurpose, type R2ConnectionMode, logEvent, logLineText, type BackupFilePreview, type BackupKind, type BackupManifest, type BackupSource, type LogEvent, type LogSink, type Profile, type ProfileLayout, type RestoreLosses, type RestoreMode, type RestorePreview, type LocalBackupSchedule } from '../../contracts/src/index.js';
+import { BACKUP_KINDS, BACKUP_PURPOSES, backupKind, defaultBackupName, R2_CONNECTION_MODES, REMOTE_NAME_SLUG, type BackupContents, type BackupPurpose, type R2ConnectionMode, logEvent, logLineText, type BackupFilePreview, type BackupKind, type BackupManifest, type BackupSource, type LogEvent, type KeptData, type LogSink, type Profile, type ProfileLayout, type RestoreLosses, type RestoreMode, type RestorePreview, type LocalBackupSchedule } from '../../contracts/src/index.js';
 import { createIoLimiter, ioConcurrency, runPooled } from '../../platform/src/index.js';
 import type { PlatformPaths } from '../../platform/src/index.js';
 import { ACCOUNTS_HANDLE, describeContents, OTHER_USERS_PREFIX, parseOtherUserName } from './contents.js';
@@ -131,6 +131,16 @@ export interface RestoreOptions {
    * profile's own junk, since the archive no longer names it.
    */
   readonly trim?: boolean;
+  /**
+   * Write everything beside the profile first, then exchange it in one step.
+   *
+   * Called once every file is written and checked, with the exchange to run.
+   * The caller stops SillyTavern, runs it, and returns; until then the profile
+   * is untouched and may be in use. What the exchange takes out is kept, see
+   * `BackupStore.kept`. Absent, the files are written straight into the
+   * profile, which the caller has already stopped SillyTavern for.
+   */
+  readonly swap?: (exchange: () => Promise<void>) => Promise<void>;
   /**
    * Called before each file is written, and before each uploaded chunk is
    * taken; a throw stops the restore there.
@@ -972,6 +982,23 @@ export class BackupStore {
       release();
     }
   }
+
+  /** The data the last replace took out of this profile, or null. */
+  public async kept(_profile: Profile): Promise<KeptData | null> { return null; }
+
+  /** Exchange the kept data with what is in use. The caller has stopped SillyTavern. */
+  public async exchangeKept(_profile: Profile): Promise<KeptData> { throw new BackupError('nothing_kept', 'There is no earlier data to put back'); }
+
+  /** Delete the kept data; false when there was none. */
+  public async dropKept(_profile: Profile): Promise<boolean> { return false; }
+
+  /**
+   * Finish what a stopped manager left halfway, before SillyTavern starts.
+   *
+   * `finished` completed an exchange that was under way, `discarded` removed a
+   * half-written copy that never went into use. Kept data past its week goes.
+   */
+  public async settleKept(_profile: Profile): Promise<'nothing' | 'finished' | 'discarded'> { return 'nothing'; }
 
   private async restorePlanned<T extends EntryInfo>(profile: Profile, entries: readonly T[], options: RestoreOptions, write: (plan: readonly PlannedEntry<T>[]) => Promise<void>): Promise<RestorePreview> {
     const preview = previewEntries(entries, profile.layout, options.caseInsensitive);

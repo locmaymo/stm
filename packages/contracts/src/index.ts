@@ -522,6 +522,22 @@ export interface BackupHealth {
   readonly trouble: { readonly code: BackupTroubleCode; readonly since: string | null; readonly detail: string | null } | null;
 }
 
+/**
+ * The data the last replace took out of a profile, still whole on this disk.
+ *
+ * Exchanging it with what is in use puts it back, and keeps what was in use in
+ * its place: undoing is the same exchange again, so it can be undone too.
+ */
+export interface KeptData {
+  readonly profileId: string;
+  /** When it was taken out of use. */
+  readonly keptAt: string;
+  readonly fileCount: number;
+  readonly sizeBytes: number;
+  /** True once an undo has put it here: it is then the restored data, not the data from before. */
+  readonly undone: boolean;
+}
+
 export interface BackupManifest {
   readonly schemaVersion: 1;
   readonly id: string;
