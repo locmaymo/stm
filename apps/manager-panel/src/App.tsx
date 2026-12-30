@@ -35,6 +35,7 @@ import { availableUpdate, readDismissedManagerRelease, readDismissedUpdate, save
 import { readDismissedDisplaced, readDismissedRecovery, readDismissedSettings, saveDismissedDisplaced, saveDismissedRecovery, saveDismissedSettings, shouldOfferSettings, shouldShowDisplaced, shouldShowRecovery } from './settings-offer.js';
 import { apiFetch, onSessionExpired, resetSessionWatch, sessionToken, setSessionToken } from './session.js';
 import { DeviceSyncControl, DeviceSyncNotices, deviceSyncHint } from './device-sync.js';
+import { BackupContentsLine, BackupHealthStrip, type BackupHealthHandlers } from './backup-health.js';
 import type { DeviceSyncOutcome, DeviceSyncStatus } from '../../../packages/contracts/src/index.js';
 import { NotificationBell, PushOfferDialog, PushToggle } from './notification-bell.js';
 import { answerTermuxOffer, appFeatures, bubbleRequest, hasAppChannel, importZipFromApp, openInApp, updateApp, type AppFeatures, type AppUpdateEvent, type BubbleState, type ImportSource } from './app-bridge.js';
@@ -2149,6 +2150,27 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
   // kept, hidden, when the reader goes elsewhere. See `DataActivity`.
   const [dataActivity, setDataActivity] = useState<DataActivity | null>(null);
   const openConnect = () => { setDataIntent({ kind: 'connect' }); navigate('data'); };
+  const openHandover = () => {
+    if (dismissedSettings !== null) setDismissedSettings(null);
+    void askAboutSettings();
+    const target = [...document.querySelectorAll<HTMLElement>('[data-target="handover"]')].find((candidate) => candidate.offsetParent !== null);
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      target.classList.remove('flash-target');
+      void target.offsetWidth;
+      target.classList.add('flash-target');
+      window.setTimeout(() => target.classList.remove('flash-target'), 1800);
+    } else {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+  const overviewHealthHandlers: BackupHealthHandlers = {
+    onReconnect: openConnect,
+    onOpenLogs: () => setLogsExpanded(true),
+    onChoose: openHandover,
+    onConnect: openConnect,
+    onView: () => navigate('data'),
+  };
   const openUpload = (file: File) => { setDataIntent({ kind: 'upload', file }); navigate('data'); };
   const phoneImport = usePhoneImport(saver?.enabled === true);
   const appUpdates = useAppFeatures()?.appUpdate === true;
@@ -2399,7 +2421,7 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
                 to the other machine's chats is to join it, which keeps what
                 this one has, and that offer is the notice above. */}
             {!displaced && deviceSync === null && backgroundJob === null && shouldOfferSettings(settingsOffer, dismissedSettings) && settingsOffer
-              ? <div className="mb-(--section-gap)"><RestoreEverythingCard
+              ? <div className="mb-(--section-gap)" data-target="handover"><RestoreEverythingCard
                 t={t}
                 offer={settingsOffer}
                 busy={restoringEverything || backgroundJob !== null}
@@ -2447,12 +2469,12 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
             {page !== 'data' && dataActivity?.label
               ? <DataActivityStrip t={t} label={dataActivity.label} step={dataActivity.step} percent={dataActivity.percent} onOpen={() => navigate('data')} />
               : null}
-            {page === 'overview' ? <div className="grid min-w-0 gap-(--section-gap)">{termuxOffer ? <TermuxOfferCard t={t} onStart={openTermuxImport} onDismiss={() => { answerTermuxOffer(true); setTermuxOfferAnswered(true); }} /> : activeInstallation?.status === 'ready' ? <BubbleOfferCard t={t} /> : null}{hero}{checklist}<AccessPanel t={t} process={processState} tunnel={tunnelState} config={configDocument} security={accessSecurity} sillyTavernPort={sillyTavernPort} hostAddress={shownHostAddress(online?.hostAddress ?? null)} onAction={updateRuntime} onSetLan={setAccessLan} onSetPassword={setAccessPassword} onSetAccessLink={setAccessLink} onConnectCloudflare={() => void createFixedLinks()} /><CardGrid columns={2}><DataPanel t={t} navigate={navigate} latestBackup={backups.at(-1) ?? null} snapshot={systemSnapshot} onRemeasure={remeasure} canBackUp={activeProfileId !== null && saver?.enabled !== true} onBackup={openBackup} onUpload={openUpload} onUploadFromPhone={phoneImport ? openPhoneUpload : undefined} /><SystemPanel t={t} snapshot={systemSnapshot} />{logs}</CardGrid></div> : page === 'data' ? null : page === 'metrics' ? <MetricsPage t={t} /> : page === 'config' ? <ConfigPage t={t} onConnectCloudflare={() => void createFixedLinks()} locale={preferences.locale} config={configDocument} security={accessSecurity} ports={portSettings} managerTunnel={managerTunnelState} onSetManagerTunnel={setManagerTunnel} onSetAccessLink={setAccessLink} startup={startup} saver={saver} online={online} onSetAutoStart={setAutoStartSillyTavern} onSetSaver={setSaverMode} onSetKeepOnline={setKeepOnline} onPortChange={updateSillyTavernPort} onConfigUpdate={updateConfig} onConfigReset={resetConfig} process={processState} catalog={catalog} onChangeManagerPassword={changeManagerPassword} onSetPassword={setAccessPassword} onSignOut={onSignOut} onSignOutDevices={signOutAccessDevices} onEraseEverything={eraseEverything} /> : <ResourcePanel page={page} t={t} />}
+            {page === 'overview' ? <div className="grid min-w-0 gap-(--section-gap)">{termuxOffer ? <TermuxOfferCard t={t} onStart={openTermuxImport} onDismiss={() => { answerTermuxOffer(true); setTermuxOfferAnswered(true); }} /> : activeInstallation?.status === 'ready' ? <BubbleOfferCard t={t} /> : null}{hero}{checklist}<AccessPanel t={t} process={processState} tunnel={tunnelState} config={configDocument} security={accessSecurity} sillyTavernPort={sillyTavernPort} hostAddress={shownHostAddress(online?.hostAddress ?? null)} onAction={updateRuntime} onSetLan={setAccessLan} onSetPassword={setAccessPassword} onSetAccessLink={setAccessLink} onConnectCloudflare={() => void createFixedLinks()} /><CardGrid columns={2}><DataPanel t={t} locale={preferences.locale} fail={fail} navigate={navigate} latestBackup={backups.at(-1) ?? null} snapshot={systemSnapshot} onRemeasure={remeasure} canBackUp={activeProfileId !== null && saver?.enabled !== true} onBackup={openBackup} onUpload={openUpload} onUploadFromPhone={phoneImport ? openPhoneUpload : undefined} healthHandlers={overviewHealthHandlers} /><SystemPanel t={t} snapshot={systemSnapshot} />{logs}</CardGrid></div> : page === 'data' ? null : page === 'metrics' ? <MetricsPage t={t} /> : page === 'config' ? <ConfigPage t={t} onConnectCloudflare={() => void createFixedLinks()} locale={preferences.locale} config={configDocument} security={accessSecurity} ports={portSettings} managerTunnel={managerTunnelState} onSetManagerTunnel={setManagerTunnel} onSetAccessLink={setAccessLink} startup={startup} saver={saver} online={online} onSetAutoStart={setAutoStartSillyTavern} onSetSaver={setSaverMode} onSetKeepOnline={setKeepOnline} onPortChange={updateSillyTavernPort} onConfigUpdate={updateConfig} onConfigReset={resetConfig} process={processState} catalog={catalog} onChangeManagerPassword={changeManagerPassword} onSetPassword={setAccessPassword} onSignOut={onSignOut} onSignOutDevices={signOutAccessDevices} onEraseEverything={eraseEverything} /> : <ResourcePanel page={page} t={t} />}
             {/* Kept, hidden, while it has work under way, so leaving for another
                 page does not take the work's progress and its last question
                 with it; the strip above stands in for it meanwhile. */}
             {page === 'data' || dataActivity?.holding
-              ? <div className={page === 'data' ? 'contents' : 'hidden'}><DataPage t={t} locale={preferences.locale} fail={fail} catalog={catalog} csrfToken={csrfToken} profiles={profiles} activeProfileId={activeProfileId} backups={backups} onProfilesChange={(next, active) => { setProfiles(next); setActiveProfileId(active); }} onBackupsChange={setBackups} intent={dataIntent} onIntentHandled={() => setDataIntent(null)} onActivity={setDataActivity} onTermuxMoved={() => setTermuxOfferAnswered(true)} /></div>
+              ? <div className={page === 'data' ? 'contents' : 'hidden'}><DataPage t={t} locale={preferences.locale} fail={fail} catalog={catalog} csrfToken={csrfToken} profiles={profiles} activeProfileId={activeProfileId} backups={backups} onProfilesChange={(next, active) => { setProfiles(next); setActiveProfileId(active); }} onBackupsChange={setBackups} intent={dataIntent} onIntentHandled={() => setDataIntent(null)} onActivity={setDataActivity} onTermuxMoved={() => setTermuxOfferAnswered(true)} active={page === 'data'} onOpenLogs={() => setLogsExpanded(true)} onChooseHandover={openHandover} /></div>
               : null}
           </PageContainer>
           <MobileNav
@@ -4274,7 +4296,7 @@ function ShareDialog({ t, open, onOpenChange, label, links, description, choice 
  * is advice printed on a page rather than offered where it can be acted on;
  * that belongs next to the setting itself.
  */
-function DataPanel({ t, navigate, latestBackup, snapshot, onRemeasure, canBackUp, onBackup, onUpload, onUploadFromPhone }: { t: Translate; navigate: Navigate; latestBackup: BackupManifest | null; snapshot: SystemSnapshot | null; onRemeasure: () => Promise<void>; /** False in saver mode, which keeps no copy on this machine. */ canBackUp: boolean; onBackup: () => void; onUpload: (file: File) => void; /** Given in the Android app, which sends a zip from the phone itself. */ onUploadFromPhone?: (() => void) | undefined }) {
+function DataPanel({ t, locale, fail, navigate, latestBackup, snapshot, onRemeasure, canBackUp, onBackup, onUpload, onUploadFromPhone, healthHandlers }: { t: Translate; locale: LocaleCode; fail: Fail; navigate: Navigate; latestBackup: BackupManifest | null; snapshot: SystemSnapshot | null; onRemeasure: () => Promise<void>; /** False in saver mode, which keeps no copy on this machine. */ canBackUp: boolean; onBackup: () => void; onUpload: (file: File) => void; /** Given in the Android app, which sends a zip from the phone itself. */ onUploadFromPhone?: (() => void) | undefined; healthHandlers: BackupHealthHandlers }) {
   /*
    * Two figures, because they answer two different questions.
    *
@@ -4301,6 +4323,14 @@ function DataPanel({ t, navigate, latestBackup, snapshot, onRemeasure, canBackUp
   return <Card data-tour="data" className="overview-pair">
     <PanelHeading icon={<Database />}>{t('console.dataAndBackups')}</PanelHeading>
     <CardContent className="flex-1">
+      <BackupHealthStrip
+        t={t}
+        locale={locale}
+        fail={fail}
+        refreshKey={latestBackup?.id ?? ''}
+        handlers={healthHandlers}
+        className="mb-3"
+      />
       <div className="grid gap-1">
         <DetailRow label={t('console.sizeLabel')}>
           {measured
@@ -4742,7 +4772,7 @@ interface DataActivity {
   readonly holding: boolean;
 }
 
-function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfileId, backups, onProfilesChange, onBackupsChange, intent, onIntentHandled, onActivity, onTermuxMoved }: { t: Translate; locale: string; fail: Fail; catalog: Record<string, unknown>; csrfToken: string; profiles: Profile[]; activeProfileId: string | null; backups: BackupManifest[]; onProfilesChange: (profiles: Profile[], activeProfileId: string | null) => void; onBackupsChange: (backups: BackupManifest[]) => void; /** Something the overview sent the reader here to do. */ intent: DataIntent | null; onIntentHandled: () => void; /** Told whenever what the page has under way changes; see `DataActivity`. */ onActivity: (activity: DataActivity | null) => void; /** A SillyTavern came over from Termux, which answers the overview's offer. */ onTermuxMoved: () => void }) {
+function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfileId, backups, onProfilesChange, onBackupsChange, intent, onIntentHandled, onActivity, onTermuxMoved, active, onOpenLogs, onChooseHandover }: { t: Translate; locale: LocaleCode; fail: Fail; catalog: Record<string, unknown>; csrfToken: string; profiles: Profile[]; activeProfileId: string | null; backups: BackupManifest[]; onProfilesChange: (profiles: Profile[], activeProfileId: string | null) => void; onBackupsChange: (backups: BackupManifest[]) => void; /** Something the overview sent the reader here to do. */ intent: DataIntent | null; onIntentHandled: () => void; /** Told whenever what the page has under way changes; see `DataActivity`. */ onActivity: (activity: DataActivity | null) => void; /** A SillyTavern came over from Termux, which answers the overview's offer. */ onTermuxMoved: () => void; active: boolean; onOpenLogs: () => void; onChooseHandover: () => void }) {
   const [busyAction, setBusyAction] = useState<string | null>(null);
   /*
    * The one thing on this page that is state rather than a result.
@@ -4854,6 +4884,7 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
   // Newest first: the archive somebody wants is nearly always the last one taken.
   const [backupQuery, setBackupQuery] = useState<TableQuery>(() => initialQuery({ sort: 'createdAt', direction: 'desc' }));
   const [snapshotQuery, setSnapshotQuery] = useState<TableQuery>(() => initialQuery({ pageSize: 5, sort: 'createdAt', direction: 'desc' }));
+  const [healthRefresh, setHealthRefresh] = useState(0);
   const busy = busyAction !== null;
   const labels = tableLabels(t);
   const { toast } = useToast();
@@ -4877,6 +4908,7 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
     }
     if (scheduleResponse?.ok) setBackupSchedule((await scheduleResponse.json() as { schedule: LocalBackupSchedule }).schedule);
     if (saverResponse?.ok) setSaving((await saverResponse.json() as { saver: SaverState }).saver.enabled);
+    setHealthRefresh((current) => current + 1);
   };
   const [loaded, setLoaded] = useState(false);
   useEffect(() => { void refresh().finally(() => setLoaded(true)); }, []);
@@ -5875,7 +5907,7 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
   const backupColumns: DataTableColumn<BackupManifest>[] = [
     // The kind rides under the name on a phone, where there is no room for a
     // column of its own, and has its column from `md` up.
-    { id: 'name', header: t('common.name'), sortable: true, cell: (backup) => <span className="grid min-w-0 justify-items-start gap-1"><span className="font-medium break-all" title={backup.name}>{displayName(backup)}</span>{backup.note ? <span className="line-clamp-2 text-xs whitespace-pre-line text-muted-foreground" title={backup.note}>{backup.note}</span> : null}<span className="md:hidden"><BackupKindBadge t={t} backup={backup} /></span></span> },
+    { id: 'name', header: t('common.name'), sortable: true, cell: (backup) => <span className="grid min-w-0 justify-items-start gap-1"><span className="font-medium break-all" title={backup.name}>{displayName(backup)}</span><BackupContentsLine t={t} contents={backup.contents} />{backup.note ? <span className="line-clamp-2 text-xs whitespace-pre-line text-muted-foreground" title={backup.note}>{backup.note}</span> : null}<span className="md:hidden"><BackupKindBadge t={t} backup={backup} /></span></span> },
     { id: 'kind', header: t('console.backupKind'), sortable: true, showFrom: 'md', cell: (backup) => <BackupKindBadge t={t} backup={backup} /> },
     { id: 'createdAt', header: t('console.backupCreated'), sortable: true, showFrom: 'sm', cell: (backup) => <span className="whitespace-nowrap text-muted-foreground">{new Date(backup.createdAt).toLocaleString()}</span> },
     { id: 'sizeBytes', header: t('console.backupSize'), sortable: true, align: 'end', showFrom: 'sm', cell: (backup) => <span className="whitespace-nowrap text-muted-foreground">{formatBytes(backup.sizeBytes)}</span> },
@@ -5932,9 +5964,12 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
       // Digits rather than the locale's long form below `sm`: "18:05
       // 18/09/2026" is half the width of what `toLocaleString` writes and is
       // read the same way in both languages.
-      cell: (snapshot) => <span className="whitespace-nowrap">
-        <span className="sm:hidden">{shortWhen(snapshot.createdAt)}</span>
-        <span className="hidden sm:inline">{new Date(snapshot.createdAt).toLocaleString()}</span>
+      cell: (snapshot) => <span className="grid min-w-0 justify-items-start gap-1">
+        <span className="whitespace-nowrap">
+          <span className="sm:hidden">{shortWhen(snapshot.createdAt)}</span>
+          <span className="hidden sm:inline">{new Date(snapshot.createdAt).toLocaleString()}</span>
+        </span>
+        <BackupContentsLine t={t} contents={snapshot.contents} />
       </span>,
     },
     // The data the point holds, which is what bringing it back downloads. The
@@ -5956,7 +5991,29 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
     },
   ];
 
+  const scrollToIncompleteBackup = () => {
+    const newestLocal = backups.reduce<number>((best, item) => ((item.contents?.missing.count ?? 0) > 0 ? Math.max(best, Date.parse(item.createdAt) || 0) : best), -1);
+    const newestCloud = r2Snapshots.reduce<number>((best, item) => ((item.contents?.missing.count ?? 0) > 0 ? Math.max(best, Date.parse(item.createdAt) || 0) : best), -1);
+    const targetName = newestCloud > newestLocal ? 'cloud-snapshots' : 'local-backups';
+    document.querySelector<HTMLElement>(`[data-target="${targetName}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
   return <div className="grid min-w-0 gap-4">
+    <BackupHealthStrip
+      t={t}
+      locale={locale}
+      fail={fail}
+      intervalMs={r2Config?.transfer ? POLL_TRANSFER_MS : POLL_BACKGROUND_MS}
+      refreshKey={healthRefresh}
+      enabled={active}
+      handlers={{
+        onReconnect: () => setDestinationOpen(true),
+        onOpenLogs,
+        onChoose: onChooseHandover,
+        onConnect: () => setDestinationOpen(true),
+        onView: scrollToIncompleteBackup,
+      }}
+    />
     {/* First on the page, because it is the reason to read the rest of it. It
         stops being shown once backups are leaving this machine: the storage is
         still temporary then, but it no longer costs the reader anything.
@@ -5983,7 +6040,7 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
       </AlertDescription>
     </Alert> : null}
 
-    <Card>
+    <Card data-target="local-backups">
       {/*
         * Whose backups these are, as a small control in the card's corner.
         *
@@ -6114,7 +6171,7 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
           * the schedules and the passwords - which is a thing to come looking
           * for on the page about backups, not a thing to be offered.
           */}
-        {settingsOffer?.available && !settingsOffer.mine && !displaced ? <Alert>
+        {settingsOffer?.available && !settingsOffer.mine && !displaced ? <Alert data-target="handover">
           <Settings2 />
           <AlertTitle>{t('console.r2SettingsTitle', { name: machineName(settingsOffer.label ?? ''), when: settingsOffer.writtenAt ? new Date(settingsOffer.writtenAt).toLocaleString() : '' })}</AlertTitle>
           <AlertDescription className="grid gap-2">
@@ -6234,7 +6291,7 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
             : signedIn
             ? <CloudflareUsagePanel t={t} lastUploadAt={r2Config.lastUploadAt} fallback={<R2Usage t={t} config={r2Config} />} onRegisterRefresh={(fn) => { usageRefresh.current = fn; }} />
             : <R2Usage t={t} config={r2Config} />}
-          <div className="grid gap-2">
+          <div className="grid gap-2" data-target="cloud-snapshots">
             <h3 className="text-sm font-medium">{t('console.r2Snapshots')}</h3>
             <DataTable
               rows={r2Snapshots}
