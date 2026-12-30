@@ -9,6 +9,7 @@ import {
   BackupHealthBanner,
   MAX_SHOWN_MISSING,
   formatBackupContents,
+  formatBackupPlugins,
   isBackupHealth,
   latestBackupAt,
   missingFilesView,
@@ -102,6 +103,43 @@ test('BackupContentsLine renders nothing without contents, summary when complete
   assert.ok(missingHtml.includes('Thiếu 3 tệp'));
   assert.ok(missingHtml.includes('text-destructive'));
   assert.ok(!missingHtml.includes('128 chat'));
+});
+
+test('formatBackupPlugins and BackupContentsLine show server plugins as muted text, capped at 3 names plus overflow', () => {
+  assert.equal(formatBackupPlugins(vi, undefined), null);
+  assert.equal(formatBackupPlugins(vi, []), null);
+  assert.equal(formatBackupPlugins(vi, ['a', 'b']), 'Không gồm plugin máy chủ: a, b');
+  assert.equal(formatBackupPlugins(en, ['a', 'b']), 'Server plugins not included: a, b');
+  assert.equal(formatBackupPlugins(vi, ['a', 'b', 'c']), 'Không gồm plugin máy chủ: a, b, c');
+  assert.equal(formatBackupPlugins(vi, ['a', 'b', 'c', 'd', 'e']), 'Không gồm plugin máy chủ: a, b, c +2');
+  assert.equal(formatBackupPlugins(en, ['a', 'b', 'c', 'd', 'e']), 'Server plugins not included: a, b, c +2');
+
+  const htmlVi = renderToStaticMarkup(createElement(BackupContentsLine, {
+    t: vi,
+    contents: makeContents({ plugins: ['alpha', 'beta', 'gamma', 'delta'] }),
+  }));
+  assert.ok(htmlVi.includes('128 chat · 24 nhân vật · 3 thế giới · 12 extension · Không gồm plugin máy chủ: alpha, beta, gamma +1'));
+  assert.ok(htmlVi.includes('text-muted-foreground'));
+  assert.ok(!htmlVi.includes('text-destructive'));
+
+  const htmlEn = renderToStaticMarkup(createElement(BackupContentsLine, {
+    t: en,
+    contents: makeContents({ plugins: ['alpha', 'beta'] }),
+  }));
+  assert.ok(htmlEn.includes('Server plugins not included: alpha, beta'));
+  assert.ok(!htmlEn.includes('text-destructive'));
+
+  // Missing files still show the muted plugin note alongside the warning without coloring plugins red.
+  const bothHtml = renderToStaticMarkup(createElement(BackupContentsLine, {
+    t: vi,
+    contents: makeContents({
+      plugins: ['alpha'],
+      missing: { count: 1, names: ['chats/a.jsonl'] },
+    }),
+  }));
+  assert.ok(bothHtml.includes('Thiếu 1 tệp'));
+  assert.ok(bothHtml.includes('Không gồm plugin máy chủ: alpha'));
+  assert.ok(bothHtml.includes('text-muted-foreground'));
 });
 
 test('latestBackupAt picks the newer of local and cloud timestamps', () => {

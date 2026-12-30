@@ -1,3 +1,5 @@
+import { readdir, stat } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { BackupContents } from '../../contracts/src/index.js';
 
 /**
@@ -16,8 +18,58 @@ export const ACCOUNTS_HANDLE = '_storage';
 /** How many missing files are named; the rest are only counted. */
 const MAX_MISSING_NAMES = 20;
 
+const SERVER_PLUGIN_SCRIPT = /\.(?:js|mjs|cjs)$/iu;
+const IGNORED_PLUGIN_NAMES = new Set(['node_modules', 'package.json']);
+
+/**
+ * Server plugins found in `<runtimePath>/plugins/`, which backups never copy.
+ *
+ * Subdirectories and `.js/.mjs/.cjs` files count; dotfiles, `node_modules`
+ * and `package.json` do not. A missing or unreadable directory reads as none
+ * rather than failing or marking the backup incomplete.
+ */
+export async function listServerPlugins(runtimePath: string): Promise<string[]> {
+  const directory = join(runtimePath, 'plugins');
+  let entries;
+  try {
+    entries = await readdir(directory, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const names: string[] = [];
+  for (const entry of entries) {
+    if (entry.name.startsWith('.') || IGNORED_PLUGIN_NAMES.has(entry.name)) continue;
+    if (entry.isDirectory()) {
+      names.push(entry.name);
+      continue;
+    }
+    if (entry.isFile()) {
+      if (SERVER_PLUGIN_SCRIPT.test(entry.name)) names.push(entry.name);
+      continue;
+    }
+    if (entry.isSymbolicLink()) {
+      try {
+        const target = await stat(join(directory, entry.name));
+        if (target.isDirectory() || (target.isFile() && SERVER_PLUGIN_SCRIPT.test(entry.name))) {
+          names.push(entry.name);
+        }
+      } catch {
+        // Broken or unreadable links are ignored, never reported as missing.
+      }
+    }
+  }
+  return names.sort((left, right) => left.localeCompare(right));
+}
+
+/** Read an optional `BackupContents.plugins` list, omitting it when absent or empty. */
+export function parseBackupPlugins(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const names = value.filter((name): name is string => typeof name === 'string' && name.length > 0);
+  return names.length > 0 ? names : undefined;
+}
+
 /** Count what somebody would look for in a backup, from the names it holds. */
-export function describeContents(names: Iterable<string>, missing: readonly string[] = []): BackupContents {
+export function describeContents(names: Iterable<string>, missing: readonly string[] = [], plugins: readonly string[] = []): BackupContents {
   let chats = 0;
   let characters = 0;
   let worlds = 0;
@@ -44,7 +96,9 @@ export function describeContents(names: Iterable<string>, missing: readonly stri
     else if (parts[0] === 'backgrounds' && parts.length === 2) backgrounds += 1;
     else if (parts[0] === 'extensions' && parts.length > 2) extensions.add(`${handle}/${parts[1]}`);
   }
+  const listedPlugins = plugins.filter((name) => name.length > 0);
   return {
+    ...(listedPlugins.length > 0 ? { plugins: listedPlugins } : {}),
     chats, characters, worlds, backgrounds, extensions: extensions.size, users: users.size,
     missing: { count: missing.length, names: missing.slice(0, MAX_MISSING_NAMES) },
   };

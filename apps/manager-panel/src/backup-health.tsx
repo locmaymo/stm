@@ -10,6 +10,8 @@ import { usePoll } from './use-poll.js';
 
 /** Maximum missing file names listed before collapsing the remainder into a count. */
 export const MAX_SHOWN_MISSING = 20;
+/** Maximum server plugin names listed before collapsing the remainder into `+n`. */
+export const MAX_SHOWN_PLUGINS = 3;
 
 export interface MissingFilesView {
   readonly count: number;
@@ -72,6 +74,15 @@ export function isBackupHealth(value: unknown): value is BackupHealth {
     && (value.trouble.detail === null || typeof value.trouble.detail === 'string');
 }
 
+/** Format server plugins omitted from a backup (up to 3 names, then `+n`). */
+export function formatBackupPlugins(t: Translate, plugins: readonly string[] | undefined): string | null {
+  if (!plugins || plugins.length === 0) return null;
+  const shown = plugins.slice(0, MAX_SHOWN_PLUGINS);
+  const overflow = plugins.length - shown.length;
+  const names = overflow > 0 ? `${shown.join(', ')} +${overflow}` : shown.join(', ');
+  return t('console.backupContentsPlugins', { names });
+}
+
 /** Summarize a backup's contents; chats and characters always show, zeroes hide. */
 export function formatBackupContents(t: Translate, contents: BackupContents): string {
   const parts: string[] = [
@@ -82,6 +93,8 @@ export function formatBackupContents(t: Translate, contents: BackupContents): st
   if (contents.backgrounds > 0) parts.push(t('console.backupContentsBackgrounds', { count: contents.backgrounds }));
   if (contents.extensions > 0) parts.push(t('console.backupContentsExtensions', { count: contents.extensions }));
   if (contents.users > 1) parts.push(t('console.backupContentsUsers', { count: contents.users }));
+  const plugins = formatBackupPlugins(t, contents.plugins);
+  if (plugins) parts.push(plugins);
   return parts.join(' \u00b7 ');
 }
 
@@ -202,9 +215,10 @@ export interface BackupContentsLineProps {
 export function BackupContentsLine({ t, contents }: BackupContentsLineProps): ReactElement | null {
   if (!contents) return null;
   const missing = missingFilesView(contents);
+  const plugins = formatBackupPlugins(t, contents.plugins);
   if (missing) {
     const label = t('console.backupMissingFiles', { count: missing.count });
-    return (
+    const missingControl = (
       <Popover>
         <PopoverTrigger asChild>
           <button
@@ -227,6 +241,13 @@ export function BackupContentsLine({ t, contents }: BackupContentsLineProps): Re
           ) : null}
         </PopoverContent>
       </Popover>
+    );
+    if (!plugins) return missingControl;
+    return (
+      <span className="grid gap-0.5">
+        {missingControl}
+        <span className="text-xs leading-snug text-muted-foreground">{plugins}</span>
+      </span>
     );
   }
   return <span className="text-xs leading-snug text-muted-foreground">{formatBackupContents(t, contents)}</span>;
