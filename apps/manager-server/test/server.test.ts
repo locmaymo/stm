@@ -379,32 +379,6 @@ test('starting SillyTavern with the manager is on by default, and stays where it
   assert.equal((await restarted.json() as { startup: { autoStartSillyTavern: boolean } }).startup.autoStartSillyTavern, false);
 });
 
-test('a setup step written down as done stays done across a restart', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'stm-checklist-'));
-  const manager = await createServer({ root, bootstrapPassword: 'correct horse battery staple' });
-  const base = serverUrl(manager);
-  const auth = await signIn(base);
-  const post = (done: unknown, csrf = auth.csrfToken) => fetch(`${base}/api/v1/checklist`, { method: 'POST', headers: { cookie: auth.cookie, 'x-csrf-token': csrf, 'content-type': 'application/json' }, body: JSON.stringify({ done }) });
-
-  const initial = await fetch(`${base}/api/v1/checklist`, { headers: { cookie: auth.cookie } });
-  assert.deepEqual(await initial.json(), { done: [] });
-
-  // Added to, never replaced, and kept in the checklist's own order.
-  assert.deepEqual(await (await post(['pin'])).json(), { done: ['pin'] });
-  assert.deepEqual(await (await post(['install'])).json(), { done: ['install', 'pin'] });
-  assert.deepEqual(await (await post([])).json(), { done: ['install', 'pin'] });
-
-  // A step the checklist does not have is refused, and so is a write without the token.
-  assert.equal((await post(['everything'])).status, 400);
-  assert.equal((await post(['open'], 'wrong')).status, 403);
-
-  await manager.close();
-  const again = await createServer({ root });
-  t.after(() => again.close());
-  const restarted = await fetch(`${serverUrl(again)}/api/v1/checklist`, { headers: { cookie: (await signIn(serverUrl(again))).cookie } });
-  assert.deepEqual(await restarted.json(), { done: ['install', 'pin'] });
-});
-
 test('the startup setting is not readable without signing in', async (t) => {
   const manager = await createServer({ bootstrapPassword: 'correct horse battery staple' });
   t.after(() => manager.close());
@@ -425,7 +399,7 @@ test('a console whose cookie the browser drops signs in with the token instead',
   assert.notEqual(body.token, body.session.csrfToken);
 
   const bearer = { authorization: `Bearer ${body.token}` };
-  assert.equal((await fetch(`${base}/api/v1/process`, { headers: bearer })).status, 200);
+  assert.equal((await fetch(`${base}/api/v1/status`, { headers: bearer })).status, 200);
   // And says which session it was, so a window that has one can hand it on.
   const probed = await fetch(`${base}/api/v1/auth/session`, { headers: bearer });
   assert.equal(probed.status, 200);
@@ -433,15 +407,15 @@ test('a console whose cookie the browser drops signs in with the token instead',
 
   // No cookie and no header is still nobody, and a token that was never issued
   // is nobody either - the header is a way to present a session, not to skip one.
-  assert.equal((await fetch(`${base}/api/v1/process`)).status, 401);
-  assert.equal((await fetch(`${base}/api/v1/process`, { headers: { authorization: 'Bearer not-a-session' } })).status, 401);
+  assert.equal((await fetch(`${base}/api/v1/status`)).status, 401);
+  assert.equal((await fetch(`${base}/api/v1/status`, { headers: { authorization: 'Bearer not-a-session' } })).status, 401);
   // Nor is the address a place to put it: a token in a URL is a token in the
   // history, the access log, and whatever Referer the next page sends.
-  assert.equal((await fetch(`${base}/api/v1/process?token=${body.token}`)).status, 401);
+  assert.equal((await fetch(`${base}/api/v1/status?token=${body.token}`)).status, 401);
 
   // Signing out ends the session however it was presented.
   assert.equal((await fetch(`${base}/api/v1/auth/logout`, { method: 'POST', headers: { ...bearer, 'x-csrf-token': body.session.csrfToken } })).status, 200);
-  assert.equal((await fetch(`${base}/api/v1/process`, { headers: bearer })).status, 401);
+  assert.equal((await fetch(`${base}/api/v1/status`, { headers: bearer })).status, 401);
 });
 
 test('authenticated admins can change the manager password without losing persistence', async (t) => {
@@ -491,60 +465,10 @@ test('SillyTavern steps aside when the gateway was moved onto its port', async (
   t.after(() => manager.close());
   const base = serverUrl(manager);
   const auth = await signIn(base);
-  const settings = await (await fetch(`${base}/api/v1/config/port`, { headers: { cookie: auth.cookie } })).json() as { port: number; reserved: { manager: number; access: number } };
+  const settings = (await (await fetch(`${base}/api/v1/status`, { headers: { cookie: auth.cookie } })).json() as ConsoleStatus).ports;
   assert.equal(settings.reserved.access, SILLYTAVERN_PORT);
   assert.notEqual(settings.port, SILLYTAVERN_PORT, 'SillyTavern is not started on the port the gateway holds');
   assert.notEqual(settings.port, settings.reserved.manager);
-});
-
-test('SillyTavern can be moved to another port, but never onto one the manager holds', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'stm-port-api-'));
-  const manager = await createServer({ root, bootstrapPassword: 'correct horse battery staple' });
-  // Closed by hand below to reopen the same directory, so the cleanup only runs
-  // if the test gave up before getting there.
-  let stillOpen = true;
-  t.after(async () => { if (stillOpen) await manager.close(); });
-  const base = serverUrl(manager);
-  const auth = await signIn(base);
-  const headers = { cookie: auth.cookie, 'x-csrf-token': auth.csrfToken, origin: base, 'content-type': 'application/json' };
-  const put = (port: unknown): Promise<Response> => fetch(`${base}/api/v1/config/port`, { method: 'PUT', headers, body: JSON.stringify({ port }) });
-
-  const before = await (await fetch(`${base}/api/v1/config/port`, { headers: { cookie: auth.cookie } })).json() as { port: number; reserved: { manager: number } };
-  /*
-   * Not the preferred number, necessarily.
-   *
-   * A port this project only prefers steps aside when the machine already holds
-   * it, which is the whole point of `settlePort` - so pinning the number here
-   * made the test fail on any machine already running a SillyTavern. What the
-   * panel has to be told is the port in use, whichever it turned out to be.
-   */
-  assert.ok(before.port >= SILLYTAVERN_PORT && before.port < SILLYTAVERN_PORT + 64, `SillyTavern is on ${before.port}`);
-  assert.notEqual(before.port, manager.port);
-  assert.equal(before.reserved.manager, manager.port, 'the panel is told which port the console itself holds');
-
-  // The console answers on this one, so SillyTavern may not have it.
-  const clash = await put(manager.port);
-  assert.equal(clash.status, 400);
-  assert.equal((await clash.json() as { error: { code: string } }).error.code, 'port_conflict');
-
-  const privileged = await put(80);
-  assert.equal(privileged.status, 400);
-  assert.equal((await privileged.json() as { error: { code: string } }).error.code, 'port_invalid');
-
-  const moved = await put(8123);
-  assert.equal(moved.status, 200);
-  assert.equal((await moved.json() as { port: number }).port, 8123);
-  assert.equal((await (await fetch(`${base}/api/v1/config/port`, { headers: { cookie: auth.cookie } })).json() as { port: number }).port, 8123);
-
-  // It has to outlive the process, or the next start would go back to 8000
-  // while the door carried on pointing at 8123.
-  stillOpen = false;
-  await manager.close();
-  const again = await createServer({ root });
-  t.after(() => again.close());
-  const reopened = serverUrl(again);
-  const session = await signIn(reopened);
-  assert.equal((await (await fetch(`${reopened}/api/v1/config/port`, { headers: { cookie: session.cookie } })).json() as { port: number }).port, 8123);
 });
 
 test('config follows the active runtime, and sharing waits for an access password', async (t) => {
@@ -634,9 +558,9 @@ test('authenticated installation endpoints return versions and a pollable job', 
   assert.ok(allLogEntries.some((entry) => entry.source === 'manager'));
   const invalidLogs = await fetch(`${base}/api/v1/logs?source=unknown&after=0`, { headers: { cookie } });
   assert.equal(invalidLogs.status, 400);
-  const process = await fetch(`${base}/api/v1/process`, { headers: { cookie } });
-  assert.equal(process.status, 200);
-  assert.ok(['stopped', 'error'].includes((await process.json() as { status: string }).status));
+  const status = await fetch(`${base}/api/v1/status`, { headers: { cookie } });
+  assert.equal(status.status, 200);
+  assert.ok(['stopped', 'error'].includes((await status.json() as ConsoleStatus).process.status));
   const processStart = await fetch(`${base}/api/v1/process/start`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrf } });
   assert.equal(processStart.status, 200);
   assert.equal((await processStart.json() as { status: string }).status, 'error');
@@ -696,14 +620,19 @@ test('local backup endpoints create, preview, download, and restore a profile ar
   assert.equal(download.status, 200);
   assert.match(download.headers.get('content-type') ?? '', /application\/zip/);
   const archiveBytes = await download.arrayBuffer();
-  const importedPreview = await fetch(`${base}/api/v1/backups/import/preview`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrf, 'content-type': 'application/zip' }, body: archiveBytes });
-  assert.equal(importedPreview.status, 200);
-  const importedBody = await importedPreview.json() as { fileCount: number; backup: { id: string; source: string } };
+  const bytes = new Uint8Array(archiveBytes);
+  const split = Math.max(1, Math.ceil(bytes.length / 2));
+  const uploadViaChunks = async (uploadId: string, name: string): Promise<{ fileCount: number; backup: { id: string; source: string } }> => {
+    const chunk = await fetch(`${base}/api/v1/backups/import/chunk?uploadId=${uploadId}&index=0`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrf, 'content-type': 'application/octet-stream' }, body: bytes });
+    assert.equal(chunk.status, 200);
+    const finished = await fetch(`${base}/api/v1/backups/import/finish`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrf, 'content-type': 'application/json' }, body: JSON.stringify({ uploadId, name, expectedBytes: bytes.length }) });
+    assert.equal(finished.status, 200);
+    return await finished.json() as { fileCount: number; backup: { id: string; source: string } };
+  };
+  const importedBody = await uploadViaChunks('server-single-chunk-1', 'imported-copy.zip');
   assert.equal(importedBody.fileCount, 2);
   assert.equal(importedBody.backup.source, 'uploaded');
   const chunkUploadId = 'server-chunk-upload-1';
-  const bytes = new Uint8Array(archiveBytes);
-  const split = Math.max(1, Math.ceil(bytes.length / 2));
   // Nothing received yet is no upload; after each chunk, where the next goes.
   assert.equal((await fetch(`${base}/api/v1/backups/import/chunk?uploadId=${chunkUploadId}`, { headers: { cookie } })).status, 404);
   for (let index = 0; index < 2; index += 1) {
@@ -768,8 +697,7 @@ test('local backup endpoints create, preview, download, and restore a profile ar
     }
     throw new Error('restore job did not finish');
   };
-  const again = await fetch(`${base}/api/v1/backups/import/preview`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrf, 'content-type': 'application/zip' }, body: archiveBytes });
-  const uploaded = (await again.json() as { backup: { id: string } }).backup;
+  const uploaded = (await uploadViaChunks('server-discard-upload-1', 'discard-me.zip')).backup;
   for (const id of [uploaded.id, manifest.id]) {
     const discarding = await fetch(`${base}/api/v1/backups/${id}/restore`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrf, 'content-type': 'application/json' }, body: JSON.stringify({ mode: 'replace', discard: true }) });
     assert.equal(discarding.status, 202);
@@ -835,39 +763,6 @@ test('installing a new version rebinds the active data profile and keeps its fil
   assert.equal(after?.installationId, newInstallation.id);
   assert.equal(after?.dataPath, profile.dataPath);
   assert.equal(await readFile(join(profile.dataPath, 'chat.json'), 'utf8'), '{"message":"keep"}');
-});
-
-test('a reinstall installs the same release again, from scratch', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'stm-reinstall-'));
-  const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
-  const runtimePath = join(root, 'runtime');
-  await mkdir(runtimePath, { recursive: true });
-  const now = new Date().toISOString();
-  const installation: Installation = { id: 'install-1', selector: 'latest', resolvedRef: '1.19.0', channel: 'release', runtimePath, markerPath: join(runtimePath, '.stm-installation.json'), status: 'ready', progress: 100, step: 'Installation ready', error: null, createdAt: now, updatedAt: now, activatedAt: now };
-  const asked: Array<{ selector: string; fresh: boolean | undefined }> = [];
-  const fakeRuntime = {
-    listVersions: async () => [], listInstallations: async () => [installation], getActiveInstallation: async () => installation,
-    getInstallation: async () => installation,
-    queueInstall: (selector: string, _progress: unknown, _before: unknown, _signal: unknown, options?: { fresh?: boolean }) => {
-      asked.push({ selector, fresh: options?.fresh });
-      return { id: 'install-2', promise: Promise.resolve({ ...installation, id: 'install-2' }) };
-    },
-  } as unknown as RuntimeManager;
-  const processState: ProcessState = { status: 'stopped', installationId: null, profileId: null, pid: null, startedAt: null, error: null };
-  const fakeSupervisor = withPause({ getState: () => processState, start: async () => processState, stop: async () => processState, restart: async () => processState, close: async () => undefined });
-  const manager = await startManagerServer({ host: '127.0.0.1', port: 0, paths, env: { STM_ADMIN_PASSWORD: 'correct horse battery staple' }, secureCookies: false,
-    accessPort: 0, runtime: fakeRuntime, supervisor: fakeSupervisor, logger: () => undefined });
-  t.after(() => manager.close());
-  const base = serverUrl(manager);
-  const login = await fetch(`${base}/api/v1/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: 'correct horse battery staple' }) });
-  const cookie = cookieFrom(login); const csrf = (await login.json() as { session: { csrfToken: string } }).session.csrfToken;
-
-  const unguarded = await fetch(`${base}/api/v1/installations/reinstall`, { method: 'POST', headers: { cookie } });
-  assert.equal(unguarded.status, 403);
-  const reinstall = await fetch(`${base}/api/v1/installations/reinstall`, { method: 'POST', headers: { cookie, 'x-csrf-token': csrf } });
-  assert.equal(reinstall.status, 202);
-  // The release that is installed, not whatever "latest" is today.
-  assert.deepEqual(asked, [{ selector: '1.19.0', fresh: true }]);
 });
 
 test('a failed install that also fails to restart leaves the manager serving', async (t) => {
@@ -937,7 +832,7 @@ test('one password opens SillyTavern on any version, and nothing is shared befor
   assert.ok(profile);
   await writeFile(profile.configPath, 'listen: false\nport: 8000\n', 'utf8');
 
-  const before = await (await fetch(`${base}/api/v1/access/security`, { headers: { cookie } })).json() as AccessGatewayState;
+  const before = (await (await fetch(`${base}/api/v1/status`, { headers: { cookie } })).json() as ConsoleStatus).security;
   assert.equal(before.passwordConfigured, false);
   assert.equal(before.status, 'running', 'the door is up even on a version that has no password of its own');
   assert.equal(before.lan, false);
@@ -1009,7 +904,7 @@ test('sharing opens before SillyTavern does, because what is published is the do
   const headers = { cookie, 'x-csrf-token': csrf, 'content-type': 'application/json' };
 
   // Nothing installed and nothing running.
-  assert.equal((await (await fetch(`${base}/api/v1/process`, { headers: { cookie } })).json() as ProcessState).status, 'stopped');
+  assert.equal((await (await fetch(`${base}/api/v1/status`, { headers: { cookie } })).json() as ConsoleStatus).process.status, 'stopped');
 
   // The PIN is the one thing that cannot wait: it is what stands between the
   // internet and the data.
@@ -1397,7 +1292,7 @@ test('sending to R2 and fetching a recovery point are jobs of their own kind', a
   assert.equal(fetchJob.kind, 'r2Fetch');
   // Whichever is still running is the one a panel would reattach to, and it
   // carries the same kind there.
-  const active = (await (await fetch(`${base}/api/v1/jobs/active`, { headers: { cookie } })).json() as { job: { kind: string } | null }).job;
+  const active = (await (await fetch(`${base}/api/v1/status`, { headers: { cookie } })).json() as ConsoleStatus).operation;
   if (active) assert.ok(active.kind === 'r2Fetch' || active.kind === 'r2Upload', `a panel would call this job ${active.kind}`);
   await fetch(`${base}/api/v1/jobs/${fetchJob.id}/cancel`, { method: 'POST', headers });
 });
@@ -1756,58 +1651,6 @@ test('an install already running is handed to a page that did not start it, and 
   assert.equal((cancelled as AbortSignal | null)?.aborted, true, 'the runtime was told to stop, not just the job marked');
 });
 
-test('the local backup schedule is read and changed over HTTP, and survives a restart', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'stm-manager-schedule-'));
-  const first = await createServer({ root });
-  let firstClosed = false;
-  t.after(async () => { if (!firstClosed) await first.close(); });
-  const base = serverUrl(first);
-
-  assert.equal((await fetch(`${base}/api/v1/backups/schedule`)).status, 401);
-  const { cookie, csrfToken } = await signIn(base);
-  const put = (body: unknown, headers: Record<string, string> = { 'x-csrf-token': csrfToken }) => fetch(`${base}/api/v1/backups/schedule`, {
-    method: 'PUT',
-    headers: { cookie, 'content-type': 'application/json', ...headers },
-    body: JSON.stringify(body),
-  });
-  const read = async () => {
-    const response = await fetch(`${base}/api/v1/backups/schedule`, { headers: { cookie } });
-    assert.equal(response.status, 200);
-    return (await response.json() as { schedule: { intervalMinutes: number } }).schedule.intervalMinutes;
-  };
-
-  assert.equal(await read(), 30);
-
-  // A change without the CSRF token is refused and changes nothing.
-  assert.notEqual((await put({ intervalMinutes: 360 }, {})).status, 200);
-  assert.equal(await read(), 30);
-
-  const saved = await put({ intervalMinutes: 360 });
-  assert.equal(saved.status, 200);
-  assert.equal((await saved.json() as { schedule: { intervalMinutes: number } }).schedule.intervalMinutes, 360);
-
-  for (const invalid of [{ intervalMinutes: -1 }, { intervalMinutes: 7 * 24 * 60 + 1 }, { intervalMinutes: 1.5 }, { intervalMinutes: '360' }, {}]) {
-    const refused = await put(invalid);
-    assert.equal(refused.status, 400, JSON.stringify(invalid));
-    assert.equal((await refused.json() as { error: { code: string } }).error.code, 'invalid_backup_schedule');
-  }
-  assert.equal(await read(), 360);
-
-  // Kept with the backup library, and nowhere in the R2 settings.
-  const library = JSON.parse(await readFile(join(first.store.paths.state, 'backups.json'), 'utf8')) as { schedule?: { intervalMinutes: number } };
-  assert.equal(library.schedule?.intervalMinutes, 360);
-  const r2 = await (await fetch(`${base}/api/v1/r2`, { headers: { cookie } })).json() as { config: { schedule: Record<string, unknown> } };
-  assert.equal('localIntervalMinutes' in r2.config.schedule, false);
-
-  await first.close();
-  firstClosed = true;
-  const second = await createServer({ root });
-  t.after(() => second.close());
-  const again = await signIn(serverUrl(second));
-  const reread = await fetch(`${serverUrl(second)}/api/v1/backups/schedule`, { headers: { cookie: again.cookie } });
-  assert.equal((await reread.json() as { schedule: { intervalMinutes: number } }).schedule.intervalMinutes, 360);
-});
-
 test('an interval an older version kept with the R2 settings moves to the backup library on start', async (t) => {
   const manager = await createServer({
     prepare: async (paths) => {
@@ -1818,11 +1661,8 @@ test('an interval an older version kept with the R2 settings moves to the backup
     },
   });
   t.after(() => manager.close());
-  const base = serverUrl(manager);
-  const { cookie } = await signIn(base);
 
-  const response = await fetch(`${base}/api/v1/backups/schedule`, { headers: { cookie } });
-  assert.equal((await response.json() as { schedule: { intervalMinutes: number } }).schedule.intervalMinutes, 30);
+  assert.equal((await manager.backups.getSchedule()).intervalMinutes, 30);
   // Handed over once: the R2 file no longer carries it.
   assert.equal((await readFile(join(manager.store.paths.state, 'r2-config.json'), 'utf8')).includes('localIntervalMinutes'), false);
 });
@@ -1948,7 +1788,7 @@ test('erasing everything needs the password, and leaves a manager nobody has set
   // The password it was checked against is gone, so the session opened with it
   // is over - the reply says so, and the manager asks to be set up again.
   assert.match(erased.headers.get('set-cookie') ?? '', /stm_session=;/u);
-  const afterwards = await fetch(`${base}/api/v1/config/port`, { headers: { cookie: auth.cookie } });
+  const afterwards = await fetch(`${base}/api/v1/status`, { headers: { cookie: auth.cookie } });
   assert.equal(afterwards.status, 401);
   const status = await (await fetch(`${base}/api/v1/setup/status`)).json() as { setupRequired: boolean };
   assert.equal(status.setupRequired, true);
@@ -2210,18 +2050,16 @@ test('everything the console watches comes back in one answer', async (t) => {
 
   const status = await (await fetch(`${base}/api/v1/status`, { headers })).json() as ConsoleStatus;
 
-  // Each field is what its own endpoint says, which is the whole point: the
-  // console makes one request instead of four for the same screenful.
-  const [process, tunnel, mine, security] = await Promise.all([
-    (await fetch(`${base}/api/v1/process`, { headers })).json() as Promise<ProcessState>,
+  // Each field matches the live state, so the console makes one request for the screenful.
+  const [tunnel, mine] = await Promise.all([
     (await fetch(`${base}/api/v1/tunnel`, { headers })).json() as Promise<TunnelState>,
     (await fetch(`${base}/api/v1/manager-tunnel`, { headers })).json() as Promise<TunnelState>,
-    (await fetch(`${base}/api/v1/access/security`, { headers })).json() as Promise<AccessGatewayState>,
   ]);
-  assert.deepEqual(status.process, process);
+  assert.equal(status.process.status, 'stopped');
+  assert.equal(status.security.status, 'running');
+  assert.equal(status.security.passwordConfigured, false);
   assert.deepEqual(status.tunnel, tunnel);
   assert.deepEqual(status.managerTunnel, mine);
-  assert.deepEqual(status.security, security);
 
   // It follows the state rather than reporting a fixed answer.
   await managerTunnel.start('quick');
@@ -2672,11 +2510,7 @@ test('backup health requires sign-in, is not swallowed by /backups/:id, and refl
   });
 
   // Turning off local schedule before SillyTavern is installed does not report nowhere.
-  await fetch(`${base}/api/v1/backups/schedule`, {
-    method: 'PUT',
-    headers: { ...headers, 'content-type': 'application/json', 'x-csrf-token': auth.csrfToken },
-    body: JSON.stringify({ intervalMinutes: 0 }),
-  });
+  await manager.backups.setSchedule({ intervalMinutes: 0 });
   const noData = await (await fetch(`${base}/api/v1/backups/health`, { headers })).json() as BackupHealth;
   assert.equal(noData.local.on, false);
   assert.equal(noData.trouble, null);
@@ -2687,4 +2521,59 @@ test('backup health requires sign-in, is not swallowed by /backups/:id, and refl
   await writeFile(join(profile.dataPath, 'default-user', 'chats', 'hello.jsonl'), '{}\n', 'utf8');
   const nowhere = await (await fetch(`${base}/api/v1/backups/health`, { headers })).json() as BackupHealth;
   assert.deepEqual(nowhere.trouble, { code: 'nowhere', since: null, detail: null });
+});
+
+test('removed API routes answer 404 while kept connect and settings restore routes stay wired', async (t) => {
+  const manager = await createServer({ bootstrapPassword: 'correct horse battery staple' });
+  t.after(() => manager.close());
+  const base = serverUrl(manager);
+  const auth = await signIn(base);
+  const headers = { cookie: auth.cookie, 'x-csrf-token': auth.csrfToken, 'content-type': 'application/json' };
+
+  const removed: Array<[string, string]> = [
+    ['GET', '/api/v1/preview'],
+    ['GET', '/api/v1/preview/image?kind=logo'],
+    ['GET', '/api/v1/checklist'],
+    ['POST', '/api/v1/checklist'],
+    ['GET', '/api/v1/access/security'],
+    ['GET', '/api/v1/config/port'],
+    ['PUT', '/api/v1/config/port'],
+    ['POST', '/api/v1/config/reset'],
+    ['POST', '/api/v1/config/validate'],
+    ['POST', '/api/v1/installations/reinstall'],
+    ['GET', '/api/v1/installations/install-1'],
+    ['POST', '/api/v1/installations/install-1/start'],
+    ['GET', '/api/v1/process'],
+    ['POST', '/api/v1/process/restart'],
+    ['GET', '/api/v1/jobs/active'],
+    ['POST', '/api/v1/backups/import/preview'],
+    ['POST', '/api/v1/backups/import/restore'],
+    ['GET', '/api/v1/backups/schedule'],
+    ['PUT', '/api/v1/backups/schedule'],
+    ['DELETE', '/api/v1/r2/legacy'],
+    ['GET', '/api/v1/r2/objects'],
+    ['DELETE', '/api/v1/r2/objects'],
+    ['POST', '/api/v1/r2/reconcile'],
+    ['POST', '/api/v1/r2/upload'],
+    ['POST', '/api/v1/r2/restore'],
+    ['GET', '/api/v1/r2/settings'],
+    ['POST', '/api/v1/r2/settings'],
+    ['POST', '/api/v1/r2/settings/dismiss'],
+    ['GET', '/api/v1/r2/cloudflare'],
+    ['GET', '/api/v1/r2/cloudflare/buckets'],
+    ['POST', '/api/v1/r2/cloudflare/bucket'],
+  ];
+  for (const [method, path] of removed) {
+    const response = await fetch(`${base}${path}`, { method, headers });
+    assert.equal(response.status, 404, `${method} ${path} should return 404`);
+  }
+
+  // Kept connect routes still return an OAuth URL, and settings/restore is still wired (404 manager_settings_missing, not route not_found).
+  const cfConnect = await fetch(`${base}/api/v1/r2/cloudflare/connect`, { method: 'POST', headers: { ...headers, origin: base } });
+  assert.equal(cfConnect.status, 200);
+  const gConnect = await fetch(`${base}/api/v1/r2/google/connect`, { method: 'POST', headers: { ...headers, origin: base } });
+  assert.equal(gConnect.status, 200);
+  const settingsRestore = await fetch(`${base}/api/v1/r2/settings/restore`, { method: 'POST', headers, body: '{}' });
+  assert.equal(settingsRestore.status, 404);
+  assert.equal((await settingsRestore.json() as ApiErrorBody).error.code, 'manager_settings_missing');
 });
