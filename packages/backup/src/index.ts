@@ -11,11 +11,11 @@ import { isAbsolute, join, relative, resolve } from 'node:path';
 import { BACKUP_KINDS, BACKUP_PURPOSES, backupKind, defaultBackupName, R2_CONNECTION_MODES, REMOTE_NAME_SLUG, type BackupContents, type BackupPurpose, type R2ConnectionMode, logEvent, logLineText, type BackupFilePreview, type BackupKind, type BackupManifest, type BackupSource, type LogEvent, type KeptData, type LogSink, type Profile, type ProfileLayout, type RestoreLosses, type RestoreMode, type RestorePreview, type LocalBackupSchedule } from '../../contracts/src/index.js';
 import { createIoLimiter, ioConcurrency, runPooled } from '../../platform/src/index.js';
 import type { PlatformPaths } from '../../platform/src/index.js';
-import { ACCOUNTS_HANDLE, describeContents, OTHER_USERS_PREFIX, parseOtherUserName } from './contents.js';
+import { ACCOUNTS_HANDLE, describeContents, listServerPlugins, OTHER_USERS_PREFIX, parseBackupPlugins, parseOtherUserName } from './contents.js';
 import { CaseNameTracker, isCaseInsensitivePlatform, isConfigName, MAX_ARCHIVE_WRAPPER_DEPTH, normalizeSeparators, readArchiveShape, RECOGNIZED_DATA_NAMES } from './shape.js';
 import { dropKeptSwap, exchangeKeptSwap, prepareSwap, readKeptData, settleKeptSwap, type SwapContext } from './swap.js';
 
-export { ACCOUNTS_HANDLE, describeContents, OTHER_USERS_PREFIX, parseOtherUserName } from './contents.js';
+export { ACCOUNTS_HANDLE, describeContents, listServerPlugins, OTHER_USERS_PREFIX, parseBackupPlugins, parseOtherUserName } from './contents.js';
 export { isConfigName, MAX_ARCHIVE_WRAPPER_DEPTH, normalizeSeparators, readArchiveShape, RECOGNIZED_DATA_NAMES };
 
 const BACKUP_STATE_FILE = 'backups.json';
@@ -604,7 +604,8 @@ export class BackupStore {
       }
       await verifyArchive(temporary, archive.entries);
       await rename(temporary, target);
-      const contents = describeContents(archive.entries.map((entry) => entry.name), [...linked, ...unreadable]);
+      const plugins = await listServerPlugins(profile.runtimePath);
+      const contents = describeContents(archive.entries.map((entry) => entry.name), [...linked, ...unreadable], plugins);
       const manifest: BackupManifest = {
         schemaVersion: BACKUP_SCHEMA_VERSION,
         id,
@@ -3077,7 +3078,12 @@ function parseContents(value: unknown): BackupContents | undefined {
     typeof missing.count !== 'number' || !Array.isArray(missing.names) ||
     !missing.names.every((name) => typeof name === 'string')
   ) return undefined;
-  return { chats, characters, worlds, backgrounds, extensions, users, missing: { count: missing.count, names: [...missing.names] } };
+  const plugins = parseBackupPlugins(value.plugins);
+  return {
+    ...(plugins ? { plugins } : {}),
+    chats, characters, worlds, backgrounds, extensions, users,
+    missing: { count: missing.count, names: [...missing.names] },
+  };
 }
 
 function parseSchedule(value: unknown): LocalBackupSchedule | null {

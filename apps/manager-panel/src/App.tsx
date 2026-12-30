@@ -36,6 +36,7 @@ import { readDismissedDisplaced, readDismissedRecovery, readDismissedSettings, s
 import { apiFetch, onSessionExpired, resetSessionWatch, sessionToken, setSessionToken } from './session.js';
 import { DeviceSyncControl, DeviceSyncNotices, deviceSyncHint } from './device-sync.js';
 import { BackupContentsLine, BackupHealthStrip, type BackupHealthHandlers } from './backup-health.js';
+import { activeInstallProgress, installConfirmBody, isInstallStoppable, isInstallWentBack, resolveInstallFailure, runtimeStatusView } from './install-ui.js';
 import { KeptDataRow, parseKeptResponse, restoreDoneNotice, selectKeptDataView } from './kept-data.js';
 import type { DeviceSyncOutcome, DeviceSyncStatus } from '../../../packages/contracts/src/index.js';
 import { NotificationBell, PushOfferDialog, PushToggle } from './notification-bell.js';
@@ -1236,8 +1237,9 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
   const [backups, setBackups] = useState<BackupManifest[]>([]);
   const [installing, setInstalling] = useState(false);
   const [pendingInstallationId, setPendingInstallationId] = useState<string | null>(null);
-  /** The job behind the install in flight, which is what stopping it asks for. */
-  const [installJobId, setInstallJobId] = useState<string | null>(null);
+  /** The job behind the install in flight, or the one that just failed (e.g. wentBack). */
+  const [installJob, setInstallJob] = useState<Job | null>(null);
+  const installJobId = installJob?.state === 'running' ? installJob.id : null;
   /**
    * A backup, an upload or a recovery the manager is running on its own.
    *
@@ -1672,10 +1674,12 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
     }
     backgroundJobSeen.current = status.operation?.id ?? null;
     setBackgroundJob(status.operation);
-    if (status.install && installJobId === null) {
-      setInstalling(true);
-      setPendingInstallationId(status.install.installationId);
-      setInstallJobId(status.install.id);
+    if (status.install) {
+      setInstallJob(status.install);
+      if (!installing) {
+        setInstalling(true);
+        setPendingInstallationId(status.install.installationId);
+      }
     }
   }, { intervalMs: statusIntervalMs({ process: processState, tunnel: tunnelState, managerTunnel: managerTunnelState, working: installing || backgroundJob !== null, readingLog: logsExpanded, easePolling }) });
 
@@ -1761,7 +1765,7 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
         if (installationPayload.activeJob) {
           setInstalling(true);
           setPendingInstallationId(installationPayload.activeJob.installationId);
-          setInstallJobId(installationPayload.activeJob.id);
+          setInstallJob(installationPayload.activeJob);
         }
       }
       if (profilePayload) { setProfiles(profilePayload.profiles); setActiveProfileId(profilePayload.activeProfileId); }
@@ -1793,47 +1797,59 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
 
   useEffect(() => {
     if (!installing) return undefined;
-    if (!pendingInstallationId) return undefined;
+    if (!pendingInstallationId && !installJobId) return undefined;
+    const refreshInstallations = () => {
+      void apiFetch('/api/v1/installations', { credentials: 'same-origin' })
+        .then(async (response) => response.ok ? response.json() as Promise<{ installations: Installation[]; activeInstallationId: string | null }> : null)
+        .then((payload) => {
+          if (!payload) return;
+          setInstallations(payload.installations);
+          setActiveInstallationId(payload.activeInstallationId);
+        }).catch(() => undefined);
+    };
     const timer = window.setInterval(() => {
-      void apiFetch(`/api/v1/installations/${pendingInstallationId}`, { credentials: 'same-origin' }).then(async (response) => {
-        // A stopped install takes its own record away with everything else it
-        // wrote, so the row this was watching is simply not there any more.
-        // Without this the console sat on "Installing" for as long as it was
-        // left open, over a machine on which nothing was being installed.
-        if (response.status === 404) return 'gone' as const;
-        return response.ok ? await response.json() as Installation : null;
-      }).then((installation) => {
+      void Promise.all([
+        pendingInstallationId
+          ? apiFetch(`/api/v1/installations/${pendingInstallationId}`, { credentials: 'same-origin' }).then(async (response) => {
+            if (response.status === 404) return 'gone' as const;
+            return response.ok ? await response.json() as Installation : null;
+          }).catch(() => null)
+          : Promise.resolve(null),
+        installJobId
+          ? apiFetch(`/api/v1/jobs/${encodeURIComponent(installJobId)}`, { credentials: 'same-origin' }).then(async (response) => {
+            if (response.status === 404) return 'gone' as const;
+            return response.ok ? await response.json() as Job : null;
+          }).catch(() => null)
+          : Promise.resolve(null),
+      ]).then(([installation, job]) => {
         if (installation === 'gone') {
-          setInstalling(false);
+          if (pendingInstallationId) setInstallations((current) => current.filter((item) => item.id !== pendingInstallationId));
+        } else if (installation) {
+          setInstallations((current) => [...current.filter((item) => item.id !== installation.id), installation]);
+        }
+        if (job && job !== 'gone') setInstallJob(job);
+        const jobDone = job === 'gone' || (job !== null && job.state !== 'running' && job.state !== 'queued');
+        const installationDone = installation === 'gone' || installation?.status === 'ready' || installation?.status === 'failed';
+        // Keep following the job past `installation.status === 'ready'` while
+        // the server starts SillyTavern on the new version or reverts on failure.
+        const finished = installJobId ? (jobDone && (job !== 'gone' || installationDone)) : installationDone;
+        if (!finished) return;
+        setInstalling(false);
+        if (job && job !== 'gone' && job.state === 'canceled') {
           setPendingInstallationId(null);
-          setInstallJobId(null);
-          setInstallations((current) => current.filter((item) => item.id !== pendingInstallationId));
-          void apiFetch('/api/v1/installations', { credentials: 'same-origin' }).then(async (response) => response.ok ? response.json() as Promise<{ installations: Installation[]; activeInstallationId: string | null }> : null).then((payload) => {
-            if (!payload) return;
-            setInstallations(payload.installations);
-            setActiveInstallationId(payload.activeInstallationId);
-          }).catch(() => undefined);
-          return;
+          setInstallJob(null);
+        } else if (installation === 'gone') {
+          setPendingInstallationId(null);
+          if (job === 'gone' || (job && job.state !== 'failed')) setInstallJob(null);
+        } else if (job && job !== 'gone' && job.state === 'succeeded') {
+          setInstallJob(null);
         }
-        if (!installation) return;
-        setInstallations((current) => [...current.filter((item) => item.id !== installation.id), installation]);
-        if (installation.status === 'ready' || installation.status === 'failed') {
-          setInstalling(false);
-          setInstallJobId(null);
-          // Keep the pending id so the just-finished result stays visible.
-          // Refresh the active pointer after the runtime switches atomically.
-          void apiFetch('/api/v1/installations', { credentials: 'same-origin' }).then(async (response) => response.ok ? response.json() as Promise<{ installations: Installation[]; activeInstallationId: string | null }> : null).then((payload) => {
-            if (!payload) return;
-            setInstallations(payload.installations);
-            setActiveInstallationId(payload.activeInstallationId);
-          }).catch(() => undefined);
-          // An install makes the profile that goes with it.
-          reloadProfiles();
-        }
-      }).catch(() => undefined);
+        refreshInstallations();
+        reloadProfiles();
+      });
     }, 1200);
     return () => window.clearInterval(timer);
-  }, [installing, pendingInstallationId]);
+  }, [installing, pendingInstallationId, installJobId]);
 
   /**
    * Stop the install that is running, and let the server take back what it wrote.
@@ -1937,7 +1953,8 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
     if (state.url) toast({ title: t('console.tunnelOnDone'), description: state.url, tone: 'success' });
     else if (state.mode === 'off') toast({ title: t('console.tunnelOffDone'), tone: 'success' });
   };
-  const activeInstallation = installations.find((item) => item.id === pendingInstallationId) ?? installations.find((item) => item.id === activeInstallationId) ?? installations.at(-1);
+  const installedInstallation = installations.find((item) => item.id === activeInstallationId);
+  const activeInstallation = installations.find((item) => item.id === pendingInstallationId) ?? installedInstallation ?? installations.at(-1);
   /*
    * The version select opens on the version that is installed.
    *
@@ -1950,7 +1967,7 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
    * honest answer. Keyed on the installed ref, so choosing a different version
    * to install is not undone by the next poll.
    */
-  const installedRef = activeInstallation?.status === 'ready' ? activeInstallation.resolvedRef : null;
+  const installedRef = installedInstallation?.status === 'ready' ? installedInstallation.resolvedRef : activeInstallation?.status === 'ready' ? activeInstallation.resolvedRef : null;
   useEffect(() => {
     if (installedRef === null) return;
     const pinned = versions.find((option) => option.ref === installedRef && option.selector !== 'latest' && option.selector !== 'release');
@@ -1968,6 +1985,7 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
     setInstallations([]);
     setActiveInstallationId(null);
     setPendingInstallationId(null);
+    setInstallJob(null);
     toast({ title: t('console.uninstallDone'), tone: 'success' });
     return null;
   };
@@ -2201,7 +2219,7 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
    */
   const checklistReady = checklistRead && installationsLoaded && securityLoaded;
   const stepsSeen: Record<SetupStep, boolean> = {
-    install: activeInstallation?.status === 'ready',
+    install: (installedInstallation ?? activeInstallation)?.status === 'ready',
     // Backing up to the Drive is not a Cloudflare account: the account is
     // still worth connecting for the fixed links, so it stays on the list.
     cloudflare: cloudflareSignedIn || (checklistR2?.mode === 'keys' && checklistR2.configured),
@@ -2268,6 +2286,7 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
     networkHost={accessSecurity.networkHost ?? null}
     installed={Boolean(activeInstallationId)}
     installing={installing}
+    saving={saver?.enabled === true}
     // Only while there is nothing installed, which is the window this is for.
     // A scheduled backup of a machine that is up is not news about SillyTavern
     // and does not belong on SillyTavern's card.
@@ -2276,6 +2295,8 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
     onCancelInstall={cancelInstall}
     pausedFor={deviceSync?.state === 'catching_up' && deviceSync.ahead ? machineName(deviceSync.ahead.label) : null}
     active={activeInstallation}
+    current={installedInstallation}
+    installJob={installJob}
     dataBytes={systemSnapshot?.storage.dataBytes ?? null}
     profileName={profiles.find((profile) => profile.id === activeProfileId)?.name ?? null}
     version={version}
@@ -2284,7 +2305,7 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
     onPendingInstallationId={setPendingInstallationId}
     csrfToken={csrfToken}
     onInstalling={setInstalling}
-    onInstallJob={setInstallJobId}
+    onInstallJob={setInstallJob}
     onRemove={removeInstallation}
     onStart={() => updateRuntime('/api/v1/process/start')}
     onStop={() => updateRuntime('/api/v1/process/stop')}
@@ -3100,13 +3121,13 @@ function Unavailable({ t, children }: { t: Translate; children: ReactNode }) {
  * two buttons the pointer is over.
  */
 function RuntimeCard({
-  t, fail, catalog, process, tunnel, security, sillyTavernPort, networkHost, installed, installing, recovering, active, dataBytes, profileName,
+  t, fail, catalog, process, tunnel, security, sillyTavernPort, networkHost, installed, installing, saving, recovering, active, current, installJob, dataBytes, profileName,
   version, onVersionChange, versions, onPendingInstallationId, csrfToken, onInstalling, onInstallJob, onRemove,
   canCancelInstall, onCancelInstall, pausedFor,
   onStart, onStop, onSetPassword, onPublish, onOpenSettings, cloudConnected, onRestoreData, onRestoreFromPhone, onConnectCloud,
 }: {
   t: Translate; fail: Fail; catalog: Record<string, unknown>; process: ProcessState; tunnel: TunnelState;
-  security: AccessGatewayState; sillyTavernPort: number; networkHost: string | null; installed: boolean; installing: boolean;
+  security: AccessGatewayState; sillyTavernPort: number; networkHost: string | null; installed: boolean; installing: boolean; saving: boolean;
   /**
    * Work this machine started for itself, or null.
    *
@@ -3117,10 +3138,10 @@ function RuntimeCard({
    * itself back together, and who would therefore press it.
    */
   recovering: Job | null;
-  active: Installation | undefined; dataBytes: number | null; profileName: string | null; version: string;
+  active: Installation | undefined; current: Installation | undefined; installJob: Job | null; dataBytes: number | null; profileName: string | null; version: string;
   onVersionChange: (value: string) => void; versions: VersionOption[];
   onPendingInstallationId: (value: string | null) => void; csrfToken: string | null;
-  onInstalling: (value: boolean) => void; onInstallJob: (value: string | null) => void; onRemove: () => Promise<string | null>;
+  onInstalling: (value: boolean) => void; onInstallJob: (value: Job | null) => void; onRemove: () => Promise<string | null>;
   /** Whether the install in flight is one the server will take back. */
   canCancelInstall: boolean;
   onCancelInstall: () => Promise<void>;
@@ -3157,6 +3178,7 @@ function RuntimeCard({
   const [askedRemove, setAskedRemove] = useState(false);
   const [askedStopInstall, setAskedStopInstall] = useState(false);
   const [stoppingInstall, setStoppingInstall] = useState(false);
+  const [reachedStartForJob, setReachedStartForJob] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
   const [busy, setBusy] = useState(false);
   const [embedOpen, setEmbedOpen] = useState(false);
@@ -3170,29 +3192,26 @@ function RuntimeCard({
 
   const running = process.status === 'running';
   const pending = busy || process.status === 'starting' || process.status === 'stopping';
-  const installingNow = installing || (active !== undefined && active.status !== 'ready' && active.status !== 'failed');
-  const installFailed = active?.status === 'failed';
-
-  const tone: StatusTone = installingNow || process.status === 'starting' || process.status === 'stopping'
-    ? 'working'
-    : running ? 'online'
-      : process.status === 'error' || installFailed ? 'attention'
-        : 'offline';
+  const installingNow = installing || installJob?.state === 'running' || (active !== undefined && active.status !== 'ready' && active.status !== 'failed');
+  const installFailed = !installingNow && (active?.status === 'failed' || installJob?.state === 'failed' || isInstallWentBack(active, installJob));
+  const installProgress = activeInstallProgress(active, installJob);
+  const currentJobId = installJob?.id ?? null;
+  useEffect(() => {
+    if (currentJobId && installProgress?.stepCode === 'job.startingSillyTavern') setReachedStartForJob(currentJobId);
+  }, [currentJobId, installProgress?.stepCode]);
+  const reachedStart = currentJobId !== null && reachedStartForJob === currentJobId;
+  const showStopInstall = canCancelInstall && isInstallStoppable(installProgress?.stepCode, reachedStart);
+  useEffect(() => {
+    if (askedStopInstall && !showStopInstall) setAskedStopInstall(false);
+  }, [askedStopInstall, showStopInstall]);
 
   // The card is headed with the name of the thing; the state is a pill beside
   // it, in a word. The heading used to be the whole sentence, which made the
   // one fixed thing on the page - what this card is about - move and change
   // length every time the state did.
   const paused = installed && !installingNow && !installFailed && process.status === 'stopped' && pausedFor !== null;
-  const stateWord = installingNow ? t('console.stateInstalling')
-    : installFailed ? t('console.stateInstallFailed')
-      : process.status === 'starting' ? t('console.stateStarting')
-        : process.status === 'stopping' ? t('console.stateStopping')
-          : process.status === 'error' ? t('console.stateError')
-            : running ? t('console.stateRunning')
-              : paused ? t('console.statePaused')
-                : installed ? t('console.stateStopped')
-                  : t('console.stateNotInstalled');
+  const { tone, stateKey } = runtimeStatusView({ process, installed, installingNow, installFailed, paused });
+  const stateWord = t(stateKey);
   // What is being waited for, while something is being waited for. This is
   // where the sweep lives for a start or a stop - the two things somebody
   // presses and then watches, and which used to report nothing at all until
@@ -3207,11 +3226,7 @@ function RuntimeCard({
 
   // A refusal the manager wrote is said in the reader's language; a line from
   // git, npm or SillyTavern itself is shown as that program wrote it.
-  const failure = installFailed && active?.error
-    ? fail.of(active.errorCode, active.error, t('console.heroInstallFailed'))
-    : process.error
-      ? fail.of(process.errorCode, process.error, t('console.heroFailed'))
-      : null;
+  const failure = resolveInstallFailure({ active, job: installJob, process, installingNow, t, fail, catalog });
 
   const choices = versions.length > 0 ? versions : [{ selector: 'latest', label: `${t('dashboard.latest')} (latest)`, ref: 'latest', channel: 'release', tag: null, publishedAt: null }] satisfies VersionOption[];
   const chosen = choices.find((choice) => choice.selector === version);
@@ -3222,9 +3237,10 @@ function RuntimeCard({
    * so matching on the word would lock the one choice most people leave
    * selected and no upstream release could ever be installed.
    */
-  const installedRef = active?.status === 'ready' ? active.resolvedRef : null;
+  const readyInstallation = current?.status === 'ready' ? current : active?.status === 'ready' ? active : undefined;
+  const installedRef = readyInstallation?.resolvedRef ?? null;
   const alreadyInstalled = installedRef !== null && chosen !== undefined && chosen.ref === installedRef;
-  const update = availableUpdate(choices, active ?? null);
+  const update = availableUpdate(choices, readyInstallation ?? null);
   const showUpdate = update !== null && update.ref !== dismissedUpdate && !installingNow;
 
   const run = async (work: () => Promise<void>) => {
@@ -3234,18 +3250,19 @@ function RuntimeCard({
 
   const install = async (reinstall = false) => {
     if (!csrfToken) return;
+    onInstallJob(null);
     onInstalling(true);
     try {
       const response = reinstall
         ? await apiFetch('/api/v1/installations/reinstall', { method: 'POST', credentials: 'same-origin', headers: { 'x-csrf-token': csrfToken } })
         : await apiFetch('/api/v1/installations', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-csrf-token': csrfToken }, body: JSON.stringify({ version }) });
-      const payload = await response.json() as { installationId?: string; job?: { id?: string }; error?: { message?: string } };
+      const payload = await response.json() as { installationId?: string; job?: Job; error?: { message?: string } };
       if (!response.ok) { report(fail.body(payload, t('console.installRequestFailed'))); onInstalling(false); return; }
       if (!payload.installationId) { report(t('console.installRequestFailed')); onInstalling(false); return; }
       onPendingInstallationId(payload.installationId);
       // The job, not the installation: stopping is asked of the job, and the
       // record the installation lives in is one of the things a stop removes.
-      onInstallJob(payload.job?.id ?? null);
+      onInstallJob(payload.job ?? null);
     } catch { report(t('console.installRequestFailed')); onInstalling(false); }
   };
 
@@ -3505,7 +3522,7 @@ function RuntimeCard({
           <div className="runtime-row">
             <dt><label htmlFor="install-version">{t('dashboard.version')}</label></dt>
             <dd className="runtime-version">
-              <Select value={version} onValueChange={onVersionChange}>
+              <Select value={version} onValueChange={onVersionChange} disabled={installingNow}>
                 <SelectTrigger id="install-version" size="sm" className="runtime-select"><SelectValue /></SelectTrigger>
                 <SelectContent position="popper" align="start" className="version-select-content">
                   {choices.map((choice) => <SelectItem key={choice.selector} value={choice.selector}>{choice.label}</SelectItem>)}
@@ -3513,7 +3530,7 @@ function RuntimeCard({
               </Select>
               {alreadyInstalled
                 ? <Tooltip><TooltipTrigger asChild><span className="inline-flex"><Button variant="outline" size="sm" disabled><Download />{t('console.versionInstalled')}</Button></span></TooltipTrigger><TooltipContent>{t('console.versionInstalledHint')}</TooltipContent></Tooltip>
-                : <Button variant="success" size="sm" data-target="install" onClick={requestInstall} disabled={!csrfToken} loading={installing || recovering !== null}><Download />{t('dashboard.install')}</Button>}
+                : <Button variant="success" size="sm" data-target="install" onClick={requestInstall} disabled={!csrfToken || installingNow} loading={installingNow || recovering !== null}><Download />{t('dashboard.install')}</Button>}
             </dd>
           </div>
 
@@ -3537,17 +3554,17 @@ function RuntimeCard({
             </dd>
           </div> : null}
 
-          {installingNow && active ? <div className="runtime-row">
+          {installingNow && installProgress ? <div className="runtime-row">
             <dt>{t('console.progressLabel')}</dt>
             <dd className="runtime-progress">
-              <TaskLine task={t('console.taskInstall')} step={translateStep(active.step, catalog, active.stepCode, active.stepParams)} percent={active.progress} />
-              <TaskBar percent={active.progress} />
+              <TaskLine task={t('console.taskInstall')} step={translateStep(installProgress.step, catalog, installProgress.stepCode, installProgress.stepParams)} percent={installProgress.progress} />
+              <TaskBar percent={installProgress.progress} />
               {/* A first install is minutes of Git and npm, and on a phone a
                   good deal more. Somebody who started it by mistake, or on the
                   wrong version, used to have nothing to press. What is stopped
                   is taken back by the server, so the machine is left as it was
                   found rather than holding half a checkout. */}
-              {canCancelInstall ? <div className="runtime-progress-actions">
+              {showStopInstall ? <div className="runtime-progress-actions">
                 {/* Red, like every other stop in the console. An outline button
                     beside a progress bar read as a second, milder choice; it is
                     not - it ends the work the bar is measuring. */}
@@ -3643,7 +3660,7 @@ function RuntimeCard({
       onOpenChange={(open) => { if (!open) setAskedVersion(null); }}
       tone="default"
       title={t('console.installConfirm', { version: chosenLabel })}
-      description={t('console.installConfirmBody')}
+      description={installConfirmBody(t, { kind: 'install', saving, installed })}
       confirmLabel={t('dashboard.install')}
       cancelLabel={t('common.cancel')}
       onConfirm={() => install()}
@@ -3652,8 +3669,8 @@ function RuntimeCard({
       open={askedReinstall}
       onOpenChange={setAskedReinstall}
       tone="default"
-      title={t('console.reinstallConfirm', { version: active?.resolvedRef ?? version })}
-      description={t('console.reinstallConfirmBody')}
+      title={t('console.reinstallConfirm', { version: readyInstallation?.resolvedRef ?? version })}
+      description={installConfirmBody(t, { kind: 'reinstall', saving, installed })}
       confirmLabel={t('console.reinstall')}
       cancelLabel={t('common.cancel')}
       onConfirm={() => install(true)}

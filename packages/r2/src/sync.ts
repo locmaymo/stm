@@ -3,6 +3,7 @@ import fs, { type FileHandle } from 'node:fs/promises';
 import { gunzip, gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import type { BackupContents, ProfileLayout } from '../../contracts/src/index.js';
+import { parseBackupPlugins } from '../../backup/src/contents.js';
 
 const gzipAsync = promisify(gzip);
 const gunzipAsync = promisify(gunzip);
@@ -283,7 +284,9 @@ function parseContents(value: unknown): BackupContents | undefined {
     || !isNonNegativeInt(missing.count)
     || !Array.isArray(missing.names)
   ) return undefined;
+  const plugins = parseBackupPlugins(value.plugins);
   return {
+    ...(plugins ? { plugins } : {}),
     chats: value.chats,
     characters: value.characters,
     worlds: value.worlds,

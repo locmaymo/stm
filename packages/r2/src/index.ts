@@ -304,6 +304,8 @@ export interface R2SyncInput {
   readonly missing?: readonly string[];
   /** The ones among `missing` that are links, which no later run will read either. */
   readonly linked?: readonly string[];
+  /** Server plugins beside SillyTavern's runtime, recorded in contents only. */
+  readonly plugins?: readonly string[];
   /** What storage last held of this profile, for a file that turns unreadable while it is being sent. */
   readonly known?: readonly HashedFile[];
   /** The newest snapshot this run compared against, to avoid writing duplicates while files stay unreadable. */
@@ -726,7 +728,7 @@ export class R2Manager {
         const missing = [...unreadable].sort();
         const links = new Set(input.linked ?? []);
         const retry = missing.filter((name) => !links.has(name)).length;
-        const contents = describeContents(files.map((file) => file.name), missing);
+        const contents = describeContents(files.map((file) => file.name), missing, input.plugins);
         const createdAt = this.now().toISOString();
         const nextFingerprint = retry > 0
           ? (config.lastFingerprint === input.fingerprint ? null : config.lastFingerprint)

@@ -1,6 +1,6 @@
 import { logEvent, logLineText, type BackupManifest, type LogSink, type Profile, type TransferProgress } from '../../../packages/contracts/src/index.js';
 import { BackupStore, type ArchiveSource } from '../../../packages/backup/src/index.js';
-import { parseOtherUserName } from '../../../packages/backup/src/contents.js';
+import { listServerPlugins, parseOtherUserName } from '../../../packages/backup/src/contents.js';
 import { isWaitingProfile, ProfileStore } from '../../../packages/profiles/src/index.js';
 import { R2Error, R2Manager, type SyncSource } from '../../../packages/r2/src/index.js';
 import type { R2Config } from '../../../packages/contracts/src/index.js';
@@ -577,12 +577,14 @@ export async function syncProfileToR2(options: SyncProfileOptions): Promise<Awai
   // A file that stays locked is tried again on every run; without the last
   // recovery point to compare with, each try would write the same one again.
   if (shared && missing.length > 0) previous = await previousSnapshot(r2, profile.id, options.logger);
+  const plugins = await listServerPlugins(profile.runtimePath);
   return await r2.syncProfile({
     profile,
     sources: hashed,
     carried: [...carried, ...carriedMissing, ...unheld],
     missing,
     linked: inventory.linked,
+    ...(plugins.length > 0 ? { plugins } : {}),
     known: previousFiles,
     previous,
     fingerprint,
