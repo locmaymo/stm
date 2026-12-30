@@ -491,6 +491,8 @@ export const BACKUP_PURPOSES: readonly BackupPurpose[] = ['before-termux'];
 
 /** What a backup holds, counted the way its owner would check it. */
 export interface BackupContents {
+  /** Server plugins found beside SillyTavern's code, which no backup carries. Absent when there are none. */
+  readonly plugins?: readonly string[];
   readonly chats: number;
   readonly characters: number;
   readonly worlds: number;

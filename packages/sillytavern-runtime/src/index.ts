@@ -35,12 +35,19 @@ const DEPENDENCY_MARKER = '.stm-dependencies.json';
 /** The port this console runs SillyTavern on; see SILLYTAVERN_PORT in the server. */
 const DEFAULT_SILLYTAVERN_PORT = 8002;
 
-/** How work running before the download says what it is doing. */
+/** How the work of taking over says what it is doing. */
 export type BeforeInstallReport = (progress: number, step: LogEvent) => Promise<void>;
 
 export interface InstallOptions {
   /** Install the dependencies again rather than reusing the ones already there. */
   readonly fresh?: boolean;
+  /**
+   * Whether to build the new version in a folder of its own, so the one in use
+   * keeps running until the new one has been tried out. Asked when the install
+   * gets going. Without it, or when it says no, the version in use is replaced
+   * where it is.
+   */
+  readonly beside?: () => Promise<boolean>;
 }
 
 export interface InstallationProgress {
@@ -430,6 +437,39 @@ export class RuntimeManager {
     this.background = this.background.then(task).catch((error: unknown) => {
       this.logger(`[installer] background work failed: ${error instanceof Error ? error.message : 'unknown error'}`);
     });
+  }
+
+  /**
+   * The version installed last is up: remove the one it replaced, in the
+   * background. Nothing to do when it was not built beside another.
+   */
+  public async keepInstallation(): Promise<void> {
+    throw new Error('Not written yet');
+  }
+
+  /**
+   * The version installed last would not start: make the one it replaced the
+   * active one again, and say which that is. Null when there is none to go
+   * back to. SillyTavern must be off.
+   */
+  public async revertInstallation(): Promise<Installation | null> {
+    throw new Error('Not written yet');
+  }
+
+  /**
+   * At startup: finish or undo what an interrupted install left behind, so
+   * only the folder of the active version remains. SillyTavern must be off.
+   */
+  public async tidyInstallations(): Promise<void> {
+    throw new Error('Not written yet');
+  }
+
+  /**
+   * Give a profile the frontend the check run already compiled, so the first
+   * start of a new version does not compile it again. Best effort.
+   */
+  public async handOverCompiled(_dataPath: string): Promise<void> {
+    throw new Error('Not written yet');
   }
 
   /** Resolves once the background work queued so far is done. */
