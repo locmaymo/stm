@@ -1,4 +1,56 @@
 {
+  "kit": {
+    "explain": "Cái này là gì?",
+    "back": "Quay lại",
+    "close": "Đóng",
+    "undo": "Hoàn tác",
+    "copy": "Chép",
+    "copied": "Đã chép",
+    "copyFailed": "Không chép được. Hãy bôi đen rồi tự chép.",
+    "scan": "Quét để mở",
+    "failed": "Chưa được. Hãy thử lại.",
+    "offline": "STM không trả lời. Kiểm tra xem STM còn chạy không."
+  },
+  "shell": {
+    "home": "Tổng quan",
+    "data": "Dữ liệu",
+    "settings": "Thiết lập",
+    "main": "Chính"
+  },
+  "signin": {
+    "title": "Đăng nhập STM"
+  },
+  "welcome": {
+    "title": "SillyTavern trên máy của bạn"
+  },
+  "homeview": {
+    "open": "Mở SillyTavern"
+  },
+  "version": {
+    "title": "Phiên bản SillyTavern"
+  },
+  "dataview": {
+    "backup": "Sao lưu ngay"
+  },
+  "connecting": {
+    "title": "Tiếp tục trong trình duyệt"
+  },
+  "restoring": {
+    "use": "Dùng bản này"
+  },
+  "access": {
+    "title": "Dùng ở máy khác"
+  },
+  "password": {
+    "title": "Mật khẩu STM",
+    "pinTitle": "Mã PIN"
+  },
+  "settingsview": {
+    "other": "Khác"
+  },
+  "logview": {
+    "title": "Nhật ký"
+  },
   "common": {
     "continue": "Tiếp tục",
     "cancel": "Huỷ",

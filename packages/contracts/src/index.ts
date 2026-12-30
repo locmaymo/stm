@@ -509,6 +509,13 @@ export interface BackupHealth {
   readonly trouble: { readonly code: BackupTroubleCode; readonly since: string | null; readonly detail: string | null } | null;
 }
 
+/** What is in the profile in use, counted off the disk. */
+export interface DataSummary {
+  readonly chats: number;
+  readonly characters: number;
+  readonly sizeBytes: number;
+}
+
 /**
  * The data the last replace took out of a profile, still whole on this disk.
  *
@@ -1523,6 +1530,15 @@ export type AccessGatewayStatus = 'stopped' | 'running' | 'error';
  * out and nothing the manager can present, and user accounts, which only exist
  * from 1.12 on and so left every older version with no password at all.
  */
+export interface TailscaleAccess {
+  /** `missing`: not installed. `off`: installed, but not connected right now. */
+  readonly status: 'missing' | 'off' | 'ready';
+  /** Whether SillyTavern may be opened over it. */
+  readonly enabled: boolean;
+  /** The address other machines open, while it is ready. */
+  readonly url: string | null;
+}
+
 export interface AccessGatewayState {
   readonly status: AccessGatewayStatus;
   /** The bound address, or null while it is not listening. */
@@ -1546,6 +1562,11 @@ export interface AccessGatewayState {
    * caller inside the gateway itself.
    */
   readonly networkHost?: string | null;
+  /**
+   * The private network of this person's own machines, when Tailscale runs here.
+   * Absent from a manager that could not look.
+   */
+  readonly tailscale?: TailscaleAccess;
   readonly passwordConfigured: boolean;
   /**
    * Whether that credential is a six-digit passcode rather than a password.

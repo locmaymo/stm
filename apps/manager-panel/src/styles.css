@@ -99,6 +99,8 @@
   --success-background: #e6f6ee;
   --attention: #b54708;
   --attention-background: #fdf0e3;
+  --stop: #d92d20;
+  --switch-off: #aeb9c8;
 
   /* A link is read, not pressed, so it is a deeper and quieter blue than the
      button sharing the page with it. The action blue at 13px over white
@@ -158,6 +160,8 @@
   --success-background: #12291f;
   --attention: #f0b264;
   --attention-background: #2c2113;
+  --stop: #a8433d;
+  --switch-off: #445166;
   --link: #86adf0;
   --link-hover: #b4cffa;
   --sweep-base: #78869c;

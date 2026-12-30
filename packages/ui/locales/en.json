@@ -1,4 +1,56 @@
 {
+  "kit": {
+    "explain": "What is this?",
+    "back": "Back",
+    "close": "Close",
+    "undo": "Undo",
+    "copy": "Copy",
+    "copied": "Copied",
+    "copyFailed": "Could not copy. Select the text and copy it yourself.",
+    "scan": "Scan to open",
+    "failed": "That did not work. Try again.",
+    "offline": "STM is not answering. Check that it is running."
+  },
+  "shell": {
+    "home": "Overview",
+    "data": "Data",
+    "settings": "Settings",
+    "main": "Main"
+  },
+  "signin": {
+    "title": "Sign in to STM"
+  },
+  "welcome": {
+    "title": "SillyTavern on your own machine"
+  },
+  "homeview": {
+    "open": "Open SillyTavern"
+  },
+  "version": {
+    "title": "SillyTavern version"
+  },
+  "dataview": {
+    "backup": "Back up now"
+  },
+  "connecting": {
+    "title": "Continue in the browser"
+  },
+  "restoring": {
+    "use": "Use this copy"
+  },
+  "access": {
+    "title": "Use on another device"
+  },
+  "password": {
+    "title": "STM password",
+    "pinTitle": "PIN"
+  },
+  "settingsview": {
+    "other": "Other"
+  },
+  "logview": {
+    "title": "Logs"
+  },
   "common": {
     "continue": "Continue",
     "cancel": "Cancel",

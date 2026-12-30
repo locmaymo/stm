@@ -1,6 +1,6 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { App } from './App.js';
+import { Gate } from './app/gate.js';
 import { CloudflareReturn } from './cloudflare-return.js';
 import { Gallery } from './gallery.js';
 import { cloudflareReturn, isReturnWindow } from './oauth.js';
@@ -42,7 +42,7 @@ createRoot(root).render(
   <StrictMode>
     {returning
       ? <CloudflareReturn outcome={returning.outcome} locale={chrome?.locale ?? 'en'} app={returning.app} />
-      : gallery ? <Gallery /> : <App />}
+      : gallery ? <Gallery /> : <Gate />}
   </StrictMode>,
 );
 
