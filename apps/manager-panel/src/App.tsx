@@ -6,7 +6,7 @@ import {
   LogOut, RotateCcw, ScrollText, Search, Sun, Trash2, Upload, X, Rows3,
   BrainCircuit, CircleStop, Clock3, Cpu, Ellipsis, Play, QrCode as QrCodeIcon, RefreshCw, Scale, Settings2, ShieldCheck, Square,
   Blocks, BookmarkPlus, Bug, FileCode2, LoaderCircle, Gauge, HardDrive, History, KeyRound, Leaf, MemoryStick, Monitor, CircleArrowUp, Star, Terminal, TriangleAlert,
-  MessageCircle, MonitorSmartphone,
+  MessageCircle,
 } from 'lucide-react';
 import {
   Alert, AlertDescription, AlertTitle, AuthLayout, Badge, BrandMark, Button, ButtonGroup, ButtonGroupSeparator, buttonVariants, Card, CardAction,
@@ -32,13 +32,17 @@ import { authErrorKey } from './auth-error.js';
 import { DEFAULT_SILLYTAVERN_PORT, portRefusal } from './ports.js';
 import { isLocalHostname, isThisMachine, mustLeaveFrame, ownLinkView, type OwnLinkView } from './hosting.js';
 import { availableUpdate, readDismissedManagerRelease, readDismissedUpdate, saveDismissedManagerRelease, saveDismissedUpdate, shouldShowManagerRelease } from './updates.js';
-import { readDismissedDisplaced, readDismissedRecovery, readDismissedSettings, saveDismissedDisplaced, saveDismissedRecovery, saveDismissedSettings, shouldOfferSettings, shouldShowDisplaced, shouldShowRecovery } from './settings-offer.js';
+import { readDismissedRecovery, readDismissedSettings, saveDismissedRecovery, saveDismissedSettings, shouldOfferSettings, shouldShowRecovery } from './settings-offer.js';
 import { apiFetch, onSessionExpired, resetSessionWatch, sessionToken, setSessionToken } from './session.js';
-import { DeviceSyncControl, DeviceSyncNotices, deviceSyncHint } from './device-sync.js';
+import {
+  AheadDeviceCard, DeviceTakeDialog, OtherDevicesSection, RestorePreviewDetails,
+  defaultTakeMode, latestProfileChats, restorePreviewLimits, selectAheadDeviceView, selectDisconnectView, snapshotDeviceLabel,
+  type DeviceTakePreview,
+} from './devices.js';
 import { BackupContentsLine, BackupHealthStrip, type BackupHealthHandlers } from './backup-health.js';
 import { activeInstallProgress, installConfirmBody, isInstallStoppable, isInstallWentBack, resolveInstallFailure, runtimeStatusView } from './install-ui.js';
 import { KeptDataRow, parseKeptResponse, restoreDoneNotice, selectKeptDataView } from './kept-data.js';
-import type { DeviceSyncOutcome, DeviceSyncStatus } from '../../../packages/contracts/src/index.js';
+import type { DevicesStatus, OtherDevice } from '../../../packages/contracts/src/index.js';
 import { NotificationBell, PushOfferDialog, PushToggle } from './notification-bell.js';
 import { answerTermuxOffer, appFeatures, bubbleRequest, hasAppChannel, importZipFromApp, openInApp, updateApp, type AppFeatures, type AppUpdateEvent, type BubbleState, type ImportSource } from './app-bridge.js';
 import { BUBBLE_OFFER_KEY, bubbleOfferWanted, offerAccepted, offerDue, offerSnoozed, readOffer, writeOffer } from './offers.js';
@@ -1292,18 +1296,16 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
   const [settingsOffer, setSettingsOffer] = useState<ManagerSettingsOffer | null>(null);
   const [dismissedSettings, setDismissedSettings] = useState<string | null>(() => readDismissedSettings(browserStorage()));
   const [restoringEverything, setRestoringEverything] = useState(false);
-  /*
-   * Which machine the account says is backing up, when it is not this one.
-   *
-   * Kept beside the offer above and asked for in the same breath, because the
-   * two are the same moment from opposite sides: one console has just taken
-   * the account and is being offered the other machine's setup, and the other
-   * console has just lost it and has been told nothing.
-   */
-  const [r2Owner, setR2Owner] = useState<R2Config['owner'] | null>(null);
-  // This device's place among the devices sharing its data; see device-sync.tsx.
-  const [deviceSync, setDeviceSync] = useState<DeviceSyncStatus | null>(null);
-  const [deviceSyncOutcome, setDeviceSyncOutcome] = useState<DeviceSyncOutcome | null>(null);
+  // Other machines backing up to this same cloud storage; see devices.tsx.
+  const [devices, setDevices] = useState<DevicesStatus | null>(null);
+  const [takingDeviceId, setTakingDeviceId] = useState<string | null>(null);
+  const [deferringDeviceId, setDeferringDeviceId] = useState<string | null>(null);
+  const [overviewTakePreview, setOverviewTakePreview] = useState<DeviceTakePreview | null>(null);
+  const [overviewTakeMode, setOverviewTakeMode] = useState<RestoreMode>('replace');
+  const [overviewTakeAnyway, setOverviewTakeAnyway] = useState(false);
+  const [overviewTakeTrim, setOverviewTakeTrim] = useState(false);
+  const [overviewTakeSubmitting, setOverviewTakeSubmitting] = useState(false);
+  const overviewTakeJobId = useRef<string | null>(null);
   /*
    * The account is signed in and has never turned R2 on, so there is nowhere
    * for a backup to go and nothing this manager can do about it.
@@ -1336,7 +1338,6 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
     setR2NoticeLater(false);
     try { localStorage.removeItem(R2_NOTICE_LATER_KEY); } catch { /* nothing kept */ }
   };
-  const [reconnectUrl, setReconnectUrl] = useState<string | null>(null);
   /*
    * A newer manager than this one, when the project has published one.
    *
@@ -1406,14 +1407,6 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
   }, []);
 
   /*
-   * Another manager signed in with this Cloudflare account, so this one is
-   * out: it has given its own sign-in up and can reach nothing in that
-   * account until somebody signs in here again. Nothing that would need the
-   * account is offered while this is true.
-   */
-  const displaced = Boolean(r2Owner) && r2Owner?.mine === false;
-  const [dismissedDisplaced, setDismissedDisplaced] = useState<string | null>(() => readDismissedDisplaced(browserStorage()));
-  /*
    * Whether this account holds a machine's setup, and whether it is this one.
    *
    * Asked as the console opens and again once a background operation ends -
@@ -1425,40 +1418,164 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
     try {
       const response = await apiFetch('/api/v1/r2/settings', { credentials: 'same-origin' });
       if (!response.ok) return;
-      const payload = await response.json() as { settings: ManagerSettingsOffer; owner?: R2Config['owner'] | null };
+      const payload = await response.json() as { settings: ManagerSettingsOffer };
       setSettingsOffer(payload.settings);
-      setR2Owner(payload.owner ?? null);
     } catch {
       // Nothing is offered, which is the same as there being nothing to offer.
     }
   };
   useEffect(() => { void askAboutSettings(); }, []);
 
-  /**
-   * Take the account back, from the console that lost it.
-   *
-   * The same sign-in the other machine used, so this is symmetrical: whoever
-   * signs in last is the one that backs up. The window is opened while the
-   * click is still a click, unless this browser has already refused one - in
-   * which case the button below becomes a plain link; see oauth.ts.
-   */
-  /**
-   * Take a Google Drive back, from the overview.
-   *
-   * Straight to Google where this page can send itself; a console in a frame
-   * or in the phone app goes to the Data page, whose connect button knows how
-   * to hand a sign-in over and collect it.
-   */
-  const connectGoogleAgain = async (): Promise<void> => {
-    if (framed() || inStmApp()) { navigate('data'); return; }
+  const refreshDevices = async (): Promise<void> => {
     try {
-      const response = await apiFetch('/api/v1/r2/google/connect', { method: 'POST', credentials: 'same-origin', headers: { 'x-csrf-token': csrfToken } });
-      const payload = await response.json() as { url?: string };
-      if (response.ok && payload.url) { window.location.assign(payload.url); return; }
+      const response = await apiFetch('/api/v1/devices', { credentials: 'same-origin' });
+      if (!response.ok) return;
+      const payload = await response.json() as { devices?: DevicesStatus | null };
+      setDevices(payload.devices ?? null);
     } catch {
-      // The Data page has the same button and says what went wrong.
+      // The next status poll catches up.
     }
-    navigate('data');
+  };
+
+  const waitForOverviewJob = async (jobId: string): Promise<Job> => {
+    for (;;) {
+      const response = await apiFetch(`/api/v1/jobs/${encodeURIComponent(jobId)}`, { credentials: 'same-origin' });
+      if (!response.ok) throw new Error(t('console.backupRestoreFailed'));
+      const job = await response.json() as Job;
+      setBackgroundJob(job);
+      if (job.state === 'succeeded' || job.state === 'failed' || job.state === 'canceled') return job;
+      await new Promise((resolvePromise) => window.setTimeout(resolvePromise, 700));
+    }
+  };
+
+  const undoOverviewRestore = async (): Promise<void> => {
+    try {
+      const response = await apiFetch('/api/v1/backups/kept/restore', { method: 'POST', credentials: 'same-origin', headers: { 'x-csrf-token': csrfToken } });
+      const payload = await response.json().catch(() => null) as { jobId?: string; job?: Job; error?: { message?: string } } | null;
+      if (!response.ok || !payload?.jobId) {
+        toast({ title: fail.body(payload, t('console.keptUndoFailed')), tone: 'destructive' });
+        return;
+      }
+      overviewTakeJobId.current = payload.jobId;
+      if (payload.job) setBackgroundJob(payload.job);
+      const finished = await waitForOverviewJob(payload.jobId);
+      overviewTakeJobId.current = null;
+      setBackgroundJob(null);
+      reloadProfiles();
+      void refreshDevices();
+      if (finished.state === 'succeeded') toast({ title: t('console.keptUndoDone'), tone: 'success' });
+      else if (finished.state === 'canceled') toast({ title: t('console.restoreStopped'), tone: 'success' });
+      else toast({ title: finished.error ?? t('console.keptUndoFailed'), tone: 'destructive' });
+    } catch (error: unknown) {
+      overviewTakeJobId.current = null;
+      setBackgroundJob(null);
+      toast({ title: error instanceof Error ? error.message : t('console.keptUndoFailed'), tone: 'destructive' });
+    }
+  };
+
+  const openOverviewDeviceTake = async (device: OtherDevice): Promise<void> => {
+    if (takingDeviceId !== null) return;
+    setTakingDeviceId(device.id);
+    const name = machineName(device.label);
+    try {
+      const response = await apiFetch(`/api/v1/devices/${encodeURIComponent(device.id)}/preview`, { method: 'POST', credentials: 'same-origin', headers: { 'x-csrf-token': csrfToken } });
+      const payload = await response.json().catch(() => null) as DeviceTakePreview | { error?: { message?: string } } | null;
+      if (!response.ok || !payload || !('files' in payload) || !('device' in payload)) {
+        toast({ title: fail.body(payload, t('console.deviceTakePreviewFailed', { name })), tone: 'destructive' });
+        return;
+      }
+      setOverviewTakeMode(defaultTakeMode(payload.device.relation));
+      setOverviewTakeAnyway(false);
+      setOverviewTakeTrim(false);
+      setOverviewTakePreview(payload);
+    } catch {
+      toast({ title: t('console.deviceTakePreviewFailed', { name }), tone: 'destructive' });
+    } finally {
+      setTakingDeviceId(null);
+    }
+  };
+
+  const deferOverviewDevice = async (device: OtherDevice): Promise<void> => {
+    if (deferringDeviceId !== null) return;
+    setDeferringDeviceId(device.id);
+    try {
+      const response = await apiFetch(`/api/v1/devices/${encodeURIComponent(device.id)}/later`, { method: 'POST', credentials: 'same-origin', headers: { 'x-csrf-token': csrfToken } });
+      const payload = await response.json().catch(() => null) as { devices?: DevicesStatus | null; error?: { message?: string } } | null;
+      if (!response.ok) {
+        toast({ title: fail.body(payload, t('console.deviceLaterFailed')), tone: 'destructive' });
+        return;
+      }
+      setDevices(payload?.devices ?? null);
+    } catch {
+      toast({ title: t('console.deviceLaterFailed'), tone: 'destructive' });
+    } finally {
+      setDeferringDeviceId(null);
+    }
+  };
+
+  const closeOverviewDeviceTake = (): void => {
+    setOverviewTakePreview(null);
+    setOverviewTakeAnyway(false);
+    setOverviewTakeTrim(false);
+  };
+
+  const confirmOverviewDeviceTake = async (): Promise<void> => {
+    if (!overviewTakePreview || overviewTakeSubmitting) return;
+    const { device } = overviewTakePreview;
+    const name = machineName(device.label);
+    const body = {
+      mode: overviewTakeMode,
+      ...(overviewTakeTrim ? { trim: true } : {}),
+      ...(overviewTakeAnyway ? { force: true } : {}),
+    };
+    setOverviewTakeSubmitting(true);
+    try {
+      const response = await apiFetch(`/api/v1/devices/${encodeURIComponent(device.id)}/take`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json', 'x-csrf-token': csrfToken },
+        body: JSON.stringify(body),
+      });
+      const payload = await response.json().catch(() => null) as { jobId?: string; job?: Job; error?: { message?: string } } | null;
+      if (!response.ok || !payload?.jobId) {
+        toast({ title: fail.body(payload, t('console.deviceTakeFailed', { name })), tone: 'destructive' });
+        return;
+      }
+      closeOverviewDeviceTake();
+      overviewTakeJobId.current = payload.jobId;
+      if (payload.job) setBackgroundJob(payload.job);
+      const finished = await waitForOverviewJob(payload.jobId);
+      overviewTakeJobId.current = null;
+      setBackgroundJob(null);
+      reloadProfiles();
+      void refreshDevices();
+      void askAboutSettings();
+      if (finished.state === 'succeeded') {
+        const keptResponse = await apiFetch('/api/v1/backups/kept', { credentials: 'same-origin' }).catch(() => null);
+        const nextKept = keptResponse?.ok ? parseKeptResponse(await keptResponse.json().catch(() => null)) : null;
+        const notice = restoreDoneNotice(t, nextKept);
+        if (notice.actionLabel) {
+          toast({ title: notice.title, tone: 'success', duration: 8000, action: { label: notice.actionLabel, onSelect: () => void undoOverviewRestore() } });
+        } else {
+          toast({ title: notice.title, tone: 'success' });
+        }
+      } else if (finished.state === 'canceled') {
+        toast({ title: t('console.restoreStopped'), tone: 'success' });
+      } else if (finished.stepCode === 'job.rollbackFailed') {
+        toast({ title: t(saver?.enabled ? 'console.restoreStoppedPartwaySaver' : 'console.restoreStoppedPartway'), tone: 'destructive' });
+      } else {
+        const reason = finished.stepCode === 'job.dataInUse'
+          ? translateStep(finished.step, catalog, finished.stepCode, finished.stepParams)
+          : finished.error ?? t('console.deviceTakeFailed', { name });
+        toast({ title: reason, tone: 'destructive' });
+      }
+    } catch (error: unknown) {
+      overviewTakeJobId.current = null;
+      setBackgroundJob(null);
+      toast({ title: error instanceof Error ? error.message : t('console.deviceTakeFailed', { name }), tone: 'destructive' });
+    } finally {
+      setOverviewTakeSubmitting(false);
+    }
   };
   /**
    * Connect Cloudflare for the fixed links, from beside a link.
@@ -1497,23 +1614,6 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
     window.history.replaceState(null, '', `${window.location.pathname}${window.location.hash}`);
     settleLinks('links', '');
   }, []);
-  const signInToCloudflareAgain = async (): Promise<void> => {
-    const inFrame = framed();
-    const opened = inFrame && !popupsBlocked() ? openReturnWindow() : null;
-    try {
-      // In the phone or desktop app the browser's last page sends the reader back
-      // to the app rather than opening a second console there; see oauth.ts.
-      const response = await apiFetch(`/api/v1/r2/cloudflare/connect${inFrame || inStmApp() ? '?handoff=1' : ''}`, { method: 'POST', credentials: 'same-origin', headers: { 'x-csrf-token': csrfToken } });
-      const payload = await response.json() as { url?: string };
-      if (!response.ok || !payload.url) { opened?.close(); return; }
-      if (!inFrame) { window.location.assign(payload.url); return; }
-      if (opened) { opened.location.href = payload.url; return; }
-      setReconnectUrl(payload.url);
-    } catch {
-      opened?.close();
-      // The card stays, and pressing again tries again.
-    }
-  };
   /** The overview's half of the R2 check; see `R2ActivationActions`. */
   const recheckR2 = async (quiet = false) => {
     const outcome = await recheckR2Activation(csrfToken);
@@ -1624,20 +1724,7 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
     // ask once as it loaded - so the console said 8002 over a SillyTavern on
     // 8004 until somebody reloaded it.
     setPortSettings(status.ports);
-    /*
-     * And who holds the Cloudflare account, which is the other thing this
-     * console used to ask once and then believe for the rest of the session.
-     *
-     * A machine that has the account taken from it stops backing up without
-     * anything happening on its screen: there is no request to fail, because
-     * a manager with nothing to send makes none. So the notice about it only
-     * appeared on the next page load - and what was on the page in the
-     * meantime was the old backup card, still describing an account this
-     * machine had been locked out of.
-     */
-    setR2Owner(status.r2Owner);
-    setDeviceSync(status.sync ?? null);
-    setDeviceSyncOutcome(status.syncOutcome ?? null);
+    if (status.devices !== undefined) setDevices(status.devices);
     settleR2Problem(status.r2Problem);
     /*
      * The profiles coming back onto this machine's disk after it was replaced.
@@ -1673,7 +1760,9 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
       void askAboutSettings();
     }
     backgroundJobSeen.current = status.operation?.id ?? null;
-    setBackgroundJob(status.operation);
+    if (overviewTakeJobId.current === null || status.operation !== null) {
+      setBackgroundJob(status.operation);
+    }
     if (status.install) {
       setInstallJob(status.install);
       if (!installing) {
@@ -2293,7 +2382,6 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
     recovering={activeInstallationId ? null : backgroundJob}
     canCancelInstall={installJobId !== null}
     onCancelInstall={cancelInstall}
-    pausedFor={deviceSync?.state === 'catching_up' && deviceSync.ahead ? machineName(deviceSync.ahead.label) : null}
     active={activeInstallation}
     current={installedInstallation}
     installJob={installJob}
@@ -2317,6 +2405,17 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
     onRestoreFromPhone={phoneImport ? openPhoneUpload : undefined}
     onConnectCloud={() => { if (stepsSeen.r2) navigate('data'); else openConnect(); }}
   />;
+
+  const showRestoreEverything = backgroundJob === null && shouldOfferSettings(settingsOffer, dismissedSettings) && settingsOffer !== null;
+  const aheadView = page === 'overview'
+    ? selectAheadDeviceView(devices, {
+      t,
+      locale: preferences.locale,
+      hereChats: latestProfileChats(backups, activeProfileId),
+      jobRunning: backgroundJob !== null || installing || Boolean(dataActivity?.label),
+      restoreEverythingVisible: showRestoreEverything,
+    })
+    : null;
 
   return (
     <>
@@ -2348,48 +2447,13 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
             </div>
           </header>
           <PageContainer>
-            {/* Left out in two places: the Data page, which shows this work
-                under the card it belongs to with the Stop button beside it,
-                and the Overview of a machine with nothing installed, where the
-                SillyTavern card is already saying it in place of its Install
-                button. */}
-            {/* The account has been taken by another manager, so this one
-                has stopped backing up. First of everything, because nothing
-                else on the page is true while it is. */}
-            {displaced && r2Owner && shouldShowDisplaced(r2Owner.label, dismissedDisplaced)
-              ? <div className="mb-(--section-gap)"><Alert variant="destructive">
-                <ShieldCheck />
-                <AlertTitle>{t(checklistR2?.mode === 'google' ? 'console.r2DisplacedTitleGoogle' : 'console.r2DisplacedTitle')}</AlertTitle>
-                <AlertDescription className="grid gap-2">
-                  <span>{t(checklistR2?.mode === 'google' ? 'console.r2DisplacedBodyGoogle' : 'console.r2DisplacedBody', { name: machineName(r2Owner.label), when: new Date(r2Owner.claimedAt ?? r2Owner.lastSeenAt).toLocaleString() })}</span>
-                  <span className="flex flex-wrap items-center gap-2">{checklistR2?.mode === 'google'
-                    ? <Button size="sm" variant="outline" onClick={() => void connectGoogleAgain()}><GoogleDriveMark />{t('console.gdReconnect')}</Button>
-                    : reconnectUrl
-                    ? <Button size="sm" asChild style={{ backgroundColor: CLOUDFLARE_ORANGE, color: '#fff' }} className="hover:opacity-90">
-                      <a href={reconnectUrl} target="_blank" rel="noopener noreferrer"><CloudflareMark />{t('console.r2DisplacedSignIn')}</a>
-                    </Button>
-                    : <Button size="sm" style={{ backgroundColor: CLOUDFLARE_ORANGE, color: '#fff' }} className="hover:opacity-90" onClick={() => signInToCloudflareAgain()}><CloudflareMark />{t('console.r2DisplacedSignIn')}</Button>}
-                  {/* Somebody who has moved to the other machine on purpose is
-                      being told the same thing on every page for good. The
-                      backup card goes on saying it where it matters. */}
-                  <Button size="sm" variant="ghost" onClick={() => {
-                    saveDismissedDisplaced(r2Owner.label, browserStorage());
-                    setDismissedDisplaced(r2Owner.label);
-                  }}>{t('common.dismiss')}</Button></span>
-                </AlertDescription>
-              </Alert></div>
-              : null}
-            {/* Another device took over, this one could join the others, or
-                catching up kept two versions of something. Each explains why
-                SillyTavern here is where it is, so it sits above the rest. */}
-            <DeviceSyncNotices
-              t={t}
-              status={deviceSync}
-              outcome={deviceSyncOutcome}
-              csrfToken={csrfToken}
-              starting={processState?.status === 'starting'}
-              onStatus={setDeviceSync}
-              onOutcomeDismissed={() => setDeviceSyncOutcome(null)}
+            {/* Another machine on the same cloud storage has newer data. */}
+            <AheadDeviceCard
+              view={aheadView}
+              taking={takingDeviceId !== null}
+              deferring={deferringDeviceId !== null}
+              onTake={(device) => void openOverviewDeviceTake(device)}
+              onLater={(device) => void deferOverviewDevice(device)}
             />
             {/* Nowhere for a backup to go, and the way to fix it is not on
                 this machine at all. Above everything for as long as it is
@@ -2434,15 +2498,7 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
             {/* Above the work, and above the page, because on a machine
                 that has just been put in front of somebody this is the whole
                 of what there is to do. */}
-            {/* Not while this machine has been locked out of the account:
-                what is in there cannot be read from here, and offering to
-                rebuild this machine out of it is offering a button that
-                cannot work. Signing in again is the only step there is, and
-                the notice above is where it is. */}
-            {/* Nor on a device that shares its data, or could: there the way
-                to the other machine's chats is to join it, which keeps what
-                this one has, and that offer is the notice above. */}
-            {!displaced && deviceSync === null && backgroundJob === null && shouldOfferSettings(settingsOffer, dismissedSettings) && settingsOffer
+            {showRestoreEverything && settingsOffer
               ? <div className="mb-(--section-gap)" data-target="handover"><RestoreEverythingCard
                 t={t}
                 offer={settingsOffer}
@@ -2496,7 +2552,7 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
                 page does not take the work's progress and its last question
                 with it; the strip above stands in for it meanwhile. */}
             {page === 'data' || dataActivity?.holding
-              ? <div className={page === 'data' ? 'contents' : 'hidden'}><DataPage t={t} locale={preferences.locale} fail={fail} catalog={catalog} csrfToken={csrfToken} profiles={profiles} activeProfileId={activeProfileId} backups={backups} onProfilesChange={(next, active) => { setProfiles(next); setActiveProfileId(active); }} onBackupsChange={setBackups} intent={dataIntent} onIntentHandled={() => setDataIntent(null)} onActivity={setDataActivity} onTermuxMoved={() => setTermuxOfferAnswered(true)} active={page === 'data'} onOpenLogs={() => setLogsExpanded(true)} onChooseHandover={openHandover} /></div>
+              ? <div className={page === 'data' ? 'contents' : 'hidden'}><DataPage t={t} locale={preferences.locale} fail={fail} catalog={catalog} csrfToken={csrfToken} profiles={profiles} activeProfileId={activeProfileId} backups={backups} devices={devices} onDevicesChange={setDevices} onProfilesChange={(next, active) => { setProfiles(next); setActiveProfileId(active); }} onBackupsChange={setBackups} intent={dataIntent} onIntentHandled={() => setDataIntent(null)} onActivity={setDataActivity} onTermuxMoved={() => setTermuxOfferAnswered(true)} active={page === 'data'} onOpenLogs={() => setLogsExpanded(true)} onChooseHandover={openHandover} /></div>
               : null}
           </PageContainer>
           <MobileNav
@@ -2512,6 +2568,22 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
           rather than inside the card so that the documents open over whichever
           page the reader is on, and separate from the Settings page's own copy
           because that one belongs to the About panel and its state. */}
+      <DeviceTakeDialog
+        t={t}
+        locale={preferences.locale}
+        catalog={catalog}
+        preview={overviewTakePreview}
+        saving={saver?.enabled === true}
+        mode={overviewTakeMode}
+        onModeChange={setOverviewTakeMode}
+        anyway={overviewTakeAnyway}
+        onAnywayChange={setOverviewTakeAnyway}
+        trim={overviewTakeTrim}
+        onTrimChange={setOverviewTakeTrim}
+        busy={overviewTakeSubmitting}
+        onClose={closeOverviewDeviceTake}
+        onConfirm={confirmOverviewDeviceTake}
+      />
       <LegalDialog
         t={t}
         locale={preferences.locale}
@@ -3123,7 +3195,7 @@ function Unavailable({ t, children }: { t: Translate; children: ReactNode }) {
 function RuntimeCard({
   t, fail, catalog, process, tunnel, security, sillyTavernPort, networkHost, installed, installing, saving, recovering, active, current, installJob, dataBytes, profileName,
   version, onVersionChange, versions, onPendingInstallationId, csrfToken, onInstalling, onInstallJob, onRemove,
-  canCancelInstall, onCancelInstall, pausedFor,
+  canCancelInstall, onCancelInstall,
   onStart, onStop, onSetPassword, onPublish, onOpenSettings, cloudConnected, onRestoreData, onRestoreFromPhone, onConnectCloud,
 }: {
   t: Translate; fail: Fail; catalog: Record<string, unknown>; process: ProcessState; tunnel: TunnelState;
@@ -3145,12 +3217,6 @@ function RuntimeCard({
   /** Whether the install in flight is one the server will take back. */
   canCancelInstall: boolean;
   onCancelInstall: () => Promise<void>;
-  /**
-   * The other device of the owner's that holds the shared data while
-   * SillyTavern here waits for it, or null. Said as a pause, not a stop: it
-   * was stopped on purpose, and starting it here takes the data back.
-   */
-  pausedFor: string | null;
   onStart: () => Promise<void>; onStop: () => Promise<void>;
   onSetPassword: (password: string, confirmPassword: string) => Promise<string | null>;
   /** Turn the tunnel on, for a reader who has no address that reaches this machine. */
@@ -3209,8 +3275,7 @@ function RuntimeCard({
   // it, in a word. The heading used to be the whole sentence, which made the
   // one fixed thing on the page - what this card is about - move and change
   // length every time the state did.
-  const paused = installed && !installingNow && !installFailed && process.status === 'stopped' && pausedFor !== null;
-  const { tone, stateKey } = runtimeStatusView({ process, installed, installingNow, installFailed, paused });
+  const { tone, stateKey } = runtimeStatusView({ process, installed, installingNow, installFailed });
   const stateWord = t(stateKey);
   // What is being waited for, while something is being waited for. This is
   // where the sweep lives for a start or a stop - the two things somebody
@@ -3450,7 +3515,7 @@ function RuntimeCard({
               // Keyed apart: a button waits for what its own press began, and a
               // Stop that took over from Start waited for the start it is to end.
               ? <Button key="stop" variant="destructive" size="sm" onClick={() => { if (running) setStopAsked(true); else void onStop(); }} loading={process.status === 'stopping'}><Square />{t('dashboard.stop')}</Button>
-              : <Button key="start" size="sm" data-target="open" onClick={() => run(onStart)} disabled={installingNow} loading={pending}><Play />{paused ? t('console.syncResume') : t('dashboard.start')}</Button>}
+              : <Button key="start" size="sm" data-target="open" onClick={() => run(onStart)} disabled={installingNow} loading={pending}><Play />{t('dashboard.start')}</Button>}
           </> : null;
 
   return <>
@@ -3495,8 +3560,8 @@ function RuntimeCard({
                 <span className="runtime-preview-note">{t('console.useItInTabHint')}</span>
               </button>
               : <div className="runtime-preview-idle">
-                {paused ? <MonitorSmartphone aria-hidden="true" /> : <Monitor aria-hidden="true" />}
-                <span>{paused && pausedFor !== null ? t('console.syncAheadTitle', { name: pausedFor }) : t('console.stateOffline')}</span>
+                <Monitor aria-hidden="true" />
+                <span>{t('console.stateOffline')}</span>
               </div>}
         </div>
         {runtimeActions ? <div className="runtime-actions runtime-actions-below">{runtimeActions}</div> : null}
@@ -4788,7 +4853,7 @@ interface DataActivity {
   readonly holding: boolean;
 }
 
-function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfileId, backups, onProfilesChange, onBackupsChange, intent, onIntentHandled, onActivity, onTermuxMoved, active, onOpenLogs, onChooseHandover }: { t: Translate; locale: LocaleCode; fail: Fail; catalog: Record<string, unknown>; csrfToken: string; profiles: Profile[]; activeProfileId: string | null; backups: BackupManifest[]; onProfilesChange: (profiles: Profile[], activeProfileId: string | null) => void; onBackupsChange: (backups: BackupManifest[]) => void; /** Something the overview sent the reader here to do. */ intent: DataIntent | null; onIntentHandled: () => void; /** Told whenever what the page has under way changes; see `DataActivity`. */ onActivity: (activity: DataActivity | null) => void; /** A SillyTavern came over from Termux, which answers the overview's offer. */ onTermuxMoved: () => void; active: boolean; onOpenLogs: () => void; onChooseHandover: () => void }) {
+function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfileId, backups, devices, onDevicesChange, onProfilesChange, onBackupsChange, intent, onIntentHandled, onActivity, onTermuxMoved, active, onOpenLogs, onChooseHandover }: { t: Translate; locale: LocaleCode; fail: Fail; catalog: Record<string, unknown>; csrfToken: string; profiles: Profile[]; activeProfileId: string | null; backups: BackupManifest[]; devices: DevicesStatus | null; onDevicesChange: (devices: DevicesStatus | null) => void; onProfilesChange: (profiles: Profile[], activeProfileId: string | null) => void; onBackupsChange: (backups: BackupManifest[]) => void; /** Something the overview sent the reader here to do. */ intent: DataIntent | null; onIntentHandled: () => void; /** Told whenever what the page has under way changes; see `DataActivity`. */ onActivity: (activity: DataActivity | null) => void; /** A SillyTavern came over from Termux, which answers the overview's offer. */ onTermuxMoved: () => void; active: boolean; onOpenLogs: () => void; onChooseHandover: () => void }) {
   const [busyAction, setBusyAction] = useState<string | null>(null);
   /*
    * The one thing on this page that is state rather than a result.
@@ -4893,6 +4958,12 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
   const [googleBusy, setGoogleBusy] = useState(false);
   const [googleDisconnectOpen, setGoogleDisconnectOpen] = useState(false);
   const [deleteDriveBackups, setDeleteDriveBackups] = useState(false);
+  const [previewingDeviceId, setPreviewingDeviceId] = useState<string | null>(null);
+  const [deviceTakePreview, setDeviceTakePreview] = useState<DeviceTakePreview | null>(null);
+  const [deviceTakeMode, setDeviceTakeMode] = useState<RestoreMode>('replace');
+  const [deviceTakeAnyway, setDeviceTakeAnyway] = useState(false);
+  const [deviceTakeTrim, setDeviceTakeTrim] = useState(false);
+  const [deviceTakeSubmitting, setDeviceTakeSubmitting] = useState(false);
   // What the last look at the bucket found. Kept on the card, because an answer
   // that disappears two seconds after it arrives is not an answer.
   const [r2Check, setR2Check] = useState<R2CheckResult | null>(null);
@@ -4910,7 +4981,7 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
   const failed = (title: string) => toast({ title, tone: 'destructive' });
   const jobStep = (job: Job) => translateStep(job.step, catalog, job.stepCode, job.stepParams);
   const refresh = async (): Promise<KeptData | null> => {
-    const [profileResponse, backupResponse, r2Response, snapshotResponse, scheduleResponse, saverResponse, keptResponse] = await Promise.all([apiFetch('/api/v1/profiles', { credentials: 'same-origin' }), apiFetch('/api/v1/backups', { credentials: 'same-origin' }), apiFetch('/api/v1/r2', { credentials: 'same-origin' }), apiFetch('/api/v1/r2/snapshots', { credentials: 'same-origin' }).catch(() => null), apiFetch('/api/v1/backups/schedule', { credentials: 'same-origin' }).catch(() => null), apiFetch('/api/v1/saver', { credentials: 'same-origin' }).catch(() => null), apiFetch('/api/v1/backups/kept', { credentials: 'same-origin' }).catch(() => null)]);
+    const [profileResponse, backupResponse, r2Response, snapshotResponse, scheduleResponse, saverResponse, keptResponse, devicesResponse] = await Promise.all([apiFetch('/api/v1/profiles', { credentials: 'same-origin' }), apiFetch('/api/v1/backups', { credentials: 'same-origin' }), apiFetch('/api/v1/r2', { credentials: 'same-origin' }), apiFetch('/api/v1/r2/snapshots', { credentials: 'same-origin' }).catch(() => null), apiFetch('/api/v1/backups/schedule', { credentials: 'same-origin' }).catch(() => null), apiFetch('/api/v1/saver', { credentials: 'same-origin' }).catch(() => null), apiFetch('/api/v1/backups/kept', { credentials: 'same-origin' }).catch(() => null), apiFetch('/api/v1/devices', { credentials: 'same-origin' }).catch(() => null)]);
     // Listing recovery points needs the bucket, so it is the one call here that
     // fails when R2 is off or unreachable. That must not blank the page.
     if (snapshotResponse?.ok) {
@@ -4926,6 +4997,10 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
     }
     if (scheduleResponse?.ok) setBackupSchedule((await scheduleResponse.json() as { schedule: LocalBackupSchedule }).schedule);
     if (saverResponse?.ok) setSaving((await saverResponse.json() as { saver: SaverState }).saver.enabled);
+    if (devicesResponse?.ok) {
+      const payload = await devicesResponse.json().catch(() => null) as { devices?: DevicesStatus | null } | null;
+      if (payload) onDevicesChange(payload.devices ?? null);
+    }
     let nextKept: KeptData | null = null;
     if (keptResponse?.ok) {
       try { nextKept = parseKeptResponse(await keptResponse.json()); } catch { nextKept = null; }
@@ -4936,6 +5011,19 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
   };
   const [loaded, setLoaded] = useState(false);
   useEffect(() => { void refresh().finally(() => setLoaded(true)); }, []);
+  // Opening the Data page checks storage once for the latest state of other machines.
+  const checkedDevices = useRef(false);
+  useEffect(() => {
+    if (!active) { checkedDevices.current = false; return undefined; }
+    if (checkedDevices.current) return undefined;
+    checkedDevices.current = true;
+    let cancelled = false;
+    void apiFetch('/api/v1/devices?check=1', { credentials: 'same-origin' })
+      .then(async (response) => response.ok ? await response.json() as { devices?: DevicesStatus | null } : null)
+      .then((payload) => { if (!cancelled && payload) onDevicesChange(payload.devices ?? null); })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [active]);
   /*
    * What the overview asked for, once this page has read what it needs.
    *
@@ -5173,7 +5261,7 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
   const activityLabel = busyAction ?? r2Busy;
   const activityPercent = operationProgress?.percent === undefined ? null : Math.round(operationProgress.percent);
   const activityStep = operationProgress?.step ?? null;
-  const holding = activityLabel !== null || selectedPreview !== null || streaming !== null || restorePoint !== null;
+  const holding = activityLabel !== null || selectedPreview !== null || streaming !== null || restorePoint !== null || deviceTakePreview !== null;
   useEffect(() => {
     onActivity(holding ? { label: activityLabel, step: activityStep, percent: activityPercent, holding } : null);
   }, [activityLabel, activityStep, activityPercent, holding]);
@@ -5709,12 +5797,24 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
       setGoogleSignInUrl(payload.url);
     } catch { tab?.close(); failed(t('console.gdConnectFailed')); } finally { setGoogleBusy(false); }
   };
+  const googleDisconnectView = selectDisconnectView('google', devices, t);
+  const cloudflareDisconnectView = selectDisconnectView('cloudflare', devices, t);
   const disconnectGoogle = async () => {
     setGoogleBusy(true);
     try {
-      const response = await apiFetch('/api/v1/r2/google/disconnect', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-csrf-token': csrfToken }, body: JSON.stringify({ deleteBackups: deleteDriveBackups }) });
-      const payload = await response.json() as { revoked?: boolean; keptFor?: string | null; deletedBackups?: boolean; config?: R2Config; error?: { message?: string } };
-      if (!response.ok || !payload.config) { failed(fail.body(payload, t('console.gdDisconnectFailed'))); return; }
+      const shouldDelete = googleDisconnectView.allowDeleteBackups && deleteDriveBackups;
+      const response = await apiFetch('/api/v1/r2/google/disconnect', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-csrf-token': csrfToken }, body: JSON.stringify({ deleteBackups: shouldDelete }) });
+      const payload = await response.json().catch(() => null) as { revoked?: boolean; keptFor?: string | null; deletedBackups?: boolean; config?: R2Config; error?: { code?: string; message?: string } } | null;
+      if (!response.ok || !payload?.config) {
+        failed(fail.body(payload, t('console.gdDisconnectFailed')));
+        if (response.status === 409) {
+          void apiFetch('/api/v1/devices?check=1', { credentials: 'same-origin' })
+            .then(async (res) => res.ok ? await res.json() as { devices?: DevicesStatus | null } : null)
+            .then((next) => { if (next) onDevicesChange(next.devices ?? null); })
+            .catch(() => undefined);
+        }
+        return;
+      }
       setR2Config(payload.config);
       setDeleteDriveBackups(false);
       if (payload.deletedBackups) done(t('console.gdBackupsDeleted'));
@@ -5877,6 +5977,74 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
    * Its index says what it holds and how large each file is, which is all the
    * dialog needs - and in saver mode, whether it fits on this machine.
    */
+  const openDeviceTake = async (device: OtherDevice) => {
+    if (previewingDeviceId !== null || r2Busy !== null || busy) return;
+    setPreviewingDeviceId(device.id);
+    const name = machineName(device.label);
+    try {
+      const response = await apiFetch(`/api/v1/devices/${encodeURIComponent(device.id)}/preview`, { method: 'POST', credentials: 'same-origin', headers: { 'x-csrf-token': csrfToken } });
+      const payload = await response.json().catch(() => null) as DeviceTakePreview | { error?: { message?: string } } | null;
+      if (!response.ok || !payload || !('files' in payload) || !('device' in payload)) {
+        failed(fail.body(payload, t('console.deviceTakePreviewFailed', { name })));
+        return;
+      }
+      setDeviceTakeMode(defaultTakeMode(payload.device.relation));
+      setDeviceTakeAnyway(false);
+      setDeviceTakeTrim(false);
+      setDeviceTakePreview(payload);
+    } catch {
+      failed(t('console.deviceTakePreviewFailed', { name }));
+    } finally {
+      setPreviewingDeviceId(null);
+    }
+  };
+  const closeDeviceTake = () => {
+    setDeviceTakePreview(null);
+    setDeviceTakeAnyway(false);
+    setDeviceTakeTrim(false);
+  };
+  const confirmDeviceTake = async () => {
+    if (!deviceTakePreview || deviceTakeSubmitting) return;
+    const { device } = deviceTakePreview;
+    const name = machineName(device.label);
+    const body = {
+      mode: deviceTakeMode,
+      ...(deviceTakeTrim ? { trim: true } : {}),
+      ...(deviceTakeAnyway ? { force: true } : {}),
+    };
+    setDeviceTakeSubmitting(true);
+    try {
+      const response = await apiFetch(`/api/v1/devices/${encodeURIComponent(device.id)}/take`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json', 'x-csrf-token': csrfToken },
+        body: JSON.stringify(body),
+      });
+      const payload = await response.json().catch(() => null) as { jobId?: string; error?: { message?: string } } | null;
+      if (!response.ok || !payload?.jobId) {
+        failed(fail.body(payload, t('console.deviceTakeFailed', { name })));
+        return;
+      }
+      closeDeviceTake();
+      setR2Busy(t('console.deviceTake')); setOperationProgress(null); setMixedProfile(null);
+      setRunningJobId(payload.jobId);
+      try {
+        await waitForOperation(payload.jobId, (job) => setOperationProgress({ percent: job.progress, step: jobStep(job) }));
+        const nextKept = await refresh();
+        announceRestoreDone(nextKept);
+      } catch (error: unknown) {
+        if (error instanceof StoppedError) { done(t('console.restoreStopped')); await refresh(); }
+        else if (error instanceof RollbackFailedError) { setMixedProfile(t(saving ? 'console.restoreStoppedPartwaySaver' : 'console.restoreStoppedPartway')); await refresh(); }
+        else failed(error instanceof Error ? error.message : t('console.deviceTakeFailed', { name }));
+      } finally {
+        setR2Busy(null); setOperationProgress(null); setRunningJobId(null);
+      }
+    } catch {
+      failed(t('console.deviceTakeFailed', { name }));
+    } finally {
+      setDeviceTakeSubmitting(false);
+    }
+  };
   const openPointRestore = async (snapshot: R2SnapshotSummary) => {
     setR2Busy(t('console.restore'));
     try {
@@ -5998,13 +6166,6 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
     },
   ];
   const cloudflare = r2Config?.cloudflare ?? null;
-  /*
-   * Another manager signed in with this Cloudflare account, so this one is
-   * out: it has given its own sign-in up and can reach nothing in that
-   * account until somebody signs in here again. What the account holds is
-   * hidden behind this rather than offered by a console that cannot read it.
-   */
-  const displaced = r2Config?.owner ? !r2Config.owner.mine : false;
   // The recovery this machine carried out on its own, before anybody
   // opened the console. Held here so the notice below can name it and the
   // button beside it can remember which one was waved away.
@@ -6013,16 +6174,7 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
   const signedIn = r2Config?.mode === 'cloudflare' && cloudflare?.state === 'connected';
   const keysConfigured = Boolean(r2Config?.endpoint && r2Config.bucket && r2Config.accessKeyIdMasked && r2Config.secretAccessKeyConfigured);
   const destination = destinationText(t, r2Config);
-  /*
-   * When, how big, and the one thing to do with it.
-   *
-   * There used to be two more columns: which profile in the bucket wrote the
-   * point, and how many files it holds. Neither is a question anybody asks of
-   * this table - every row is the same person's data, and a file count says
-   * nothing a size does not say better - and between them they took the width
-   * that the three columns that are read need on a phone. The row now fits on
-   * one line at any width.
-   */
+  const ownProfileIds = profiles.map((profile) => profile.id);
   const snapshotColumns: DataTableColumn<R2SnapshotSummary>[] = [
     {
       id: 'createdAt',
@@ -6031,13 +6183,19 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
       // Digits rather than the locale's long form below `sm`: "18:05
       // 18/09/2026" is half the width of what `toLocaleString` writes and is
       // read the same way in both languages.
-      cell: (snapshot) => <span className="grid min-w-0 justify-items-start gap-1">
-        <span className="whitespace-nowrap">
-          <span className="sm:hidden">{shortWhen(snapshot.createdAt)}</span>
-          <span className="hidden sm:inline">{new Date(snapshot.createdAt).toLocaleString()}</span>
-        </span>
-        <BackupContentsLine t={t} contents={snapshot.contents} />
-      </span>,
+      cell: (snapshot) => {
+        const owner = snapshotDeviceLabel(snapshot.profileId, { t, ownProfileIds, devices });
+        return <span className="grid min-w-0 justify-items-start gap-1">
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span className="whitespace-nowrap">
+              <span className="sm:hidden">{shortWhen(snapshot.createdAt)}</span>
+              <span className="hidden sm:inline">{new Date(snapshot.createdAt).toLocaleString()}</span>
+            </span>
+            {owner ? <Badge variant="outline" className="text-[11px] font-normal">{owner}</Badge> : null}
+          </span>
+          <BackupContentsLine t={t} contents={snapshot.contents} />
+        </span>;
+      },
     },
     // The data the point holds, which is what bringing it back downloads. The
     // index object alone - what this column used to show - is a few hundred
@@ -6244,7 +6402,7 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
           * the schedules and the passwords - which is a thing to come looking
           * for on the page about backups, not a thing to be offered.
           */}
-        {settingsOffer?.available && !settingsOffer.mine && !displaced ? <Alert data-target="handover">
+        {settingsOffer?.available && !settingsOffer.mine ? <Alert data-target="handover">
           <Settings2 />
           <AlertTitle>{t('console.r2SettingsTitle', { name: machineName(settingsOffer.label ?? ''), when: settingsOffer.writtenAt ? new Date(settingsOffer.writtenAt).toLocaleString() : '' })}</AlertTitle>
           <AlertDescription className="grid gap-2">
@@ -6261,7 +6419,7 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
             </span>
           </AlertDescription>
         </Alert> : null}
-        {lastRecovery && !displaced && shouldShowRecovery(lastRecovery.createdAt, dismissedRecovery) ? <Alert>
+        {lastRecovery && shouldShowRecovery(lastRecovery.createdAt, dismissedRecovery) ? <Alert>
           <History />
           <AlertTitle>{t('console.r2RecoveredTitle')}</AlertTitle>
           {/* How much came back, not how many files: a size is something the
@@ -6288,7 +6446,7 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
               is only a question while the answer to this one is yes. */}
           <DetailRow
             label={t('console.r2Enabled')}
-            hint={displaced ? t('console.r2DisplacedHint', { name: machineName(r2Config?.owner?.label ?? '') }) : !r2Config?.configured ? t('console.r2NeedsSetup') : r2Config.enabled ? r2ScheduleSummary(t, r2Config) : t('console.r2EnabledOffHint')}
+            hint={!r2Config?.configured ? t('console.r2NeedsSetup') : r2Config.enabled ? r2ScheduleSummary(t, r2Config) : t('console.r2EnabledOffHint')}
           >
             {r2Config?.configured && r2Config.enabled
               ? <Button variant="outline" size="sm" onClick={() => setR2ScheduleOpen(true)}>{t('console.r2Change')}</Button>
@@ -6310,15 +6468,18 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
               because it is one question; the two ways of answering it are both
               inside the one form behind this button. */}
           <DetailRow label={t('console.r2Destination')} hint={destination}>
-            {r2Config?.configured || displaced
+            {r2Config?.configured
               ? <Button variant="outline" size="sm" onClick={() => setDestinationOpen(true)}>{t('console.r2Change')}</Button>
               : <Button size="sm" onClick={() => setDestinationOpen(true)}><Cloud />{t('console.r2DestinationSet')}</Button>}
           </DetailRow>
-          {/* The same data on the reader's other devices, one at a time. It
-              rides on the backup, so it is offered only where one is running. */}
-          {r2Config?.configured && r2Config.enabled && !displaced ? <DetailRow label={t('console.syncRowLabel')} hint={deviceSyncHint(t, r2Config.sync ?? null)}>
-            <DeviceSyncControl t={t} status={r2Config.sync ?? null} csrfToken={csrfToken} onStatus={(sync) => setR2Config({ ...r2Config, sync })} />
-          </DetailRow> : null}
+          {r2Config?.configured ? <OtherDevicesSection
+            t={t}
+            locale={locale}
+            devices={devices}
+            disabled={busy || r2Busy !== null || previewingDeviceId !== null}
+            loadingDeviceId={previewingDeviceId}
+            onTake={(device) => void openDeviceTake(device)}
+          /> : null}
           {/* Then the two things there are to do with a bucket: send to it now,
               and look at it. Everything else that used to be a button here
               answered some part of "look at it" and is folded into Check. */}
@@ -6435,6 +6596,22 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
     />
     <TermuxStepsDialog t={t} locale={locale} open={termuxStepsOpen} onOpenChange={setTermuxStepsOpen} onPick={() => { setTermuxStepsOpen(false); void importFromPhone('termux'); }} />
     <RestoreDialog t={t} catalog={catalog} name={streaming ? streaming.file.name : restorePoint ? t('console.restorePointName', { when: new Date(restorePoint.createdAt).toLocaleString() }) : selectedBackup ? displayName(selectedBackup) : null} safety={saving ? t('console.restoreSafetySaver') : null} preview={selectedPreview} mode={restoreMode} onModeChange={setRestoreMode} anyway={restoreAnyway} onAnywayChange={setRestoreAnyway} trim={restoreTrim} onTrimChange={setRestoreTrim} discard={selectedBackup && justUploaded === selectedBackup.id ? { checked: discardUpload, onChange: setDiscardUpload, sizeBytes: selectedBackup.sizeBytes } : null} onClose={closeRestore} onRestore={restoreSelected} />
+    <DeviceTakeDialog
+      t={t}
+      locale={locale}
+      catalog={catalog}
+      preview={deviceTakePreview}
+      saving={saving}
+      mode={deviceTakeMode}
+      onModeChange={setDeviceTakeMode}
+      anyway={deviceTakeAnyway}
+      onAnywayChange={setDeviceTakeAnyway}
+      trim={deviceTakeTrim}
+      onTrimChange={setDeviceTakeTrim}
+      busy={deviceTakeSubmitting}
+      onClose={closeDeviceTake}
+      onConfirm={confirmDeviceTake}
+    />
     <R2DestinationDialog
       t={t}
       open={destinationOpen}
@@ -6454,7 +6631,7 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
       googleBusy={googleBusy}
       googleSignInUrl={googleSignInUrl}
       onConnectGoogle={() => void connectGoogle()}
-      onDisconnectGoogle={() => setGoogleDisconnectOpen(true)}
+      onDisconnectGoogle={() => { setDeleteDriveBackups(false); setGoogleDisconnectOpen(true); }}
       onUseGoogle={backUpToGoogle}
     />
     <R2ScheduleDialog t={t} open={r2ScheduleOpen} onOpenChange={setR2ScheduleOpen} config={r2Config} onSave={saveR2Schedule} />
@@ -6462,7 +6639,7 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
       open={disconnectOpen}
       onOpenChange={setDisconnectOpen}
       title={t('console.cfDisconnectTitle')}
-      description={t('console.cfDisconnectBody')}
+      description={cloudflareDisconnectView.description}
       confirmLabel={t('console.cfDisconnect')}
       cancelLabel={t('common.cancel')}
       onConfirm={disconnectCloudflare}
@@ -6471,43 +6648,24 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
       open={googleDisconnectOpen}
       onOpenChange={setGoogleDisconnectOpen}
       title={t('console.gdDisconnectTitle')}
-      description={t('console.gdDisconnectBody')}
+      description={googleDisconnectView.description}
       confirmLabel={t('console.gdDisconnect')}
       cancelLabel={t('common.cancel')}
       onConfirm={disconnectGoogle}
     >
-      <div className="flex items-start gap-2">
+      {googleDisconnectView.allowDeleteBackups ? <div className="flex items-start gap-2">
         <Checkbox id="gd-delete-backups" checked={deleteDriveBackups} onCheckedChange={(checked) => setDeleteDriveBackups(checked === true)} className="mt-0.5" />
         <label htmlFor="gd-delete-backups" className="grid gap-0.5 text-sm">
           <span>{t('console.gdDeleteBackups')}</span>
           <span className="text-xs text-muted-foreground">{t('console.gdDeleteBackupsHint')}</span>
         </label>
-      </div>
+      </div> : null}
     </ConfirmDialog>
   </div>;
 }
 
 /** Where backups go, in the reader's words, whichever way the bucket is reached. */
 function destinationText(t: Translate, config: R2Config | null): string {
-  /*
-   * A machine that has lost the account still has a destination.
-   *
-   * It is connected to nothing, so `configured` is false and this line said
-   * "nowhere yet" - over a bucket holding a year of this reader's chats,
-   * beside a notice at the top of the page naming the account it had just
-   * been locked out of. What it has lost is permission, not the address.
-   */
-  if (config?.mode === 'google' && config.google?.displacedBy) {
-    return t('console.r2DestinationLostGoogle', { email: config.google.email ?? '' });
-  }
-  const lost = config?.mode === 'cloudflare' ? config.cloudflare?.displacedBy ?? null : null;
-  if (lost) {
-    return t('console.r2DestinationLost', {
-      bucket: config?.cloudflare?.bucket ?? t('console.r2DestinationUnnamed'),
-      account: config?.cloudflare?.account?.name ?? '',
-      name: lost,
-    });
-  }
   if (!config?.configured) return t('console.r2DestinationNone');
   if (config.mode === 'google') return t('console.r2DestinationGoogle', { email: config.google?.email ?? '' });
   const bucket = (config.mode === 'cloudflare' ? config.cloudflare?.bucket : config.bucket) || t('console.r2DestinationUnnamed');
@@ -6760,59 +6918,8 @@ function NameDialog({ t, open, onOpenChange, title, description, label, hint, pl
  */
 function RestoreDialog({ t, catalog, name, safety, preview, mode, onModeChange, anyway, onAnywayChange, trim, onTrimChange, discard, onClose, onRestore }: { t: Translate; catalog: Record<string, unknown>; name: string | null; /** What the reader has to know about how this restore runs; only saver mode has anything to say. */ safety: string | null; preview: RestorePreview | null; mode: RestoreMode; onModeChange: (mode: RestoreMode) => void; anyway: boolean; onAnywayChange: (anyway: boolean) => void; trim: boolean; onTrimChange: (trim: boolean) => void; /** Offered for a zip just uploaded: remove it from the library once it is restored. */ discard: { readonly checked: boolean; readonly onChange: (checked: boolean) => void; readonly sizeBytes: number } | null; onClose: () => void; onRestore: () => Promise<void> }) {
   const group = useId();
-  const anywayId = useId();
-  const trimId = useId();
-  const discardId = useId();
   if (name === null || !preview) return null;
-  /*
-   * Whether it fits, in saver mode; see RestoreCapacity.
-   *
-   * Too large whole but not without its junk, the restore waits for the
-   * reader to agree to leave the junk out - nothing they would miss, but it
-   * is their data and their call. Too large either way, it is refused: the
-   * alternative is a machine that stops halfway through.
-   */
-  const capacity = preview.capacity?.[mode] ?? null;
-  const blockedBySize = capacity !== null && !(trim ? capacity.fitsTrimmed : capacity.fits);
-  /*
-   * An archive that is not a profile is refused here rather than restored.
-   *
-   * A replace deletes everything the archive does not mention, so restoring
-   * the wrong zip does not restore anything - it empties the profile. It used
-   * to be a line of small print under the buttons, which is the shape of a
-   * remark rather than of a question, and the button beside it was ready to
-   * press.
-   *
-   * An older manager answers without saying either way, and that is read as
-   * recognised: there was nothing else it could have meant.
-   */
-  const unrecognized = preview.recognized === false;
-  /*
-   * Replace is the one to reach for, and says so.
-   *
-   * It leaves the profile exactly as the backup was. Merge keeps whatever the
-   * backup does not mention, so the result is a mixture nobody took a backup
-   * of - occasionally what is wanted, usually not.
-   */
-  /*
-   * The junk any restore may leave out, room or no room. Without saver mode's
-   * measure of the machine it is an offer, never a condition: the archive's
-   * own count of it, from a manager that sends one.
-   */
-  const junk = capacity ? { files: capacity.junkFiles, bytes: capacity.junkBytes } : preview.junk ?? null;
-  /*
-   * With the junk left out, the heading says what is actually restored: the
-   * archive's count struck through, and what remains of it beside an arrow.
-   */
-  const trimmed = trim && junk && junk.files > 0 ? junk : null;
-  /*
-   * What a replace takes away, said before it does.
-   *
-   * Replacing with an older backup deletes everything added since, and the
-   * one line describing Replace does not say how much that is. Extensions are
-   * named: a missing chat is noticed, a missing extension looks like a bug.
-   */
-  const losses = mode === 'replace' && preview.losses && preview.losses.files > 0 ? preview.losses : null;
+  const { blockedBySize, unrecognized, trimmed } = restorePreviewLimits(preview, mode, trim);
   // The archive's name stands out, in the title and in each choice: it is
   // what the whole question is about.
   const naming = (key: 'console.restoreTitle' | 'console.restoreReplaceBody' | 'console.restoreMergeBody', rest?: string): ReactNode => {
@@ -6824,14 +6931,6 @@ function RestoreDialog({ t, catalog, name, safety, preview, mode, onModeChange, 
     { value: 'replace', label: t('console.replaceRestore'), body: naming('console.restoreReplaceBody'), recommended: true },
     { value: 'merge', label: t('console.mergeRestore'), body: naming('console.restoreMergeBody'), recommended: false },
   ];
-  /*
-   * Leaving the junk out and letting the uploaded zip go are options few
-   * people need to think about, so they sit folded under "Advanced". Open
-   * from the start only when the restore cannot go ahead without the first:
-   * saver mode, with too little room for the junk.
-   */
-  const junkNeeded = capacity !== null && capacity.fitsTrimmed && !capacity.fits;
-  const junkOffered = !(capacity && !capacity.fitsTrimmed) && junk !== null && junk.bytes > 0;
   return <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
     <DialogContent className="sm:max-w-lg">
       <DialogHeader>
@@ -6854,71 +6953,17 @@ function RestoreDialog({ t, catalog, name, safety, preview, mode, onModeChange, 
             </div>
           </div>)}
         </RadioGroup>
-        {losses
-          ? <Alert>
-            <TriangleAlert />
-            <AlertDescription className="grid gap-2">
-              <span>{t('console.restoreLosses', { files: losses.files, size: formatBytes(losses.bytes) })}</span>
-              {losses.extensions.length > 0 ? <>
-                <span>{t('console.restoreLostExtensions')}</span>
-                <span className="flex flex-wrap gap-1.5">{losses.extensions.map((extension) => <Badge key={extension} variant="outline" className="font-mono">{extension}</Badge>)}</span>
-              </> : null}
-              <span>{t('console.restoreLossesKeep')}</span>
-            </AlertDescription>
-          </Alert>
-          : null}
-        {preview.warnings.length > 0
-          ? <Alert variant={unrecognized ? 'destructive' : 'default'}>
-            <AlertDescription className="grid gap-2">
-              <span>{preview.warnings.map((warning) => translateStep(warning.message, catalog, warning.code, warning.params)).join(' ')}</span>
-              {unrecognized ? <>
-                <span>{t('console.restoreUnknownBody')}</span>
-                <Label htmlFor={anywayId} className="flex items-start gap-2 font-normal">
-                  <Checkbox id={anywayId} checked={anyway} onCheckedChange={(checked) => onAnywayChange(checked === true)} className="mt-0.5" />
-                  <span>{t('console.restoreUnknownAnyway')}</span>
-                </Label>
-              </> : null}
-            </AlertDescription>
-          </Alert>
-          : null}
-        {capacity && !capacity.fitsTrimmed
-          ? <Alert variant="destructive"><AlertDescription>{t('console.restoreTooLarge', { needed: formatBytes(capacity.trimmedNeededBytes), available: formatBytes(capacity.availableBytes) })}</AlertDescription></Alert>
-          : junkNeeded
-            ? <Alert variant="destructive"><AlertDescription>{t('console.restoreJunkNeeded', { needed: formatBytes(capacity.neededBytes), available: formatBytes(capacity.availableBytes) })}</AlertDescription></Alert>
-            : null}
-        {junkOffered || discard
-          ? <details className="group rounded-lg border" open={junkNeeded || undefined}>
-            <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-sm font-medium select-none [&::-webkit-details-marker]:hidden">
-              <ChevronDown className="size-4 -rotate-90 text-muted-foreground transition-transform group-open:rotate-0" aria-hidden="true" />
-              {t('console.restoreAdvanced')}
-            </summary>
-            <div className="grid gap-3 border-t px-3 py-3">
-              {junkOffered && junk
-                ? <Label htmlFor={trimId} className="flex items-start gap-2 font-normal">
-                  <Checkbox id={trimId} checked={trim} onCheckedChange={(checked) => onTrimChange(checked === true)} className="mt-0.5" />
-                  <span className="grid gap-0.5">
-                    <span>{t('console.restoreTrim', { size: formatBytes(junk.bytes) })}</span>
-                    <span className="text-xs text-muted-foreground">{t('console.restoreJunkOptional')}</span>
-                  </span>
-                </Label>
-                : null}
-              {discard
-                ? <Label htmlFor={discardId} className="flex items-start gap-2 font-normal">
-                  <Checkbox id={discardId} checked={discard.checked} onCheckedChange={(checked) => discard.onChange(checked === true)} className="mt-0.5" />
-                  <span className="grid gap-0.5">
-                    <span>{t('console.restoreDiscardUpload', { size: formatBytes(discard.sizeBytes) })}</span>
-                    <span className="text-xs text-muted-foreground">{t('console.restoreDiscardUploadHint')}</span>
-                  </span>
-                </Label>
-                : null}
-            </div>
-          </details>
-          : null}
-        {/* What it will use, once what is chosen fits; nothing to say when it
-            frees more than it writes. */}
-        {capacity && !blockedBySize && (trim ? capacity.trimmedNeededBytes : capacity.neededBytes) > 0
-          ? <p className="text-xs text-muted-foreground">{t('console.restoreRoom', { needed: formatBytes(trim ? capacity.trimmedNeededBytes : capacity.neededBytes), available: formatBytes(capacity.availableBytes) })}</p>
-          : null}
+        <RestorePreviewDetails
+          t={t}
+          catalog={catalog}
+          preview={preview}
+          mode={mode}
+          anyway={anyway}
+          onAnywayChange={onAnywayChange}
+          trim={trim}
+          onTrimChange={onTrimChange}
+          discard={discard}
+        />
         {safety ? <p className="text-xs text-muted-foreground">{safety}</p> : null}
       </DialogBody>
       <DialogFooter>
@@ -7172,7 +7217,7 @@ function GoogleMethod({ t, status, busy, signInUrl, onConnect, onDisconnect }: {
   if (status.state === 'disconnected') return connectButton(t('console.gdConnect'));
   if (status.state === 'reconnect_required') {
     return <div className="grid gap-2">
-      <p className="text-xs text-muted-foreground">{status.displacedBy ? t('console.gdDisplacedHint', { name: status.displacedBy }) : t('console.gdReconnectHint')}</p>
+      <p className="text-xs text-muted-foreground">{t('console.gdReconnectHint')}</p>
       <div className="flex flex-wrap gap-2">
         {connectButton(t('console.gdReconnect'))}
         <Button variant="outline" size="sm" onClick={onDisconnect} disabled={busy}>{t('console.gdDisconnect')}</Button>
@@ -7295,14 +7340,7 @@ function CloudflareMethod({ t, status, busy, account, signInUrl, onAccountChange
   }
   if (status.state === 'reconnect_required') {
     return <div className="grid gap-2">
-      {/* Two different reasons to sign in again, and only one of them is
-          Cloudflare's. A grant that expired is a thing that happened to this
-          console; an account another machine took is a thing somebody did,
-          and pressing this button takes it back off them - which is worth
-          saying before it is pressed rather than after. */}
-      <p className="text-xs text-muted-foreground">{status.displacedBy
-        ? t('console.cfDisplacedHint', { name: status.displacedBy })
-        : t('console.cfReconnectHint')}</p>
+      <p className="text-xs text-muted-foreground">{t('console.cfReconnectHint')}</p>
       <div className="flex flex-wrap gap-2">
         {connectButton(t('console.cfReconnect'), <RefreshCw />)}
         <Button variant="outline" size="sm" onClick={onDisconnect} disabled={busy}>{t('console.cfDisconnect')}</Button>

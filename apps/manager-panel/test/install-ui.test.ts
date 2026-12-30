@@ -92,21 +92,21 @@ test('installConfirmBody distinguishes normal updates, saver mode and first inst
 
 test('runtimeStatusView keeps Running status while updating beside a running SillyTavern', () => {
   assert.deepEqual(
-    runtimeStatusView({ process: { status: 'running' }, installed: true, installingNow: true, installFailed: false, paused: false }),
+    runtimeStatusView({ process: { status: 'running' }, installed: true, installingNow: true, installFailed: false }),
     { tone: 'online', stateKey: 'console.stateRunning' },
   );
   // After an update fails/reverts and the previous version is running, status stays Running.
   assert.deepEqual(
-    runtimeStatusView({ process: { status: 'running' }, installed: true, installingNow: false, installFailed: true, paused: false }),
+    runtimeStatusView({ process: { status: 'running' }, installed: true, installingNow: false, installFailed: true }),
     { tone: 'online', stateKey: 'console.stateRunning' },
   );
   // When SillyTavern is stopped during install (first install, saver mode, or takeover), show Installing.
   assert.deepEqual(
-    runtimeStatusView({ process: { status: 'stopped' }, installed: true, installingNow: true, installFailed: false, paused: false }),
+    runtimeStatusView({ process: { status: 'stopped' }, installed: true, installingNow: true, installFailed: false }),
     { tone: 'working', stateKey: 'console.stateInstalling' },
   );
   assert.deepEqual(
-    runtimeStatusView({ process: { status: 'stopped' }, installed: false, installingNow: false, installFailed: true, paused: false }),
+    runtimeStatusView({ process: { status: 'stopped' }, installed: false, installingNow: false, installFailed: true }),
     { tone: 'attention', stateKey: 'console.stateInstallFailed' },
   );
 });
