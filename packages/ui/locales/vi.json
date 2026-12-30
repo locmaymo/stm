@@ -1379,6 +1379,9 @@
     "gateway": {
       "startedLocal": "Cổng truy cập SillyTavern đang lắng nghe tại 127.0.0.1:{port}",
       "startedLan": "Cổng truy cập SillyTavern đã mở cho mạng này ở cổng {port}",
+      "startedTailscale": "Cổng truy cập SillyTavern đã mở qua Tailscale tại {host}:{port}",
+      "stoppedTailscale": "Cổng truy cập SillyTavern qua Tailscale tại {host}:{port} đã đóng",
+      "tailscaleFailed": "Không mở được cổng truy cập SillyTavern qua Tailscale tại {host}:{port}: {reason}",
       "stopped": "Cổng truy cập SillyTavern đã đóng",
       "toolBackup": "Đã bắt đầu sao lưu ({target}) từ cửa sổ tiện ích của SillyTavern",
       "failed": "{reason}",

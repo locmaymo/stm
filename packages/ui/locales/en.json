@@ -1379,6 +1379,9 @@
     "gateway": {
       "startedLocal": "SillyTavern access is listening on 127.0.0.1:{port}",
       "startedLan": "SillyTavern access is open to this network on port {port}",
+      "startedTailscale": "SillyTavern access is open over Tailscale on {host}:{port}",
+      "stoppedTailscale": "SillyTavern Tailscale access on {host}:{port} is closed",
+      "tailscaleFailed": "SillyTavern Tailscale access could not listen on {host}:{port}: {reason}",
       "stopped": "SillyTavern access is closed",
       "toolBackup": "A backup ({target}) was started from SillyTavern’s tools window",
       "failed": "{reason}",

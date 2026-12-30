@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { chmod, lstat, mkdir, open, readFile, readdir, rename, rm, rmdir, stat, truncate, writeFile } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
-import { BACKUP_KINDS, BACKUP_PURPOSES, backupKind, defaultBackupName, R2_CONNECTION_MODES, REMOTE_NAME_SLUG, type BackupContents, type BackupPurpose, type R2ConnectionMode, logEvent, logLineText, type BackupFilePreview, type BackupKind, type BackupManifest, type BackupSource, type LogEvent, type KeptData, type LogSink, type Profile, type ProfileLayout, type RestoreLosses, type RestoreMode, type RestorePreview, type LocalBackupSchedule } from '../../contracts/src/index.js';
+import { BACKUP_KINDS, BACKUP_PURPOSES, backupKind, defaultBackupName, R2_CONNECTION_MODES, REMOTE_NAME_SLUG, type BackupContents, type BackupPurpose, type DataSummary, type R2ConnectionMode, logEvent, logLineText, type BackupFilePreview, type BackupKind, type BackupManifest, type BackupSource, type LogEvent, type KeptData, type LogSink, type Profile, type ProfileLayout, type RestoreLosses, type RestoreMode, type RestorePreview, type LocalBackupSchedule } from '../../contracts/src/index.js';
 import { createIoLimiter, ioConcurrency, runPooled } from '../../platform/src/index.js';
 import type { PlatformPaths } from '../../platform/src/index.js';
 import { ACCOUNTS_HANDLE, describeContents, listServerPlugins, OTHER_USERS_PREFIX, parseBackupPlugins, parseOtherUserName } from './contents.js';
@@ -444,6 +444,94 @@ export class BackupStore {
     const digest = Buffer.alloc(32);
     for (let index = 0; index < 8; index += 1) digest.writeUInt32LE(acc[index]!, index * 4);
     return createHash('sha256').update(`v2:${fileCount}:`, 'utf8').update(digest).digest('hex');
+  }
+
+  /**
+   * Count chats, characters and total bytes on disk for `profile`.
+   *
+   * Walks the same tree a backup walks and counts through `describeContents` so
+   * the summary agrees with `BackupContents` without a second set of rules.
+   * Only lists directories and stats files; never reads file contents.
+   */
+  public async summarize(profile: Profile): Promise<DataSummary> {
+    const dataPath = resolve(profile.dataPath);
+    const root = await resolveProfileDataRoot(profile);
+    const names: string[] = [];
+    const rootNames = new Set<string>();
+    let sizeBytes = 0;
+    const limiter = createIoLimiter(ioConcurrency());
+
+    const recordFile = (rel: string, prefix: string, size: number): void => {
+      if (prefix === '') rootNames.add(rel);
+      names.push(rel);
+      sizeBytes += size;
+    };
+
+    const visitTree = async (treeRoot: string, current: string, prefix: string): Promise<void> => {
+      let entries;
+      try {
+        entries = await limiter.run(() => readdir(current, { withFileTypes: true }));
+      } catch (error: unknown) {
+        if (isVanishedError(error) || isFsError(error)) return;
+        throw error;
+      }
+      await Promise.all(entries.map(async (entry) => {
+        const full = join(current, entry.name);
+        if (entry.isSymbolicLink()) return;
+        if (entry.isDirectory()) {
+          await visitTree(treeRoot, full, prefix);
+          return;
+        }
+        let details;
+        try {
+          details = await limiter.run(() => lstat(full));
+        } catch (error: unknown) {
+          if (isVanishedError(error) || isFsError(error)) return;
+          throw error;
+        }
+        if (details.isSymbolicLink()) return;
+        if (details.isDirectory()) {
+          await visitTree(treeRoot, full, prefix);
+          return;
+        }
+        if (!details.isFile()) return;
+        const rel = `${prefix}${relative(treeRoot, full).replaceAll('\\', '/')}`;
+        recordFile(rel, prefix, details.size);
+      }));
+    };
+
+    const visitRoot = async (treeRoot: string, prefix: string): Promise<void> => {
+      let details;
+      try {
+        details = await limiter.run(() => lstat(treeRoot));
+      } catch (error: unknown) {
+        if (isVanishedError(error) || isFsError(error)) return;
+        throw error;
+      }
+      if (details.isSymbolicLink() || !details.isDirectory()) return;
+      await visitTree(treeRoot, treeRoot, prefix);
+    };
+
+    await visitRoot(root, '');
+    if (profile.layout === 'data' && root === join(dataPath, DEFAULT_USER_HANDLE)) {
+      const other = await listOtherUserRoots(dataPath, limiter);
+      await Promise.all(other.roots.map(({ path, prefix }) => visitRoot(path, prefix)));
+    }
+
+    const configName = profile.configPath.toLowerCase().endsWith('.yml') ? 'config.yml' : 'config.yaml';
+    if (!rootNames.has(configName)) {
+      try {
+        const details = await limiter.run(() => lstat(profile.configPath));
+        if (!details.isSymbolicLink() && details.isFile()) {
+          recordFile(configName, '', details.size);
+        }
+      } catch (error: unknown) {
+        if (!isVanishedError(error) && !isFsError(error)) throw error;
+      }
+    }
+
+    const { chats, characters } = describeContents(names);
+    return { chats, characters, sizeBytes };
   }
 
   /**

@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { Duplex } from 'node:stream';
-import { logEvent, logLineText, type AccessGatewayState, type Job, type LogPage, type LogSink } from '../../../packages/contracts/src/index.js';
+import { logEvent, logLineText, type AccessGatewayState, type Job, type LogPage, type LogSink, type TailscaleAccess } from '../../../packages/contracts/src/index.js';
 import { windowJob, windowLogs, windowPage, type WindowLocale } from './gateway-window.js';
 import { GenerationHold, isGenerationRequest } from './generation-hold.js';
 import { DOWN_HEADER, INSTANCE_PATH, NOTIFY_PREFIX, NOTIFY_SCRIPT, NOTIFY_SCRIPT_PATH, NOTIFY_WORKER, NOTIFY_WORKER_PATH, PAGE_INSTANCE_HEADER, STALE_HEADER, withNotifyScript, type GatewayReplies } from './gateway-notify.js';
@@ -269,6 +269,8 @@ export class AccessGateway {
    * what lets a shutdown actually finish while a page has a socket open.
    */
   private readonly upgraded = new Set<Duplex>();
+  /** Upgraded sockets belonging to the secondary Tailscale listener, closed separately from the primary. */
+  private readonly secondaryUpgraded = new Set<Duplex>();
   /**
    * How many connections to SillyTavern may be open at once.
    *
@@ -283,6 +285,10 @@ export class AccessGateway {
    */
   private readonly upstreamAgent = new Agent({ keepAlive: false, maxSockets: 64 });
   private server: Server | null = null;
+  private secondaryServer: Server | null = null;
+  private secondaryHost: string | null = null;
+  private lastSecondaryError: string | null = null;
+  private listenerQueue: Promise<void> = Promise.resolve();
   private passwordHash: string | null = null;
   private passcode = false;
   /** Per-key consecutive failures and cooldown, so one bad caller never locks out the owner. */
@@ -291,6 +297,8 @@ export class AccessGateway {
   private readonly globalFailures: number[] = [];
   private globalLockedUntil = 0;
   private lan = false;
+  private tailscaleEnabled = false;
+  private tailscaleHost: string | null = null;
   /**
    * The logo, kept in memory and re-checked on a timer.
    *
@@ -334,6 +342,18 @@ export class AccessGateway {
 
   public getState(): AccessGatewayState { return { ...this.state, opened: this.opened }; }
 
+  public getTailscale(): TailscaleAccess {
+    const ready = this.tailscaleHost !== null;
+    return {
+      status: ready ? 'ready' : 'off',
+      enabled: this.tailscaleEnabled,
+      url: ready ? `http://${this.tailscaleHost}:${this.state.port}` : null,
+    };
+  }
+
+  /** The address the secondary Tailscale listener is bound to right now, or null. */
+  public getSecondaryHost(): string | null { return this.secondaryHost; }
+
   /** What the manager remembers about the access link having been turned on. */
   public setOpened(opened: boolean): void { this.opened = opened; }
 
@@ -370,12 +390,50 @@ export class AccessGateway {
     this.state = { ...this.state, passwordConfigured: passwordHash !== null, passcode };
   }
 
-  public async start(lan = this.lan): Promise<AccessGatewayState> {
-    if (this.server) return this.setLan(lan);
-    this.lan = lan;
-    const host = lan ? '0.0.0.0' : '127.0.0.1';
+  public start(lan = this.lan, tailscale?: { readonly enabled: boolean; readonly host: string | null }): Promise<AccessGatewayState> {
+    return this.enqueue(() => this.startUnlocked(lan, tailscale));
+  }
+
+  public stop(): Promise<AccessGatewayState> {
+    return this.enqueue(() => this.stopUnlocked());
+  }
+
+  /** Rebinds between this machine only and the whole local network. */
+  public setLan(lan: boolean): Promise<AccessGatewayState> {
+    return this.enqueue(() => this.setLanUnlocked(lan));
+  }
+
+  /** Toggle Tailscale access and reconcile the secondary listener without disturbing the primary. */
+  public setTailscale(enabled: boolean, host?: string | null): Promise<AccessGatewayState> {
+    return this.enqueue(async () => {
+      this.tailscaleEnabled = enabled;
+      if (host !== undefined) this.tailscaleHost = host;
+      await this.reconcileSecondaryUnlocked();
+      return this.getState();
+    });
+  }
+
+  /** Update the detected Tailscale address and open, rebind, or close only the secondary listener. */
+  public setTailscaleHost(host: string | null): Promise<void> {
+    return this.enqueue(async () => {
+      const previous = this.tailscaleHost;
+      this.tailscaleHost = host;
+      if (previous === host && this.secondaryHost === this.desiredSecondaryHost()) return;
+      await this.reconcileSecondaryUnlocked();
+    });
+  }
+
+  public async close(): Promise<void> { await this.stop(); }
+
+  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    const run = this.listenerQueue.then(operation, operation);
+    this.listenerQueue = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  private createHttpServer(upgraded: Set<Duplex>): Server {
     const server = createServer((request, response) => { this.handle(request, response); });
-    server.on('upgrade', (request, socket, head) => { this.handleUpgrade(request, socket as Duplex, head); });
+    server.on('upgrade', (request, socket, head) => { this.handleUpgrade(request, socket as Duplex, head, upgraded); });
     // A malformed request line from a scanner on an open port must not be able
     // to end the manager process.
     server.on('clientError', (_error, socket) => { (socket as Duplex).destroy(); });
@@ -383,6 +441,23 @@ export class AccessGateway {
     server.timeout = 0;
     server.headersTimeout = 120_000;
     server.keepAliveTimeout = 120_000;
+    return server;
+  }
+
+  private desiredSecondaryHost(): string | null {
+    if (!this.server || this.lan || !this.tailscaleEnabled || !this.tailscaleHost) return null;
+    return this.tailscaleHost;
+  }
+
+  private async startUnlocked(lan = this.lan, tailscale?: { readonly enabled: boolean; readonly host: string | null }): Promise<AccessGatewayState> {
+    if (tailscale !== undefined) {
+      this.tailscaleEnabled = tailscale.enabled;
+      this.tailscaleHost = tailscale.host;
+    }
+    if (this.server) return this.setLanUnlocked(lan);
+    this.lan = lan;
+    const host = lan ? '0.0.0.0' : '127.0.0.1';
+    const server = this.createHttpServer(this.upgraded);
     try {
       await new Promise<void>((resolve, reject) => {
         const onError = (error: Error): void => { server.removeListener('listening', onListening); reject(error); };
@@ -405,10 +480,12 @@ export class AccessGateway {
     this.logger(lan
       ? logEvent('gateway.startedLan', `[gateway] SillyTavern access is open to this network on port ${port}`, { port })
       : logEvent('gateway.startedLocal', `[gateway] SillyTavern access is listening on 127.0.0.1:${port}`, { port }));
+    await this.reconcileSecondaryUnlocked();
     return this.getState();
   }
 
-  public async stop(): Promise<AccessGatewayState> {
+  private async stopUnlocked(): Promise<AccessGatewayState> {
+    await this.closeSecondaryUnlocked(false);
     const server = this.server;
     this.server = null;
     if (server) {
@@ -422,16 +499,61 @@ export class AccessGateway {
     return this.getState();
   }
 
-  /** Rebinds between this machine only and the whole local network. */
-  public async setLan(lan: boolean): Promise<AccessGatewayState> {
-    if (this.server && lan === this.lan) return this.getState();
+  private async setLanUnlocked(lan: boolean): Promise<AccessGatewayState> {
+    if (this.server && lan === this.lan) {
+      await this.reconcileSecondaryUnlocked();
+      return this.getState();
+    }
     this.lan = lan;
     if (!this.server) { this.state = { ...this.state, lan }; return this.getState(); }
-    await this.stop();
-    return this.start(lan);
+    await this.stopUnlocked();
+    return this.startUnlocked(lan);
   }
 
-  public async close(): Promise<void> { await this.stop(); }
+  private async closeSecondaryUnlocked(logClose: boolean): Promise<void> {
+    const secondary = this.secondaryServer;
+    const previousHost = this.secondaryHost;
+    this.secondaryServer = null;
+    this.secondaryHost = null;
+    this.lastSecondaryError = null;
+    if (!secondary) return;
+    for (const socket of this.secondaryUpgraded) socket.destroy();
+    this.secondaryUpgraded.clear();
+    await new Promise<void>((resolve) => { secondary.close(() => resolve()); secondary.closeAllConnections(); });
+    if (logClose && previousHost) {
+      this.logger(logEvent('gateway.stoppedTailscale', `[gateway] SillyTavern Tailscale access on ${previousHost}:${this.state.port} is closed`, { host: previousHost, port: this.state.port }));
+    }
+  }
+
+  /** Open, rebind, or close the Tailscale-only listener while keeping the primary untouched. */
+  private async reconcileSecondaryUnlocked(): Promise<void> {
+    const wanted = this.desiredSecondaryHost();
+    if (this.secondaryServer && this.secondaryHost === wanted) return;
+    if (this.secondaryServer) await this.closeSecondaryUnlocked(true);
+    if (!wanted) return;
+    const port = this.state.port;
+    const secondary = this.createHttpServer(this.secondaryUpgraded);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const onError = (error: Error): void => { secondary.removeListener('listening', onListening); reject(error); };
+        const onListening = (): void => { secondary.removeListener('error', onError); resolve(); };
+        secondary.once('error', onError);
+        secondary.once('listening', onListening);
+        secondary.listen(port, wanted);
+      });
+      this.secondaryServer = secondary;
+      this.secondaryHost = wanted;
+      this.lastSecondaryError = null;
+      this.logger(logEvent('gateway.startedTailscale', `[gateway] SillyTavern access is open over Tailscale on ${wanted}:${port}`, { host: wanted, port }));
+    } catch (error: unknown) {
+      const reason = error instanceof Error ? error.message : 'the Tailscale listener could not start';
+      const key = `${wanted}:${port}|${reason}`;
+      if (this.lastSecondaryError !== key) {
+        this.lastSecondaryError = key;
+        this.logger(logEvent('gateway.tailscaleFailed', `[gateway] SillyTavern Tailscale access could not listen on ${wanted}:${port}: ${reason}`, { host: wanted, port, reason }));
+      }
+    }
+  }
 
   /**
    * Ends every session at once by rotating the HMAC signing key, without
@@ -982,7 +1104,7 @@ export class AccessGateway {
     }
   }
 
-  private handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void {
+  private handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer, upgraded: Set<Duplex> = this.upgraded): void {
     if (!this.authenticated(request)) { socket.destroy(); return; }
     // Bytes the client already sent after its request line belong to the
     // conversation, so put them back where the pipe below will find them.
@@ -1008,13 +1130,13 @@ export class AccessGateway {
       // going away has to take the other with it. Without this a closed tab
       // leaves a pair of sockets held open against SillyTavern for good.
       const tearDown = (): void => {
-        this.upgraded.delete(socket);
-        this.upgraded.delete(upstreamSocket);
+        upgraded.delete(socket);
+        upgraded.delete(upstreamSocket);
         socket.destroy();
         upstreamSocket.destroy();
       };
-      this.upgraded.add(socket);
-      this.upgraded.add(upstreamSocket);
+      upgraded.add(socket);
+      upgraded.add(upstreamSocket);
       for (const event of ['error', 'close'] as const) {
         socket.on(event, tearDown);
         upstreamSocket.on(event, tearDown);

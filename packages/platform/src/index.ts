@@ -1,6 +1,5 @@
-import { homedir } from 'node:os';
+import { homedir, networkInterfaces, tmpdir } from 'node:os';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { basename, dirname, join, posix, resolve } from 'node:path';
 import type { PlatformKind, StorageAssurance, StorageMedium } from '../../contracts/src/index.js';
 
@@ -487,4 +486,74 @@ export function getPlatformPaths(options: PlatformPathOptions = {}): PlatformPat
     runtime: runtimeRoot(root, env, mountTable),
     profileData: profileDataRoot(root, env, mountTable),
   };
+}
+
+/** Minimal shape of an entry from `os.networkInterfaces()`, easy to fake in tests. */
+export interface NetworkInterfaceAddress {
+  readonly family: string | number;
+  readonly internal: boolean;
+  readonly address: string;
+}
+
+export type NetworkInterfaceMap = Readonly<Record<string, readonly NetworkInterfaceAddress[] | undefined>>;
+
+const TAILSCALE_IPV6_PREFIX = /^fd7a:115c:a1e0:/iu;
+const ANDROID_TAILSCALE_INTERFACE = /^(?:tun|tailscale)/iu;
+
+/** Read host network interfaces safely; some restricted Android environments refuse the syscall. */
+export function readNetworkInterfaces(): NetworkInterfaceMap {
+  try {
+    return networkInterfaces();
+  } catch {
+    return {};
+  }
+}
+
+/** Whether `address` is an IPv4 address in RFC 6598 CGNAT (`100.64.0.0/10`). */
+export function isCgnatIpv4(address: string): boolean {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u.exec(address.trim());
+  if (!match) return false;
+  const octets = [Number(match[1]), Number(match[2]), Number(match[3]), Number(match[4])];
+  if (octets.some((part) => part > 255)) return false;
+  return octets[0] === 100 && octets[1]! >= 64 && octets[1]! <= 127;
+}
+
+/** Whether `address` is an IPv6 address in Tailscale's `fd7a:115c:a1e0::/48` prefix. */
+export function isTailscaleIpv6(address: string): boolean {
+  const clean = address.trim().split('%', 1)[0] ?? '';
+  return TAILSCALE_IPV6_PREFIX.test(clean);
+}
+
+/**
+ * Find this machine's Tailscale IPv4 address from `os.networkInterfaces()`.
+ *
+ * Identifies Tailscale by its `fd7a:115c:a1e0::/48` IPv6 prefix and takes the
+ * `100.64.0.0/10` IPv4 address on that exact interface, so cellular CGNAT
+ * interfaces using `100.64.0.0/10` are never misidentified. On Android, where
+ * IPv6 may not be exposed on the VPN interface, falls back to `tun*` and
+ * `tailscale*` interfaces that expose no IPv6 address.
+ */
+export function findTailscaleAddress(interfaces: NetworkInterfaceMap, options: { readonly android?: boolean } = {}): string | null {
+  const isIpv4 = (entry: NetworkInterfaceAddress): boolean => entry.family === 'IPv4' || entry.family === 4;
+  const isIpv6 = (entry: NetworkInterfaceAddress): boolean => entry.family === 'IPv6' || entry.family === 6;
+
+  for (const entries of Object.values(interfaces)) {
+    if (!entries || entries.length === 0) continue;
+    const hasTailscaleV6 = entries.some((entry) => !entry.internal && isIpv6(entry) && isTailscaleIpv6(entry.address));
+    if (!hasTailscaleV6) continue;
+    const ipv4 = entries.find((entry) => !entry.internal && isIpv4(entry) && isCgnatIpv4(entry.address));
+    if (ipv4) return ipv4.address;
+  }
+
+  if (options.android === true) {
+    for (const [name, entries] of Object.entries(interfaces)) {
+      if (!entries || entries.length === 0) continue;
+      if (!ANDROID_TAILSCALE_INTERFACE.test(name)) continue;
+      if (entries.some((entry) => !entry.internal && isIpv6(entry))) continue;
+      const ipv4 = entries.find((entry) => !entry.internal && isIpv4(entry) && isCgnatIpv4(entry.address));
+      if (ipv4) return ipv4.address;
+    }
+  }
+
+  return null;
 }
