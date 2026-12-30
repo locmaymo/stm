@@ -1,10 +1,11 @@
+import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
-import { readdir, rm } from 'node:fs/promises';
+import { lstat, open as openFile, readdir, rm, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import { logEvent, type BackupManifest, type LogEvent, type LogSink, type OtherDevice, type Profile, type R2SnapshotSummary, type RestoreMode, type RestorePreview, type TransferProgress } from '../../../packages/contracts/src/index.js';
 import { BackupStore, isConfigName, normalizeSeparators, type ImportEntry, type RestoreFile, type RestoreOptions } from '../../../packages/backup/src/index.js';
 import { R2Manager } from '../../../packages/r2/src/index.js';
-import type { HashedFile, R2Snapshot } from '../../../packages/r2/src/sync.js';
+import type { FileChunk, HashedFile, R2Snapshot } from '../../../packages/r2/src/sync.js';
 import { ioConcurrency } from '../../../packages/platform/src/index.js';
 import { decideTrim, megabytes, memoryGuard, roomCheck } from './headroom.js';
 
@@ -197,10 +198,13 @@ export async function restoreSnapshotInPlace(options: RestoreSnapshotOptions): P
   async function* open(file: RestoreFile): AsyncGenerator<Buffer> {
     const hashed = byName.get(file.name);
     if (!hashed) return;
+    const here = await backups.pathOf(profile, file.name).catch(() => null);
     let position = 0;
     for (const chunk of hashed.chunks) {
       throwIfStopped(signal);
-      const bytes = await r2.readBlob(chunk.hash, file.name);
+      // Most of a profile is the same as last time, so what this machine already
+      // holds byte for byte is copied from its own disk instead of downloaded.
+      const bytes = (here ? await readMatching(here, chunk) : null) ?? await r2.readBlob(chunk.hash, file.name);
       position += bytes.length;
       const before = counted.get(file.name) ?? 0;
       if (position > before) { completedBytes += position - before; counted.set(file.name, position); report(); }
@@ -222,6 +226,22 @@ export async function restoreSnapshotInPlace(options: RestoreSnapshotOptions): P
   });
   options.logger?.(logEvent('r2.restoredInPlace', `[r2] recovery point ${snapshot.createdAt} is back in this profile`, { createdAt: snapshot.createdAt }));
   return preview;
+}
+
+/** One piece of a file on this disk, or null when it is not the piece asked for. */
+async function readMatching(path: string, chunk: FileChunk): Promise<Buffer | null> {
+  let handle: FileHandle | null = null;
+  try {
+    if (!(await lstat(path)).isFile()) return null;
+    handle = await openFile(path, 'r');
+    const bytes = Buffer.alloc(chunk.length);
+    const { bytesRead } = await handle.read(bytes, 0, chunk.length, chunk.offset);
+    return bytesRead === chunk.length && createHash('sha256').update(bytes).digest('hex') === chunk.hash ? bytes : null;
+  } catch {
+    return null;
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
 }
 
 /**

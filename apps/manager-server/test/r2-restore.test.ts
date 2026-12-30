@@ -273,6 +273,25 @@ test('in saver mode a recovery point goes straight into the profile, with no arc
   assert.deepEqual(await backups.list(), []);
 });
 
+test('a restore downloads only what this machine does not already hold byte for byte', async () => {
+  const { profile, r2, backups, dataRoot, objects } = await createWorld();
+  await writeFile(join(dataRoot, 'settings.json'), 'same bytes');
+  await writeFile(join(dataRoot, 'chats', 'talk.jsonl'), 'hello');
+  await syncProfileToR2({ profile, backups, r2, tier: 'cold' });
+  const [listed] = await r2.listSnapshots();
+  const snapshot = await r2.readSnapshot(listed!.profileId, listed!.id);
+  // Changed here since, at the same length, so only its contents can tell.
+  await writeFile(join(dataRoot, 'chats', 'talk.jsonl'), 'HELLO');
+  const read: string[] = [];
+  const readBlob = r2.readBlob.bind(r2);
+  r2.readBlob = async (hash, name) => { read.push(name ?? hash); return await readBlob(hash, name); };
+  await restoreSnapshotInPlace({ profile, r2, backups, snapshot, mode: 'replace', force: true, swap: async (exchange) => { await exchange(); } });
+  assert.deepEqual(read, ['chats/talk.jsonl']);
+  assert.equal(await readFile(join(dataRoot, 'chats', 'talk.jsonl'), 'utf8'), 'hello');
+  assert.equal(await readFile(join(dataRoot, 'settings.json'), 'utf8'), 'same bytes');
+  assert.ok(objects.size > 0);
+});
+
 test('in saver mode an unattended recovery writes in place and falls back past a broken point', async () => {
   const first = await createWorld();
   await writeFile(join(first.dataRoot, 'settings.json'), '{"day":"monday"}', 'utf8');
