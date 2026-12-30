@@ -214,7 +214,7 @@
           "heading": "Những gì ở lại trên máy bạn",
           "body": [
             "Toàn bộ những gì SillyTavern giữ: đoạn chat, nhân vật, persona, prompt, world info, hình ảnh, tiện ích mở rộng và thiết lập.",
-            "Toàn bộ những gì trình quản lý giữ: tệp sao lưu, hồ sơ dữ liệu, mã băm mật khẩu quản trị, token phiên, nhật ký, số liệu sử dụng, refresh token Cloudflare hay Google nếu có, tài khoản Cloudflare hay Google được phép mở trình quản lý, và các trình duyệt đã đăng ký nhận thông báo.",
+            "Toàn bộ những gì trình quản lý giữ: tệp sao lưu, hồ sơ dữ liệu, mã băm mật khẩu quản trị, token phiên, nhật ký, refresh token Cloudflare hay Google nếu có, tài khoản Cloudflare hay Google được phép mở trình quản lý, và các trình duyệt đã đăng ký nhận thông báo.",
             "Thư mục dữ liệu nằm ngoài thư mục ứng dụng, nên việc thay ứng dụng không bao giờ đụng tới nó. Không thứ gì trong đó được gửi về dự án.",
             "Chuyển một SillyTavern từ Termux sang ứng dụng Android sẽ đọc thư mục của nó qua trình chọn tệp của chính Android, chỉ sau khi bạn cho phép, rồi chép nó ngay trên điện thoại. Không thứ gì trong đó rời khỏi thiết bị."
           ]
@@ -305,7 +305,6 @@
         "components": {
           "heading": "Thành phần của bên thứ ba",
           "body": [
-            "Các thành phần trong packages/ui/src/shadcn/ được chuyển thể từ các khối và thành phần trong registry của shadcn/ui, cấp phép theo Giấy phép MIT, bản quyền © 2023 shadcn.",
             "Trình quản lý đóng gói kèm qrcode-generator, cấp phép theo Giấy phép MIT, bản quyền © 2009 Kazuhiko Arase. QR Code là nhãn hiệu đã đăng ký của DENSO WAVE INCORPORATED.",
             "Các gói phụ thuộc còn lại giữ giấy phép riêng của chúng, như khai báo trong chính gói đó. Danh sách đầy đủ đi kèm mã nguồn tại THIRD_PARTY_NOTICES.md."
           ]
@@ -321,7 +320,6 @@
           "heading": "Hình hoạ",
           "body": [
             "Biểu tượng ứng dụng, favicon và nhãn thương hiệu trong ứng dụng được chỉnh kích thước từ logo SillyTavern Vietnam (STVN), dùng làm nhãn riêng của dự án này với sự cho phép.",
-            "Các nhãn dịch vụ vẽ trong packages/ui/src/brand.tsx là bản vẽ lại đơn giản hoá của logo Cloudflare, Cloudflare R2, Docker và GitHub, chỉ dùng để nhận diện các dịch vụ đó trong giao diện. Logo Google Drive trong apps/manager-panel/src/google-drive-mark.tsx được vẽ bằng màu gốc của nó, chỉ trên các nút kết nối Google Drive.",
             "Logo và hình hoạ không thuộc phạm vi AGPL-3.0 và không được cấp phép để dùng lại kèm theo nó."
           ]
         }

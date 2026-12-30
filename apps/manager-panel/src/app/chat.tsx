@@ -85,6 +85,8 @@ export function ChatScreen({ onLeave, active = true }: { onLeave: () => void; ac
     try {
       await call('POST', '/api/v1/access/embed-session');
       if (hasAppChannel() && openInApp(embedUrl)) {
+        // Handed off, not kept: coming here again is asking for it again.
+        preparedRun.current = null;
         setEmbedPhase('idle');
         onLeaveRef.current();
         return;

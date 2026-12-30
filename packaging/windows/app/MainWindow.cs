@@ -192,7 +192,7 @@ internal sealed class MainWindow : Form
         var openStItem = new ToolStripMenuItem(
             Program.IsVietnamese ? "Mở SillyTavern" : "Open SillyTavern",
             null,
-            (_, _) => OpenSillyTavernWindow("http://127.0.0.1:8000"));
+            (_, _) => OpenSillyTavernFromTray());
 
         var openBrowserItem = new ToolStripMenuItem(
             Program.IsVietnamese ? "Mở trong trình duyệt" : "Open in Browser",
@@ -723,6 +723,22 @@ internal sealed class MainWindow : Form
         catch
         {
         }
+    }
+
+    /// <summary>
+    /// The window already open, or the console asked to open one: only the
+    /// console knows the port and can sign the window in, and it starts a
+    /// SillyTavern that is stopped.
+    /// </summary>
+    private void OpenSillyTavernFromTray()
+    {
+        if (_sillyTavernWindow is { IsDisposed: false })
+        {
+            _ = EnsureSillyTavernWebViewAsync(null);
+            return;
+        }
+        RestoreAndActivate();
+        _ = _webView.CoreWebView2?.ExecuteScriptAsync("location.hash = 'chat'");
     }
 
     private void OpenSillyTavernWindow(string url)

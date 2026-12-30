@@ -214,7 +214,7 @@
           "heading": "What stays on your machine",
           "body": [
             "Everything SillyTavern holds: chats, characters, personas, prompts, world info, images, extensions and settings.",
-            "Everything the manager holds: backup archives, data profiles, the administrator password hash, session tokens, logs, usage metrics, any Cloudflare or Google refresh token, the Cloudflare or Google account allowed to open the manager, and the browsers subscribed to its notifications.",
+            "Everything the manager holds: backup archives, data profiles, the administrator password hash, session tokens, logs, any Cloudflare or Google refresh token, the Cloudflare or Google account allowed to open the manager, and the browsers subscribed to its notifications.",
             "The data folder is kept outside the application folder, so replacing the application never touches it. Nothing in it is transmitted to the project.",
             "Moving a SillyTavern from Termux into the Android app reads its folder through Android's own file picker, only after you allow it, and copies it on the phone. Nothing of it leaves the device."
           ]
@@ -305,7 +305,6 @@
         "components": {
           "heading": "Third-party components",
           "body": [
-            "Components under packages/ui/src/shadcn/ are adapted from shadcn/ui registry blocks and components, licensed under the MIT License, copyright © 2023 shadcn.",
             "The manager bundles qrcode-generator, licensed under the MIT License, copyright © 2009 Kazuhiko Arase. QR Code is a registered trademark of DENSO WAVE INCORPORATED.",
             "Remaining dependencies keep their own licences, as declared in their own packages. The full list ships with the source at THIRD_PARTY_NOTICES.md."
           ]
@@ -321,7 +320,6 @@
           "heading": "Artwork",
           "body": [
             "The application icon, favicon and in-application brand mark are resized from the SillyTavern Vietnam (STVN) logo, used with permission as this project's own mark.",
-            "The service marks drawn in packages/ui/src/brand.tsx are simplified redrawings of the Cloudflare, Cloudflare R2, Docker and GitHub logos, used only to identify those services in the interface. The Google Drive logo in apps/manager-panel/src/google-drive-mark.tsx is drawn in its own colours, only on the buttons that connect Google Drive.",
             "Logos and artwork are not covered by the AGPL-3.0 and are not licensed for reuse with it."
           ]
         }

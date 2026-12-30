@@ -1,11 +1,5 @@
 # Third-party notices
 
-The files under `packages/ui/src/shadcn/` are adapted from shadcn/ui registry blocks and components, licensed under the MIT License.
-
-Copyright (c) 2023 shadcn
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, subject to including this notice in copies or substantial portions of the Software.
-
 The manager bundles `qrcode-generator`, licensed under the MIT License. The
 panel draws the code shown on the access card with it, and the server draws the
 one printed in the terminal at startup.
@@ -75,17 +69,9 @@ The application icon, favicon, and in-application brand mark under
 logo, used with permission as this project's own mark.
 `scripts/build-brand-assets.mjs` produces them from the source artwork.
 
-`packages/ui/src/brand.tsx` contains simplified redrawings of the Cloudflare,
-Cloudflare R2, Docker, and GitHub logos. They are used only to identify those
-services where the manager integrates with them. Cloudflare and the Cloudflare
-logo are trademarks of Cloudflare, Inc.; Docker and the Docker logo are
-trademarks of Docker, Inc.; GitHub and the GitHub logo are trademarks of
-GitHub, Inc. No endorsement or affiliation is claimed.
-
-`apps/manager-panel/src/google-drive-mark.tsx` draws the Google Drive logo in
-its own colours, used only on the buttons that connect Google Drive. Google
-Drive and the Google Drive logo are trademarks of Google LLC. No endorsement
-or affiliation is claimed.
+The panel names Cloudflare, Docker, GitHub, Google Drive and Tailscale in words
+only, to say which service it works with. Each name is a trademark of its owner.
+No endorsement or affiliation is claimed.
 
 ## The promo clips on the website
 
