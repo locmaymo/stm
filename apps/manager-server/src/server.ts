@@ -347,7 +347,7 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
   let sillyTavernPort: number = SILLYTAVERN_PORT;
   // npm's cache is dropped after an install in saver mode; `backups` holds the
   // switch, and is only asked once an install has finished.
-  const runtime = options.runtime ?? new RuntimeManager({ paths, healthCheckPort: () => sillyTavernPort, dropNpmCache: () => backups.saving, logger: (line) => { jobs.append('installer', line); baseLogger(line); } });
+  const runtime = options.runtime ?? new RuntimeManager({ paths, dropNpmCache: () => backups.saving, logger: (line) => { jobs.append('installer', line); baseLogger(line); } });
   const profileLogger: LogSink = (line) => { jobs.append('manager', line); baseLogger(line); };
   // The profiles are worked on away from the data directory only when it is
   // network storage; the vault then keeps the data directory's copy.

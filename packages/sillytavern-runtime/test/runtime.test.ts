@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { deflateRawSync } from 'node:zlib';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
-import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -44,18 +43,6 @@ function crc32(buffer: Buffer): number {
   let crc = 0xffffffff;
   for (const byte of buffer) { crc ^= byte; for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1)); }
   return (crc ^ 0xffffffff) >>> 0;
-}
-
-async function freePort(): Promise<number> {
-  const server = createNetServer();
-  return new Promise<number>((resolvePromise, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address();
-      if (!address || typeof address === 'string') { server.close(); reject(new Error('Could not allocate a test port')); return; }
-      server.close((error) => error ? reject(error) : resolvePromise(address.port));
-    });
-  });
 }
 
 test('version discovery keeps latest, release, staging, and tags', async () => {
@@ -305,7 +292,6 @@ test('a failure that is not the manager refusing carries no code to translate', 
 test('health check prepares a data root for older SillyTavern runtimes', async () => {
   const root = await mkdtemp(join(tmpdir(), 'stm-health-check-'));
   const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
-  const port = await freePort();
   const archive = zip([
     { name: 'SillyTavern-legacy/package.json', body: '{"name":"sillytavern","scripts":{"start":"node server.js"}}' },
     {
@@ -324,7 +310,6 @@ test('health check prepares a data root for older SillyTavern runtimes', async (
   ]);
   const runtime = new RuntimeManager({
     paths,
-    healthCheckPort: port,
     healthCheckTimeoutMs: 5_000,
     installDependencies: async () => undefined,
     fetch: async (input) => input.toString().includes('/releases')
@@ -340,7 +325,6 @@ test('health check prepares a data root for older SillyTavern runtimes', async (
 test('health check forwards startup diagnostics when a runtime exits', async () => {
   const root = await mkdtemp(join(tmpdir(), 'stm-health-failure-'));
   const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
-  const port = await freePort();
   const archive = zip([
     { name: 'SillyTavern-legacy/package.json', body: '{"name":"sillytavern","scripts":{"start":"node server.js"}}' },
     { name: 'SillyTavern-legacy/public/index.html', body: '<!doctype html>' },
@@ -349,7 +333,6 @@ test('health check forwards startup diagnostics when a runtime exits', async () 
   const lines: string[] = [];
   const runtime = new RuntimeManager({
     paths,
-    healthCheckPort: port,
     healthCheckTimeoutMs: 5_000,
     installDependencies: async () => undefined,
     logger: (line) => lines.push(logLineText(line)),
