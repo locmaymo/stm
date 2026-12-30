@@ -6,8 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getPlatformPaths } from '../../platform/src/index.js';
 import type { Profile } from '../../contracts/src/index.js';
-import { R2Manager, type SyncSource } from '../src/index.js';
-import { decodeSnapshot, hashFile } from '../src/sync.js';
+import { GoogleConnection, R2Manager, type SyncSource } from '../src/index.js';
+import { decodeSnapshot, encodeSnapshot, hashFile, snapshotKey, type R2Snapshot } from '../src/sync.js';
+import { fakeGoogle } from './google-fake.js';
 
 const CREDENTIALS = {
   endpoint: 'https://account.r2.cloudflarestorage.com',
@@ -529,4 +530,217 @@ test('a bucket that cannot be read reports the reason instead of throwing it awa
   assert.equal(check.usage, null);
   assert.ok(check.failure, 'the refusal is a finding, not a broken request');
   assert.ok((check.failure?.message ?? '').length > 0);
+});
+
+test('snapshots record contents and listSnapshots returns them without downloading indexes', async () => {
+  const bucket = fakeBucket();
+  const { manager, root } = await createManager({ fetchImpl: bucket.fetchImpl });
+  const chat = await source(root, 'chats/Assistant/one.jsonl', 'hi\n');
+  const card = await source(root, 'characters/Assistant.png', 'png');
+  const world = await source(root, 'worlds/Realm.json', '{}');
+  const bg = await source(root, 'backgrounds/sky.png', 'bg');
+  const ext = await source(root, 'extensions/Helper/index.js', 'export {};');
+  const otherUserChat = await source(root, '_users/alice/chats/Bob/hi.jsonl', 'hey\n');
+
+  const synced = await manager.syncProfile({
+    profile: profile(),
+    sources: [chat, card, world, bg, ext, otherUserChat],
+    missing: ['chats/Assistant/locked.jsonl'],
+    fingerprint: 'with-contents',
+  });
+  assert.deepEqual(synced.snapshot.contents, {
+    chats: 2,
+    characters: 1,
+    worlds: 1,
+    backgrounds: 1,
+    extensions: 1,
+    users: 2,
+    missing: { count: 1, names: ['chats/Assistant/locked.jsonl'] },
+  });
+
+  // Listing returns the counts without reading a single snapshot body.
+  const getsBefore = bucket.requests.get;
+  const [summary] = await manager.listSnapshots('profile-1');
+  assert.equal(bucket.requests.get, getsBefore);
+  assert.deepEqual(summary?.contents, {
+    chats: 2,
+    characters: 1,
+    worlds: 1,
+    backgrounds: 1,
+    extensions: 1,
+    users: 2,
+    missing: { count: 1, names: [] },
+  });
+
+  // Reading the snapshot returns the full missing file names too.
+  const full = await manager.readSnapshot('profile-1', summary!.id);
+  assert.deepEqual(full.contents?.missing, { count: 1, names: ['chats/Assistant/locked.jsonl'] });
+});
+
+test('older snapshots without contents still list and decode without them', async () => {
+  const bucket = fakeBucket();
+  const { manager } = await createManager({ fetchImpl: bucket.fetchImpl });
+  const legacyId = '2026-09-10T12-00-00-000Z.f1.b5';
+  const legacy: R2Snapshot = {
+    schemaVersion: 1,
+    id: legacyId,
+    createdAt: '2026-09-10T12:00:00.000Z',
+    profileId: 'profile-1',
+    profileName: 'Default',
+    layout: 'data',
+    fingerprint: 'legacy',
+    files: [{ name: 'settings.json', sizeBytes: 5, mtimeMs: 1000, chunks: [{ hash: 'a'.repeat(64), offset: 0, length: 5 }] }],
+  };
+  bucket.objects.set(snapshotKey('sillytavern-manager/', 'profile-1', legacyId), await encodeSnapshot(legacy));
+
+  const [summary] = await manager.listSnapshots('profile-1');
+  assert.equal(summary?.id, legacyId);
+  assert.equal(summary?.createdAt, '2026-09-10T12:00:00.000Z');
+  assert.equal(summary?.fileCount, 1);
+  assert.equal(summary?.dataBytes, 5);
+  assert.equal(summary?.contents, undefined);
+  const decoded = await manager.readSnapshot('profile-1', legacyId);
+  assert.equal(decoded.contents, undefined);
+  assert.equal(decoded.files.length, 1);
+});
+
+test('coldDue follows the seven-day schedule even when saved config has six hours', async () => {
+  const bucket = fakeBucket();
+  let clock = Date.parse('2026-09-14T00:00:00.000Z');
+  const { manager, root } = await createManager({ fetchImpl: bucket.fetchImpl, now: () => new Date(clock) });
+  // Simulate a legacy saved value while preserving the config API shape.
+  const updated = await manager.update({ coldIntervalHours: 6 });
+  assert.equal(updated.schedule.coldIntervalHours, 6);
+  assert.equal(await manager.coldDue(), true);
+
+  await manager.syncProfile({ profile: profile(), sources: [await source(root, 'settings.json', '{}')], fingerprint: 'one', tier: 'cold' });
+  assert.equal(await manager.coldDue(), false);
+
+  // Six hours (and even six days) later it is still not due.
+  clock += 6 * 60 * 60 * 1000;
+  assert.equal(await manager.coldDue(), false);
+  clock += 6 * 24 * 60 * 60 * 1000;
+  assert.equal(await manager.coldDue(), false);
+
+  // Seven full days later it becomes due.
+  clock += 18 * 60 * 60 * 1000;
+  assert.equal(await manager.coldDue(), true);
+});
+
+test('hitting the storage ceiling prunes old snapshots, reconciles, and retries once', async () => {
+  const bucket = fakeBucket();
+  let clock = Date.parse('2026-09-14T00:00:00.000Z');
+  const { manager, root } = await createManager({ fetchImpl: bucket.fetchImpl, now: () => new Date(clock) });
+  await manager.update({ keepRecent: 1, keepDaily: 0, keepWeekly: 0 });
+
+  // First snapshot holds a 2 MB image; second snapshot replaced it with a tiny file,
+  // but prune+reconcile has not run yet so the bucket still holds > 2 MB.
+  const big = await source(root, 'user/images/big.png', randomBytes(2 * 1024 * 1024));
+  await manager.syncProfile({ profile: profile(), sources: [big], fingerprint: 'one' });
+  clock += 60_000;
+  const small = await source(root, 'settings.json', '{"small":true}');
+  await manager.syncProfile({ profile: profile(), sources: [small], fingerprint: 'two' });
+  assert.equal((await manager.listSnapshots('profile-1')).length, 2);
+
+  // Lower the ceiling below the uncollected 2 MB so the next upload hits r2_storage_ceiling.
+  await manager.update({ maxStorageBytes: 1024 * 1024 });
+  clock += 60_000;
+  const newer = await source(root, 'chats/Assistant/one.jsonl', 'hello after prune\n');
+  const result = await manager.syncProfile({ profile: profile(), sources: [small, newer], fingerprint: 'three' });
+  assert.equal(result.fileCount, 2);
+  // The old snapshot and its 2 MB blob were collected; the previous newest snapshot survived pruning.
+  assert.ok((await manager.getConfig()).usage.storageBytes < 1024 * 1024);
+  assert.ok(![...bucket.objects.keys()].some((key) => key.endsWith(big.file.chunks[0]!.hash)));
+});
+
+test('hitting the operation ceiling does not prune or reconcile', async () => {
+  const bucket = fakeBucket();
+  let clock = Date.parse('2026-09-14T00:00:00.000Z');
+  const { manager, root } = await createManager({ fetchImpl: bucket.fetchImpl, now: () => new Date(clock) });
+  await manager.update({ keepRecent: 1, keepDaily: 0, keepWeekly: 0, maxWriteOperations: 1000 });
+
+  await manager.syncProfile({ profile: profile(), sources: [await source(root, 'chats/a.jsonl', 'one')], fingerprint: 'one' });
+  clock += 60_000;
+  await manager.syncProfile({ profile: profile(), sources: [await source(root, 'chats/a.jsonl', 'two')], fingerprint: 'two' });
+
+  // Push local write count to the ceiling via inspect/listings, then try to sync.
+  const statePath = join(root, 'state', 'r2-config.json');
+  const raw = JSON.parse(await readFile(statePath, 'utf8')) as { usage: { writeOperations: number } };
+  raw.usage.writeOperations = 1000;
+  await writeFile(statePath, JSON.stringify(raw, null, 2));
+  // Reload from disk with a fresh manager sharing the same state dir and bucket.
+  const fresh = new R2Manager({ paths: getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } }), env: { STM_DATA_DIR: root }, logger: () => undefined, fetchImpl: bucket.fetchImpl, now: () => new Date(clock + 60_000) });
+  const listsBefore = bucket.requests.list;
+  const deletesBefore = bucket.requests.delete;
+  const third = await source(root, 'chats/a.jsonl', 'three');
+  await assert.rejects(() => fresh.syncProfile({ profile: profile(), sources: [third], fingerprint: 'three' }), { code: 'r2_operation_ceiling' });
+  assert.equal(bucket.requests.list, listsBefore, 'no listing on operation ceiling');
+  assert.equal(bucket.requests.delete, deletesBefore, 'no deletions on operation ceiling');
+});
+
+test('a cold run re-uploads a chunk deleted externally while hot runs make no blob listing', async () => {
+  const bucket = fakeBucket();
+  const { manager, root } = await createManager({ fetchImpl: bucket.fetchImpl });
+  const chat = await source(root, 'chats/Assistant/one.jsonl', 'precious chat\n');
+  await manager.syncProfile({ profile: profile(), sources: [chat], fingerprint: 'one', tier: 'hot' });
+
+  const hash = chat.file.chunks[0]!.hash;
+  const blobObjectKey = [...bucket.objects.keys()].find((key) => key.endsWith(hash));
+  assert.ok(blobObjectKey);
+  // Externally delete the blob while BlobLedger still believes it is stored.
+  bucket.objects.delete(blobObjectKey);
+
+  // Hot run adds zero billable listings.
+  const listsBeforeHot = bucket.requests.list;
+  await manager.syncProfile({ profile: profile(), sources: [chat], fingerprint: 'two', tier: 'hot' });
+  assert.equal(bucket.requests.list, listsBeforeHot);
+  assert.equal(bucket.objects.has(blobObjectKey), false);
+
+  // Cold run lists blobs, notices the missing chunk, and re-uploads it from disk.
+  const listsBeforeCold = bucket.requests.list;
+  const repaired = await manager.syncProfile({ profile: profile(), sources: [chat], fingerprint: 'three', tier: 'cold' });
+  assert.equal(bucket.requests.list - listsBeforeCold, 1);
+  assert.equal(repaired.uploadedChunks, 1);
+  assert.equal(bucket.objects.has(blobObjectKey), true);
+  assert.equal((await manager.readBlob(hash)).toString('utf8'), 'precious chat\n');
+});
+
+test('Google Drive lists snapshot contents without downloading and recovers from storageQuotaExceeded', async () => {
+  const fake = fakeGoogle();
+  let clock = Date.parse('2026-09-14T00:00:00.000Z');
+  const root = await mkdtemp(join(tmpdir(), 'stm-r2-drive-'));
+  const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
+  const google = new GoogleConnection({
+    paths,
+    client: { clientId: 'client', brokerUrl: 'https://broker.example', redirectUri: 'https://broker.example/callback' },
+    fetchImpl: fake.fetchImpl,
+    now: () => clock,
+    sleep: async () => undefined,
+  });
+  const authUrl = new URL(google.beginConnect('https://panel.example'));
+  const state = authUrl.searchParams.get('state')!;
+  const challenge = authUrl.searchParams.get('code_challenge')!;
+  await google.completeConnect({ state, code: fake.issueCode(challenge) });
+
+  const manager = new R2Manager({ paths, env: { STM_DATA_DIR: root }, google, logger: () => undefined, now: () => new Date(clock) });
+  await manager.update({ mode: 'google', enabled: true, keepRecent: 1, keepDaily: 0, keepWeekly: 0 });
+
+  const first = await source(root, 'chats/A/one.jsonl', 'first\n');
+  await manager.syncProfile({ profile: profile(), sources: [first], fingerprint: 'one' });
+  clock += 60_000;
+  const second = await source(root, 'characters/Hero.png', 'hero');
+  await manager.syncProfile({ profile: profile(), sources: [second], fingerprint: 'two' });
+
+  const downloadsBefore = fake.calls.download;
+  const listed = await manager.listSnapshots('profile-1');
+  assert.equal(fake.calls.download, downloadsBefore);
+  assert.equal(listed[0]?.contents?.characters, 1);
+
+  // Next upload hits Google Drive quota exceeded once; manager prunes + reconciles and retries.
+  fake.failNext(403, 1, 'storageQuotaExceeded');
+  clock += 60_000;
+  const third = await source(root, 'worlds/World.json', '{}');
+  const retried = await manager.syncProfile({ profile: profile(), sources: [second, third], fingerprint: 'three' });
+  assert.equal(retried.snapshot.contents?.worlds, 1);
+  assert.equal(retried.snapshot.contents?.characters, 1);
 });

@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import fs, { mkdir, mkdtemp, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import type { BackupStore } from '../../../packages/backup/src/index.js';
+import { dirname, join } from 'node:path';
+import { getPlatformPaths } from '../../../packages/platform/src/index.js';
+import type { Profile } from '../../../packages/contracts/src/index.js';
+import { BackupStore } from '../../../packages/backup/src/index.js';
 import type { ProfileStore } from '../../../packages/profiles/src/index.js';
-import type { R2Manager } from '../../../packages/r2/src/index.js';
-import { BackupScheduler } from '../src/r2-scheduler.js';
+import { R2Manager } from '../../../packages/r2/src/index.js';
+import { BackupScheduler, syncProfileToR2 } from '../src/r2-scheduler.js';
 
 function scheduler(intervalMinutes: number, dataPath: string = tmpdir()) {
   const created: string[] = [];
@@ -225,4 +228,242 @@ test('a bucket that is off is not written to at all', async () => {
 
   await scheduler.tick();
   assert.equal(saves, 0);
+});
+
+/** In-memory S3 bucket for end-to-end scheduler and syncProfileToR2 tests. */
+function fakeBucket(): { fetchImpl: typeof fetch; objects: Map<string, Buffer>; requests: { list: number; put: number; get: number; delete: number } } {
+  const objects = new Map<string, Buffer>();
+  const requests = { list: 0, put: 0, get: 0, delete: 0 };
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = new URL(typeof input === 'string' ? input : input.toString());
+    const method = init?.method ?? 'GET';
+    const key = decodeURIComponent(url.pathname.split('/').slice(2).join('/'));
+    if (method === 'GET' && url.searchParams.get('list-type') === '2') {
+      requests.list += 1;
+      const prefix = url.searchParams.get('prefix') ?? '';
+      const contents = [...objects.keys()].filter((name) => name.startsWith(prefix)).sort()
+        .map((name) => `<Contents><Key>${name}</Key><Size>${objects.get(name)?.byteLength ?? 0}</Size><LastModified>2026-09-14T00:00:00.000Z</LastModified><ETag>"e"</ETag></Contents>`).join('');
+      return new Response(`<ListBucketResult><IsTruncated>false</IsTruncated>${contents}</ListBucketResult>`, { status: 200 });
+    }
+    if (method === 'PUT') {
+      requests.put += 1;
+      objects.set(key, Buffer.from(await new Response(init?.body ?? null).arrayBuffer()));
+      return new Response('', { status: 200 });
+    }
+    if (method === 'GET') {
+      requests.get += 1;
+      const body = objects.get(key);
+      return body ? new Response(new Uint8Array(body), { status: 200 }) : new Response('<Error/>', { status: 404 });
+    }
+    if (method === 'DELETE') {
+      requests.delete += 1;
+      objects.delete(key);
+      return new Response(null, { status: 204 });
+    }
+    return new Response('', { status: 200 });
+  };
+  return { fetchImpl, objects, requests };
+}
+
+async function createRealWorld(options: { now?: () => Date } = {}) {
+  const root = await mkdtemp(join(tmpdir(), 'stm-r2-sched-'));
+  const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
+  const runtimePath = join(root, 'runtime');
+  const dataRoot = join(runtimePath, 'data', 'default-user');
+  await mkdir(dataRoot, { recursive: true });
+  const profile: Profile = {
+    id: 'profile-1', name: 'Default', installationId: 'install-1', runtimePath,
+    configPath: join(runtimePath, 'config.yaml'), dataPath: join(runtimePath, 'data'), layout: 'data',
+    active: true, createdAt: '2026-09-01T00:00:00.000Z', updatedAt: '2026-09-01T00:00:00.000Z', activatedAt: null,
+  };
+  const bucket = fakeBucket();
+  const backups = new BackupStore({ paths, logger: () => undefined });
+  await backups.setSchedule({ intervalMinutes: 0 });
+  const r2 = new R2Manager({ paths, env: {}, logger: () => undefined, fetchImpl: bucket.fetchImpl, ...(options.now ? { now: options.now } : {}) });
+  await r2.update({
+    endpoint: 'https://account.r2.cloudflarestorage.com', bucket: 'stm-test-bucket',
+    accessKeyId: 'access-key-1234', secretAccessKey: 'secret-key-5678', enabled: true,
+  });
+  const write = async (rel: string, body: string | Buffer): Promise<string> => {
+    const target = rel.startsWith('_users/')
+      ? join(runtimePath, 'data', rel.slice('_users/'.length))
+      : join(dataRoot, rel);
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(target, body);
+    return target;
+  };
+  return { root, runtimePath, dataRoot, profile, backups, r2, bucket, write };
+}
+
+test('a hot run whose previous snapshot is corrupt still backs up every file', async () => {
+  const { profile, backups, r2, bucket, write } = await createRealWorld();
+  await write('settings.json', '{"theme":"dark"}');
+  await write('backgrounds/sunset.png', 'sunset-bytes');
+  await write('User Avatars/me.png', 'avatar-bytes');
+  await write('extensions/Helper/index.js', 'export {};');
+  await syncProfileToR2({ profile, backups, r2, tier: 'hot' });
+
+  // Corrupt the stored snapshot index so previousSnapshot() fails and returns null.
+  const [first] = await r2.listSnapshots(profile.id);
+  assert.ok(first);
+  const snapKey = [...bucket.objects.keys()].find((key) => key.includes(first.id));
+  assert.ok(snapKey);
+  bucket.objects.set(snapKey, Buffer.from('not-gzip'));
+
+  const result = await syncProfileToR2({ profile, backups, r2, tier: 'hot' });
+  const latest = await r2.readSnapshot(profile.id, result.snapshot.id);
+  assert.deepEqual(latest.files.map((file) => file.name).sort(), [
+    'User Avatars/me.png',
+    'backgrounds/sunset.png',
+    'extensions/Helper/index.js',
+    'settings.json',
+  ]);
+});
+
+test('adding a background or avatar is sent on the very first hot run, while regenerable trees under _users are skipped', async () => {
+  const { profile, backups, r2, write } = await createRealWorld();
+  await write('settings.json', '{"a":1}');
+  await write('backgrounds/forest.png', 'forest');
+  await write('User Avatars/owner.png', 'owner');
+  await write('thumbnails/skip.png', 'thumb');
+  await write('_users/alice/chats/Bob/hi.jsonl', 'hi\n');
+  await write('_users/alice/thumbnails/skip.png', 'alice-thumb');
+
+  const result = await syncProfileToR2({ profile, backups, r2, tier: 'hot' });
+  const latest = await r2.readSnapshot(profile.id, result.snapshot.id);
+  assert.deepEqual(latest.files.map((file) => file.name).sort(), [
+    'User Avatars/owner.png',
+    '_users/alice/chats/Bob/hi.jsonl',
+    'backgrounds/forest.png',
+    'settings.json',
+  ]);
+  assert.equal(result.snapshot.contents?.backgrounds, 1);
+  assert.equal(result.snapshot.contents?.chats, 1);
+  assert.equal(result.snapshot.contents?.users, 2);
+});
+
+test('a locked file is carried from the previous snapshot, listed in missing, and does not spam duplicate snapshots', async () => {
+  let clock = Date.parse('2026-09-14T00:00:00.000Z');
+  const { profile, backups, r2, write } = await createRealWorld({ now: () => new Date(clock) });
+  await write('settings.json', '{"v":1}');
+  const lockedPath = await write('chats/Assistant/main.jsonl', 'line 1\n');
+
+  const profiles = { getActive: async () => profile } as unknown as ProfileStore;
+  const instance = new BackupScheduler({ backups, profiles, r2, logger: () => undefined, now: () => new Date(clock) });
+  // Initial tick uploads both files (first cold pass).
+  await instance.tick();
+  assert.equal((await r2.listSnapshots(profile.id)).length, 1);
+  const firstHash = (await r2.latestSnapshot(profile.id))?.files.find((f) => f.name === 'chats/Assistant/main.jsonl')?.chunks[0]?.hash;
+  assert.ok(firstHash);
+
+  // Lock the chat file (EBUSY on lstat) and edit settings.json so the fingerprint moves.
+  clock += 10 * 60_000;
+  await write('settings.json', '{"v":2}');
+  const originalLstat = fs.lstat;
+  let lstatFailures = 0;
+  fs.lstat = (async (target: Parameters<typeof fs.lstat>[0], opts?: Parameters<typeof fs.lstat>[1]) => {
+    if (String(target) === lockedPath) {
+      lstatFailures += 1;
+      const err = new Error('resource busy') as NodeJS.ErrnoException;
+      err.code = 'EBUSY';
+      throw err;
+    }
+    return await originalLstat(target, opts);
+  }) as typeof fs.lstat;
+
+  try {
+    await instance.tick();
+    assert.ok(lstatFailures >= 3, 'retried briefly before giving up');
+    const afterLock = await r2.listSnapshots(profile.id);
+    assert.equal(afterLock.length, 2);
+    const snap = await r2.readSnapshot(profile.id, afterLock[0]!.id);
+    // Carried from the previous snapshot so another device does not see a deletion.
+    const carried = snap.files.find((file) => file.name === 'chats/Assistant/main.jsonl');
+    assert.equal(carried?.chunks[0]?.hash, firstHash);
+    assert.deepEqual(snap.contents?.missing, { count: 1, names: ['chats/Assistant/main.jsonl'] });
+    // Fingerprint was NOT saved as sent because of missing files.
+    assert.notEqual((await r2.getConfig()).lastFingerprint, await backups.fingerprint(profile));
+
+    // One minute later: hot interval not elapsed, so tick does nothing.
+    const failuresBefore = lstatFailures;
+    clock += 60_000;
+    await instance.tick();
+    assert.equal(lstatFailures, failuresBefore);
+    assert.equal((await r2.listSnapshots(profile.id)).length, 2);
+
+    // Five minutes later (normal interval): retries, still locked, file list unchanged -> no duplicate snapshot written.
+    clock += 5 * 60_000;
+    await instance.tick();
+    assert.ok(lstatFailures > failuresBefore);
+    assert.equal((await r2.listSnapshots(profile.id)).length, 2);
+  } finally {
+    fs.lstat = originalLstat;
+  }
+
+  // Once unlocked, the next normal tick clears missing and saves the fingerprint.
+  clock += 5 * 60_000;
+  await instance.tick();
+  const finalSnaps = await r2.listSnapshots(profile.id);
+  assert.equal(finalSnaps.length, 3);
+  assert.equal(finalSnaps[0]?.contents?.missing.count, 0);
+  assert.equal((await r2.getConfig()).lastFingerprint, await backups.fingerprint(profile));
+});
+
+test('a file modified while keeping the same size and mtime is caught on a cold run', async () => {
+  const { profile, backups, r2, write } = await createRealWorld();
+  const target = await write('settings.json', '{"mode":"aaaa"}');
+  const fixed = new Date('2026-09-14T12:00:00.000Z');
+  await utimes(target, fixed, fixed);
+  await syncProfileToR2({ profile, backups, r2, tier: 'hot' });
+
+  // Rewrite with identical byte length and restore the exact previous mtime.
+  await writeFile(target, '{"mode":"bbbb"}');
+  await utimes(target, fixed, fixed);
+  const after = await stat(target);
+  assert.equal(Math.floor(after.mtimeMs), fixed.getTime());
+
+  // Hot run trusts size+mtime and keeps the old hash.
+  const hot = await syncProfileToR2({ profile, backups, r2, tier: 'hot' });
+  const hotSnap = await r2.readSnapshot(profile.id, hot.snapshot.id);
+  assert.equal((await r2.readBlob(hotSnap.files[0]!.chunks[0]!.hash)).toString('utf8'), '{"mode":"aaaa"}');
+
+  // Cold run bypasses looksUnchanged, re-hashes the file, and sends the new bytes.
+  const cold = await syncProfileToR2({ profile, backups, r2, tier: 'cold' });
+  const coldSnap = await r2.readSnapshot(profile.id, cold.snapshot.id);
+  assert.equal((await r2.readBlob(coldSnap.files[0]!.chunks[0]!.hash)).toString('utf8'), '{"mode":"bbbb"}');
+});
+
+test('when inventory fails to open the profile root, syncProfileToR2 rejects without uploading', async () => {
+  const { profile, backups, r2, bucket } = await createRealWorld();
+  const brokenBackups = {
+    fingerprint: async () => 'fp',
+    inventory: async () => { throw new Error('EACCES: cannot open profile root'); },
+  } as unknown as BackupStore;
+  await assert.rejects(() => syncProfileToR2({ profile, backups: brokenBackups, r2, tier: 'hot' }), /cannot open profile root/u);
+  assert.equal(bucket.requests.put, 0);
+});
+
+test('a scheduled cold run reuses reconcile listing to re-upload an externally deleted chunk in one listing', async () => {
+  let clock = Date.parse('2026-09-14T00:00:00.000Z');
+  const { profile, backups, r2, bucket, write } = await createRealWorld({ now: () => new Date(clock) });
+  await write('chats/Assistant/one.jsonl', 'keep me safe\n');
+  const profiles = { getActive: async () => profile } as unknown as ProfileStore;
+  const instance = new BackupScheduler({ backups, profiles, r2, logger: () => undefined, now: () => new Date(clock) });
+
+  await instance.tick();
+  const snap = await r2.latestSnapshot(profile.id);
+  const hash = snap?.files[0]?.chunks[0]?.hash;
+  assert.ok(hash);
+  const blobObjectKey = [...bucket.objects.keys()].find((key) => key.endsWith(hash));
+  assert.ok(blobObjectKey);
+
+  // Seven days pass: both coldDue() and reconcileDue() are now true. Delete the blob externally.
+  clock += 7 * 24 * 60 * 60 * 1000;
+  bucket.objects.delete(blobObjectKey);
+  const listsBefore = bucket.requests.list;
+  await instance.tick();
+  // One listing shared between reconcile and cold verification, never two.
+  assert.equal(bucket.requests.list - listsBefore, 1);
+  assert.equal(bucket.objects.has(blobObjectKey), true);
+  assert.equal((await r2.readBlob(hash)).toString('utf8'), 'keep me safe\n');
 });

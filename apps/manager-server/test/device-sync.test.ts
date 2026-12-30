@@ -480,3 +480,30 @@ test('a device that cannot reach storage starts on what it has, and what it chan
   assert.equal(await onPhone.outcome(), null);
   assert.equal(typeof reach, 'function');
 });
+
+test('files under _users/ sync into sibling user folders and not inside default-user', async () => {
+  const { desk, phone } = await pair();
+  const deskAlice = join(desk.profile.dataPath, 'alice', 'chats', 'Bob', 'hi.jsonl');
+  const deskStorage = join(desk.profile.dataPath, '_storage', 'users.json');
+  await mkdir(dirname(deskAlice), { recursive: true });
+  await mkdir(dirname(deskStorage), { recursive: true });
+  await writeFile(deskAlice, 'hello alice\n', 'utf8');
+  await writeFile(deskStorage, '{"alice":{}}', 'utf8');
+  await desk.send();
+
+  const caught = await phone.catchUp();
+  assert.equal(caught.outcome?.taken, 2);
+  const phoneAlice = join(phone.profile.dataPath, 'alice', 'chats', 'Bob', 'hi.jsonl');
+  const phoneStorage = join(phone.profile.dataPath, '_storage', 'users.json');
+  assert.equal(await readFile(phoneAlice, 'utf8'), 'hello alice\n');
+  assert.equal(await readFile(phoneStorage, 'utf8'), '{"alice":{}}');
+  // Never placed inside default-user/_users/.
+  assert.equal(await phone.read('_users/alice/chats/Bob/hi.jsonl'), null);
+
+  // Deleting on the desk removes it on the phone and prunes empty directories up to dataPath.
+  await rm(deskAlice);
+  await desk.send();
+  const removed = await phone.catchUp();
+  assert.equal(removed.outcome?.removed, 1);
+  await assert.rejects(() => readFile(phoneAlice, 'utf8'), { code: 'ENOENT' });
+});

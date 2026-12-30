@@ -2,7 +2,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import { hostname, type as systemType } from 'node:os';
 import { mkdir, open, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { formatBytes, logEvent, logLineText, type LogSink, type ManagerSettingsRecord, type Profile, type R2CheckResult, type R2CloudflareUsage, type DeviceSyncStatus, type R2Config, type R2ConnectionMode, type R2UsageResponse, type R2UsageWarning, type R2EnvironmentField, type R2Object, type R2SnapshotSummary, type R2Transfer, type R2Usage, type TransferProgress } from '../../contracts/src/index.js';
+import { formatBytes, logEvent, logLineText, type BackupContents, type LogSink, type ManagerSettingsRecord, type Profile, type R2CheckResult, type R2CloudflareUsage, type DeviceSyncStatus, type R2Config, type R2ConnectionMode, type R2UsageResponse, type R2UsageWarning, type R2EnvironmentField, type R2Object, type R2SnapshotSummary, type R2Transfer, type R2Usage, type TransferProgress } from '../../contracts/src/index.js';
+import { describeContents } from '../../backup/src/contents.js';
 import { parseS3Endpoint, R2_FREE_TIER, readR2Usage } from '../../cloudflare/src/index.js';
 import { ioConcurrency, runPooled } from '../../platform/src/index.js';
 import type { PlatformPaths } from '../../platform/src/index.js';
@@ -75,6 +76,18 @@ const SHARED_SWEEP_GRACE_MS = 24 * 60 * 60 * 1000;
 const SYNC_PREFIX = `${OBJECT_PREFIX}sync/`;
 /** One listing page. R2 caps it here too, so asking for more changes nothing. */
 const LIST_PAGE_KEYS = 1000;
+/**
+ * How often a full re-hash and blob verification runs.
+ *
+ * Every ordinary run now inspects every file and hashes whatever stat says
+ * moved, so `cold` only exists to catch same-size same-mtime edits and verify
+ * that stored chunks still exist in the bucket. Reading the whole profile is
+ * expensive, so this runs weekly regardless of legacy six-hour settings.
+ */
+const COLD_VERIFY_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
+/** Brief retry for transient file locks while reading chunks on disk. */
+const UNREADABLE_RETRIES = 2;
+const UNREADABLE_RETRY_BASE_MS = 25;
 
 /**
  * Defaults chosen against what Cloudflare gives away: 10 GB of storage and a
@@ -87,7 +100,7 @@ const LIST_PAGE_KEYS = 1000;
  */
 const DEFAULTS = {
   hotIntervalMinutes: 5,
-  coldIntervalHours: 6,
+  coldIntervalHours: 7 * 24,
   reconcileIntervalHours: 24,
   // Thirty days back: the newest day closely, then one point a day. The panel
   // offers retention as a few plain choices rather than three numbers, so the
@@ -285,6 +298,12 @@ export interface R2SyncInput {
    * are already in the bucket, so naming them costs nothing.
    */
   readonly carried?: readonly HashedFile[];
+  /** Files present on disk that could not be read on this run. */
+  readonly missing?: readonly string[];
+  /** The newest snapshot this run compared against, to avoid writing duplicates while files stay unreadable. */
+  readonly previous?: R2Snapshot | null;
+  /** True when the caller just reconciled the ledger against storage in this run. */
+  readonly ledgerVerified?: boolean;
   readonly fingerprint: string;
   readonly tier?: 'hot' | 'cold';
   /**
@@ -304,6 +323,8 @@ export interface R2SyncResult {
   readonly uploadedBytes: number;
   readonly reusedChunks: number;
   readonly usage: R2Usage;
+  /** False when no new snapshot was written because nothing changed while files remained unreadable. */
+  readonly written?: boolean;
 }
 
 export interface R2ReconcileResult {
@@ -551,8 +572,31 @@ export class R2Manager {
    * reconcile collects, never a recovery point with holes in it.
    */
   public async syncProfile(input: R2SyncInput): Promise<R2SyncResult> {
+    try {
+      return await this.syncProfileOnce(input);
+    } catch (error: unknown) {
+      if (!isStorageFullError(error)) throw error;
+      await this.freeStorageForRetry(input.profile.id, error);
+      return await this.syncProfileOnce({ ...input, ledgerVerified: true });
+    }
+  }
+
+  private async freeStorageForRetry(profileId: string, originalError: unknown): Promise<void> {
+    this.logger(logEvent('r2.freeingSpace', '[r2] storage is at its limit; thinning old recovery points and collecting unused chunks before retrying once'));
+    try {
+      await this.pruneSnapshots(profileId);
+      await this.reconcile();
+    } catch {
+      // If cleanup itself cannot run, surface the original storage-full error.
+      throw originalError;
+    }
+  }
+
+  private async syncProfileOnce(input: R2SyncInput): Promise<R2SyncResult> {
     return await this.exclusive(async () => {
-      const config = await this.onTarget(await this.requireUsable());
+      const targetSync = await this.syncTarget(await this.requireUsable());
+      const config = targetSync.config;
+      let ledgerVerified = Boolean(input.ledgerVerified) || targetSync.listed;
       await this.requireOwnership(config);
       const place = await this.line.state();
       const shared = place !== null && place.profileId === input.profile.id ? place : null;
@@ -562,13 +606,16 @@ export class R2Manager {
         throw new R2Error('sync_behind', `${shared.behind?.label || 'Another device'} has newer data. This device takes that in before it sends its own.`);
       }
       const remoteProfile = shared?.lineId ?? input.profile.id;
-      if (shared) await this.trustLedger(config, shared);
+      if (shared && await this.trustLedger(config, shared)) ledgerVerified = true;
       const usage = await this.currentPeriod(config);
       // Cloudflare sees what this manager's own count cannot: another machine
       // on the same bucket, or objects put there some other way. The larger of
-      // the two is the one to hold the ceiling against.
+      // the two is the one to hold the ceiling against, unless a fresh
+      // reconcile has since listed the bucket directly.
       const cloud = config.mode === 'cloudflare' ? await this.recentCloudUsage() : null;
-      const storageUsed = Math.max(usage.storageBytes, cloud?.bucket.storageBytes ?? 0);
+      const reconciledAt = usage.lastReconciledAt ? Date.parse(usage.lastReconciledAt) : Number.NEGATIVE_INFINITY;
+      const cloudStorage = cloud && (!Number.isFinite(reconciledAt) || Date.parse(cloud.fetchedAt) > reconciledAt) ? (cloud.bucket.storageBytes ?? 0) : 0;
+      const storageUsed = Math.max(usage.storageBytes, cloudStorage);
       const writesUsed = Math.max(usage.writeOperations, cloud?.bucket.operations.classA ?? 0);
       if (storageUsed >= config.maxStorageBytes) {
         throw new R2Error('r2_storage_ceiling', `The bucket is holding ${formatBytes(storageUsed)}, at or above the ${formatBytes(config.maxStorageBytes)} ceiling. Lower retention or raise the ceiling.`);
@@ -577,8 +624,16 @@ export class R2Manager {
         throw new R2Error('r2_operation_ceiling', `${writesUsed} charged writes have been used this month, at or above the ${config.maxWriteOperations} ceiling.`);
       }
 
-      const planned = planUpload(input.sources, this.ledger);
       const client = this.client(config);
+      if (input.tier === 'cold' && !ledgerVerified) {
+        // Verify that chunks recorded in the ledger are still in storage so
+        // externally deleted blobs are re-uploaded from disk instead of leaving
+        // holes in the new snapshot.
+        const found = summarizeObjects(await this.listAll(config, BLOB_PREFIX, client));
+        await this.ledger.reconcile(found.blobs.keys());
+      }
+
+      const planned = planUpload(input.sources, this.ledger);
       const startedAt = this.now();
       if (planned.files.length > 0) {
         this.logger(logEvent('r2.sending', `[r2] sending ${planned.files.length} changed file(s), ${formatBytes(planned.bytes)}`, { files: planned.files.length, size: formatBytes(planned.bytes) }));
@@ -593,6 +648,9 @@ export class R2Manager {
         // the next is a twenty megabyte character card.
         let sentBytes = 0;
         const dropped = new Set<string>();
+        const unreadable = new Set<string>(input.missing ?? []);
+        const carriedFallback = new Map<string, HashedFile>();
+        const previousByName = new Map((input.previous?.files ?? []).map((file) => [file.name, file]));
         const uploadedHashes: string[] = [];
         // Files that changed between being hashed and being sent, as hashed again.
         const rehashed = new Map<string, HashedFile>();
@@ -614,7 +672,13 @@ export class R2Manager {
             current = { source: { file, path: entry.source.path }, chunks: file.chunks.filter((chunk) => !this.ledger.has(chunk.hash) && !uploadedHashes.includes(chunk.hash)) };
             sent = await this.uploadChunks(client, current);
           }
-          if (sent === 'gone' || sent === 'changed') {
+          if (sent === 'unreadable') {
+            unreadable.add(entry.source.file.name);
+            const prior = previousByName.get(entry.source.file.name);
+            if (prior) carriedFallback.set(entry.source.file.name, prior);
+            else dropped.add(entry.source.file.name);
+            rehashed.delete(entry.source.file.name);
+          } else if (sent === 'gone' || sent === 'changed') {
             // Gone since the walk, or never still long enough to read. Naming it
             // in the snapshot would point at a chunk that was never stored, so
             // the file leaves this recovery point.
@@ -638,18 +702,67 @@ export class R2Manager {
         await client.flush?.();
         await this.ledger.add(uploadedHashes);
 
-        const sources = input.sources.map((source) => { const file = rehashed.get(source.file.name); return file ? { ...source, file } : source; });
-        const files = mergeFiles(sources, input.carried ?? [], dropped);
+        const sources = input.sources
+          .filter((source) => !carriedFallback.has(source.file.name))
+          .map((source) => { const file = rehashed.get(source.file.name); return file ? { ...source, file } : source; });
+        const carried = [...(input.carried ?? []), ...carriedFallback.values()];
+        const files = mergeFiles(sources, carried, dropped);
+        const missing = [...unreadable].sort();
+        const contents = describeContents(files.map((file) => file.name), missing);
         const createdAt = this.now().toISOString();
+        const nextFingerprint = missing.length > 0
+          ? (config.lastFingerprint === input.fingerprint ? null : config.lastFingerprint)
+          : input.fingerprint;
+
+        // While files stay unreadable we do not record the fingerprint as sent,
+        // so later runs retry — but avoid writing identical snapshots repeatedly.
+        const duplicate = missing.length > 0
+          && input.previous != null
+          && sameFileList(files, input.previous.files)
+          && sameMissing(contents.missing, input.previous.contents?.missing);
+        if (duplicate) {
+          const nextUsage: StoredUsage = {
+            ...usage,
+            storageBytes: usage.storageBytes + uploadedBytes,
+            blobCount: usage.blobCount + uploadedChunks,
+          };
+          await this.save({
+            ...config,
+            ...(input.tier === 'cold' ? { lastColdUploadAt: createdAt } : {}),
+            lastFingerprint: nextFingerprint,
+            usage: nextUsage,
+          });
+          await this.recordCharges();
+          await this.syncUsageRecord();
+          return {
+            snapshot: {
+              id: input.previous.id,
+              profileId: input.previous.profileId,
+              createdAt: input.previous.createdAt,
+              indexBytes: 0,
+              fileCount: files.length,
+              dataBytes: files.reduce((sum, file) => sum + file.sizeBytes, 0),
+              contents,
+            },
+            fileCount: files.length,
+            uploadedChunks,
+            uploadedBytes,
+            reusedChunks: planned.reused,
+            usage: toPublicUsage(nextUsage),
+            written: false,
+          };
+        }
+
         const snapshot: R2Snapshot = {
           schemaVersion: 1,
-          id: snapshotId(createdAt, files),
+          id: snapshotId(createdAt, files, contents),
           createdAt,
           profileId: remoteProfile,
           profileName: input.profile.name,
           layout: input.profile.layout,
           fingerprint: input.fingerprint,
           files,
+          contents,
         };
         const body = await encodeSnapshot(snapshot);
         const key = snapshotKey(OBJECT_PREFIX, remoteProfile, snapshot.id);
@@ -680,7 +793,7 @@ export class R2Manager {
           ...config,
           lastUploadAt: createdAt,
           ...(input.tier === 'cold' ? { lastColdUploadAt: createdAt } : {}),
-          lastFingerprint: input.fingerprint,
+          lastFingerprint: nextFingerprint,
           lastSnapshot: { profileId: remoteProfile, id: snapshot.id },
           usage: nextUsage,
         });
@@ -699,12 +812,14 @@ export class R2Manager {
             indexBytes: body.byteLength,
             fileCount: files.length,
             dataBytes: files.reduce((sum, file) => sum + file.sizeBytes, 0),
+            contents,
           },
           fileCount: files.length,
           uploadedChunks,
           uploadedBytes,
           reusedChunks: planned.reused,
           usage: toPublicUsage(nextUsage),
+          written: true,
         };
       } finally {
         this.transfer = null;
@@ -928,7 +1043,12 @@ export class R2Manager {
       }
       for (const hash of collected) blobs.delete(hash);
       // A store that keeps chunks inside packs frees their space only here.
-      const compacted = await client.compact?.();
+      // When storage is already full, rewriting a partially live pack may fail;
+      // keep the space already freed from solo blobs and empty packs.
+      const compacted = await client.compact?.().catch((error: unknown) => {
+        if (isStorageFullError(error)) return undefined;
+        throw error;
+      });
       if (compacted && (compacted.removedPacks > 0 || compacted.rewrittenPacks > 0 || compacted.gatheredFiles > 0)) {
         this.logger(logEvent('r2.compacted', `[r2] tidied the packs: ${compacted.removedPacks} removed, ${compacted.rewrittenPacks} rewritten, ${compacted.gatheredFiles} small file(s) gathered`, { removed: compacted.removedPacks, rewritten: compacted.rewrittenPacks, gathered: compacted.gatheredFiles }));
       }
@@ -1100,31 +1220,24 @@ export class R2Manager {
    * `changed` asks the caller to hash the file afresh; `gone`, that it was
    * removed.
    */
-  private async uploadChunks(client: ObjectStore, entry: PlannedFile): Promise<{ hashes: string[]; bytes: number } | 'gone' | 'changed'> {
-    let handle;
-    try {
-      handle = await open(entry.source.path, 'r');
-    } catch (error: unknown) {
-      if (isFileNotFound(error)) return 'gone';
-      throw error;
-    }
+  private async uploadChunks(client: ObjectStore, entry: PlannedFile): Promise<{ hashes: string[]; bytes: number } | 'gone' | 'changed' | 'unreadable'> {
+    const opened = await openForRead(entry.source.path);
+    if (opened === 'gone' || opened === 'unreadable') return opened;
+    const handle = opened;
     try {
       const hashes: string[] = [];
       let bytes = 0;
       const compress = shouldCompress(entry.source.file.name);
       for (const chunk of entry.chunks) {
-        const raw = Buffer.allocUnsafe(chunk.length);
-        const { bytesRead } = await handle.read(raw, 0, chunk.length, chunk.offset);
-        if (bytesRead !== chunk.length || sha256(raw) !== chunk.hash) return 'changed';
-        const body = await encodeBlob(raw, compress);
+        const read = await readChunk(handle, chunk);
+        if (read === 'gone' || read === 'unreadable') return read;
+        if (read.bytesRead !== chunk.length || sha256(read.raw) !== chunk.hash) return 'changed';
+        const body = await encodeBlob(read.raw, compress);
         await client.putObject(blobKey(OBJECT_PREFIX, chunk.hash), body, 'application/octet-stream');
         hashes.push(chunk.hash);
         bytes += body.byteLength;
       }
       return { hashes, bytes };
-    } catch (error: unknown) {
-      if (isFileNotFound(error)) return 'gone';
-      throw error;
     } finally {
       await handle.close().catch(() => undefined);
     }
@@ -1408,15 +1521,16 @@ export class R2Manager {
    * The list of chunks storage already holds, made good after another
    * device's sweep; see `DeviceLine.sweepMark`.
    */
-  private async trustLedger(config: StoredR2Config, place: LineState): Promise<void> {
+  private async trustLedger(config: StoredR2Config, place: LineState): Promise<boolean> {
     const client = this.client(config);
     const mark = await this.line.sweepMark(client);
-    if (mark === place.sweep) return;
+    if (mark === place.sweep) return false;
     const found = summarizeObjects(await this.listAll(config, BLOB_PREFIX, client));
     await this.ledger.load();
     await this.ledger.reconcile(found.blobs.keys());
     await this.line.sawSweep(mark);
     this.logger(logEvent('sync.ledgerRebuilt', `[sync] another device tidied storage, so the list of stored chunks was read again: ${found.blobs.size}`, { chunks: found.blobs.size }));
+    return true;
   }
 
   /** The id a profile's recovery points are kept under: the line's, on a device that shares it. */
@@ -1730,14 +1844,18 @@ export class R2Manager {
    * describe the keys bucket it was already using, so upgrading costs nothing.
    */
   private async onTarget(config: StoredR2Config): Promise<StoredR2Config> {
+    return (await this.syncTarget(config)).config;
+  }
+
+  private async syncTarget(config: StoredR2Config): Promise<{ readonly config: StoredR2Config; readonly listed: boolean }> {
     await this.ledger.load();
     const target = await this.storageTarget(config);
     const recorded = config.ledgerTarget === null ? null : canonicalTarget(config.ledgerTarget);
     if (recorded === target || (recorded === null && config.mode === 'keys')) {
-      if (config.ledgerTarget === target) return config;
+      if (config.ledgerTarget === target) return { config, listed: false };
       const adopted = { ...config, ledgerTarget: target };
       await this.save(adopted);
-      return adopted;
+      return { config: adopted, listed: false };
     }
     const found = summarizeObjects(await this.listAll(config, OBJECT_PREFIX));
     await this.ledger.reconcile(found.blobs.keys());
@@ -1760,7 +1878,7 @@ export class R2Manager {
     };
     await this.save(switched);
     this.logger(logEvent('r2.targetChanged', `[r2] backups now go to a different bucket, which already holds ${found.blobs.size} chunk(s); only what it is missing is sent`, { chunks: found.blobs.size }));
-    return switched;
+    return { config: switched, listed: true };
   }
 
   /**
@@ -2023,8 +2141,8 @@ export class R2Manager {
       const sent = missing.length === 0
         ? { hashes: [], bytes: 0 }
         : await this.uploadChunks(client, { source: { file, path }, chunks: missing });
-      // Appended to past a chunk boundary mid-read; the next run sends it.
-      if (sent === 'gone' || sent === 'changed') return null;
+      // Appended to past a chunk boundary mid-read, or briefly locked; the next run sends it.
+      if (sent === 'gone' || sent === 'changed' || sent === 'unreadable') return null;
       await client.flush?.();
       await this.ledger.add(sent.hashes);
       await writeMetricsArchive(client, METRICS_KEY, { schemaVersion: 1, updatedAt: this.now().toISOString(), sizeBytes: file.sizeBytes, chunks: file.chunks });
@@ -2185,12 +2303,12 @@ export class R2Manager {
     await this.save(config);
   }
 
-  /** When the cold tier is next owed a run, which the scheduler asks about. */
+  /** When the weekly full re-hash and blob verification is next owed. */
   public async coldDue(): Promise<boolean> {
     const config = await this.load();
     if (!config.lastColdUploadAt) return true;
     const elapsed = this.now().getTime() - Date.parse(config.lastColdUploadAt);
-    return !Number.isFinite(elapsed) || elapsed >= config.coldIntervalHours * 60 * 60 * 1000;
+    return !Number.isFinite(elapsed) || elapsed >= COLD_VERIFY_INTERVAL_MS;
   }
 
   /** Whether a listing of the whole store is owed, which is the only costly sweep. */
@@ -2347,7 +2465,8 @@ function mergeFiles(sources: readonly SyncSource[], carried: readonly HashedFile
  */
 function selectRetained(snapshots: readonly R2SnapshotSummary[], config: { keepRecent: number; keepDaily: number; keepWeekly: number }): Set<string> {
   const ordered = [...snapshots].sort((left, right) => right.id.localeCompare(left.id));
-  const keep = new Set<string>(ordered.slice(0, config.keepRecent).map((snapshot) => snapshot.id));
+  // Never drop the newest recovery point, whatever retention says.
+  const keep = new Set<string>(ordered.slice(0, Math.max(1, config.keepRecent)).map((snapshot) => snapshot.id));
   const claimFirst = (limit: number, bucket: (snapshot: R2SnapshotSummary) => string): void => {
     const seen = new Set<string>();
     for (const snapshot of ordered) {
@@ -2383,6 +2502,15 @@ function toSnapshotSummary(object: ObjectRecord): R2SnapshotSummary | null {
   const identifier = rest.slice(separator + 1, -'.json.gz'.length);
   if (!identifier) return null;
   const totals = SNAPSHOT_TOTALS.exec(identifier);
+  const contents: BackupContents | undefined = totals && totals[3] !== undefined ? {
+    chats: Number(totals[3]),
+    characters: Number(totals[4]),
+    worlds: Number(totals[5]),
+    backgrounds: Number(totals[6]),
+    extensions: Number(totals[7]),
+    users: Number(totals[8]),
+    missing: { count: Number(totals[9]), names: [] },
+  } : undefined;
   return {
     id: identifier,
     profileId: rest.slice(0, separator),
@@ -2390,20 +2518,22 @@ function toSnapshotSummary(object: ObjectRecord): R2SnapshotSummary | null {
     indexBytes: object.sizeBytes,
     fileCount: totals ? Number(totals[1]) : null,
     dataBytes: totals ? Number(totals[2]) : null,
+    ...(contents ? { contents } : {}),
   };
 }
 
 /**
- * How many files a recovery point names and how much data they hold, read
- * from its name.
+ * How many files a recovery point names, how much data they hold, and its
+ * contents counts, read from its name.
  *
  * A listing is all the panel can afford to ask for - reading every index to
- * learn its size is a charged read each. The object's own size is the index,
- * a couple of hundred kilobytes, which the table used to show as the size of a
- * recovery point that then took hundreds of megabytes to bring back. Points
- * written before this carry no totals, and say so rather than guess.
+ * learn its size or contents is a charged read each. The object's own size is
+ * the index, a couple of hundred kilobytes, which the table used to show as
+ * the size of a recovery point that then took hundreds of megabytes to bring
+ * back. Points written before this carry no totals or contents, and omit them
+ * rather than guess.
  */
-const SNAPSHOT_TOTALS = /\.f(\d+)\.b(\d+)$/u;
+const SNAPSHOT_TOTALS = /\.f(\d+)\.b(\d+)(?:\.c(\d+)-(\d+)-(\d+)-(\d+)-(\d+)-(\d+)-(\d+))?$/u;
 
 /**
  * Snapshot names are timestamps with the punctuation a key cannot carry.
@@ -2411,13 +2541,14 @@ const SNAPSHOT_TOTALS = /\.f(\d+)\.b(\d+)$/u;
  * Naming them this way means a listing comes back in chronological order and
  * retention never has to read a single index to know what is oldest.
  */
-function snapshotId(createdAt: string, files: readonly HashedFile[]): string {
+function snapshotId(createdAt: string, files: readonly HashedFile[], contents: BackupContents): string {
   const dataBytes = files.reduce((sum, file) => sum + file.sizeBytes, 0);
-  return `${createdAt.replace(/[:.]/gu, '-')}.f${files.length}.b${dataBytes}`;
+  const counts = `${contents.chats}-${contents.characters}-${contents.worlds}-${contents.backgrounds}-${contents.extensions}-${contents.users}-${contents.missing.count}`;
+  return `${createdAt.replace(/[:.]/gu, '-')}.f${files.length}.b${dataBytes}.c${counts}`;
 }
 
 function snapshotTimestamp(identifier: string): string {
-  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z(?:\.f\d+\.b\d+)?$/u.exec(identifier);
+  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z(?:\.f\d+\.b\d+(?:\.c\d+-\d+-\d+-\d+-\d+-\d+-\d+)?)?$/u.exec(identifier);
   return match ? `${match[1]}T${match[2]}:${match[3]}:${match[4]}.${match[5]}Z` : identifier;
 }
 
@@ -2627,6 +2758,64 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isFileNotFound(error: unknown): boolean {
   return isRecord(error) && (error.code === 'ENOENT' || error.code === 'EISDIR');
+}
+
+function isUnreadableFsError(error: unknown): boolean {
+  return isRecord(error) && typeof error.code === 'string' && /^(?:EACCES|EPERM|EBUSY|EIO|EMFILE|ENFILE)$/u.test(error.code);
+}
+
+function isStorageFullError(error: unknown): boolean {
+  return error instanceof R2Error && (error.code === 'r2_storage_ceiling' || error.code === 'google_drive_full');
+}
+
+async function openForRead(path: string): Promise<Awaited<ReturnType<typeof open>> | 'gone' | 'unreadable'> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await open(path, 'r');
+    } catch (error: unknown) {
+      if (isFileNotFound(error)) return 'gone';
+      if (!isUnreadableFsError(error)) throw error;
+      if (attempt >= UNREADABLE_RETRIES) return 'unreadable';
+      await new Promise((resolve) => { setTimeout(resolve, UNREADABLE_RETRY_BASE_MS * (attempt + 1)); });
+    }
+  }
+}
+
+async function readChunk(handle: Awaited<ReturnType<typeof open>>, chunk: FileChunk): Promise<{ raw: Buffer; bytesRead: number } | 'gone' | 'unreadable'> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const raw = Buffer.allocUnsafe(chunk.length);
+      const { bytesRead } = await handle.read(raw, 0, chunk.length, chunk.offset);
+      return { raw, bytesRead };
+    } catch (error: unknown) {
+      if (isFileNotFound(error)) return 'gone';
+      if (!isUnreadableFsError(error)) throw error;
+      if (attempt >= UNREADABLE_RETRIES) return 'unreadable';
+      await new Promise((resolve) => { setTimeout(resolve, UNREADABLE_RETRY_BASE_MS * (attempt + 1)); });
+    }
+  }
+}
+
+function sameFileList(left: readonly HashedFile[], right: readonly HashedFile[]): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index]!;
+    const b = right[index]!;
+    if (a.name !== b.name || a.sizeBytes !== b.sizeBytes || a.chunks.length !== b.chunks.length) return false;
+    for (let part = 0; part < a.chunks.length; part += 1) {
+      const ca = a.chunks[part]!;
+      const cb = b.chunks[part]!;
+      if (ca.hash !== cb.hash || ca.offset !== cb.offset || ca.length !== cb.length) return false;
+    }
+  }
+  return true;
+}
+
+function sameMissing(current: BackupContents['missing'], previous: BackupContents['missing'] | undefined): boolean {
+  if (!previous) return current.count === 0;
+  return current.count === previous.count
+    && current.names.length === previous.names.length
+    && current.names.every((name, index) => name === previous.names[index]);
 }
 
 /**

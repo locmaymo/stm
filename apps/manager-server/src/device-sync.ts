@@ -3,6 +3,7 @@ import { mkdir, open, readFile, readdir, rename, rm, rmdir, stat, utimes, writeF
 import { dirname, join, relative, resolve } from 'node:path';
 import { logEvent, type DeviceSyncOutcome, type LogSink, type Profile } from '../../../packages/contracts/src/index.js';
 import type { BackupStore } from '../../../packages/backup/src/index.js';
+import { OTHER_USERS_PREFIX, parseOtherUserName } from '../../../packages/backup/src/contents.js';
 import { planSync, type Generation, type HashedFile, type R2Manager, type SyncAction } from '../../../packages/r2/src/index.js';
 import { runPooled } from '../../../packages/platform/src/index.js';
 import { hashProfile, syncProfileToR2, unheldFiles } from './r2-scheduler.js';
@@ -83,13 +84,12 @@ export async function catchUp(options: CatchUpOptions): Promise<CatchUpResult> {
   const displaced = plan.actions.filter((action) => action.kind === 'setAside' || action.kind === 'keepBoth');
   let recoveryPoint: string | null = null;
   if (displaced.length > 0) {
-    const kept = await syncProfileToR2({ profile, backups, r2, tier: 'cold', generation: false, ...(options.logger ? { logger: options.logger } : {}) });
+    const kept = await syncProfileToR2({ profile, backups, r2, tier: 'hot', generation: false, ...(options.logger ? { logger: options.logger } : {}) });
     recoveryPoint = kept.snapshot.id;
     options.logger?.(logEvent('sync.keptOwnCopy', `[sync] ${displaced.length} file(s) changed on both devices; this device's versions are in a recovery point before anything is replaced`, { count: displaced.length }));
   }
 
-  const root = await backups.dataRoot(profile);
-  const applied = await applyPlan(root, plan.actions, r2);
+  const applied = await applyPlan(profile, backups, plan.actions, r2);
   await r2.adoptShared(head, snapshot.files, plan.skipped.map((entry) => entry.name));
 
   const outcome: DeviceSyncOutcome = {
@@ -114,28 +114,30 @@ interface Applied {
   localKept: boolean;
 }
 
-async function applyPlan(root: string, actions: readonly SyncAction[], r2: R2Manager): Promise<Applied> {
+async function applyPlan(profile: Profile, backups: BackupStore, actions: readonly SyncAction[], r2: R2Manager): Promise<Applied> {
   const applied: Applied = { taken: 0, removed: 0, keptBoth: [], localKept: false };
+  const root = await backups.dataRoot(profile);
+  const dataPath = resolve(profile.dataPath);
   for (const action of actions) {
     if (action.kind !== 'remove') continue;
-    const target = safeTarget(root, action.name);
+    const target = await backups.pathOf(profile, action.name);
     await rm(target, { force: true });
-    await pruneEmpty(root, dirname(target));
+    await pruneEmpty(action.name.startsWith(OTHER_USERS_PREFIX) ? dataPath : root, dirname(target));
     applied.removed += 1;
   }
   const writes = actions.filter((action) => action.kind === 'take' || action.kind === 'setAside');
   await runPooled(writes, await r2.transfers(), async (action) => {
     const file = action.kind === 'take' ? action.file : action.kind === 'setAside' ? action.head : null;
     if (!file) return;
-    const target = safeTarget(root, action.name);
+    const target = await backups.pathOf(profile, action.name);
     await moveInto(await fetchBeside(r2, file, target), target, file);
     applied.taken += 1;
   });
   // One at a time: each may rename a file another is about to look for.
-  const regrouped: Array<{ from: string; to: string }> = [];
+  const regrouped = new Map<string, Array<{ from: string; to: string }>>();
   for (const action of actions) {
     if (action.kind !== 'keepBoth') continue;
-    const target = safeTarget(root, action.name);
+    const target = await backups.pathOf(profile, action.name);
     const arrived = await fetchBeside(r2, action.head, target);
     if (action.mayExtend === 'head' && await startsWith(arrived, target)) {
       // The other device's chat is this one with more said. One chat, the longer.
@@ -148,15 +150,21 @@ async function applyPlan(root: string, actions: readonly SyncAction[], r2: R2Man
       applied.localKept = true;
       continue;
     }
-    const copy = safeTarget(root, action.as);
+    const copy = await backups.pathOf(profile, action.as);
     await mkdir(dirname(copy), { recursive: true });
     await rename(target, copy);
     await moveInto(arrived, target, action.head);
     applied.keptBoth.push(action.as);
     applied.taken += 1;
-    if (action.chat === 'group') regrouped.push({ from: chatId(action.name), to: chatId(action.as) });
+    if (action.chat === 'group') {
+      const other = parseOtherUserName(action.name);
+      const groupsDir = other ? join(dataPath, other.handle, 'groups') : join(root, 'groups');
+      const list = regrouped.get(groupsDir) ?? [];
+      list.push({ from: chatId(action.name), to: chatId(action.as) });
+      regrouped.set(groupsDir, list);
+    }
   }
-  if (regrouped.length > 0) await listInGroups(root, regrouped);
+  for (const [groupsDir, copies] of regrouped) await listInGroups(groupsDir, copies);
   return applied;
 }
 
@@ -214,8 +222,7 @@ async function startsWith(whole: string, part: string): Promise<boolean> {
  * ones its own file lists, so a copy nothing lists would be on the disk and
  * nowhere on the screen.
  */
-async function listInGroups(root: string, copies: ReadonlyArray<{ from: string; to: string }>): Promise<void> {
-  const directory = join(root, 'groups');
+async function listInGroups(directory: string, copies: ReadonlyArray<{ from: string; to: string }>): Promise<void> {
   const names = await readdir(directory).catch(() => [] as string[]);
   for (const name of names) {
     if (!name.toLowerCase().endsWith('.json')) continue;
@@ -240,20 +247,11 @@ function chatId(name: string): string {
   return leaf.replace(/\.jsonl$/iu, '');
 }
 
-/** Where a name from a file list belongs, refusing one that would leave the profile. */
-function safeTarget(root: string, name: string): string {
-  const base = resolve(root);
-  const candidate = resolve(base, ...name.split('/'));
-  const inside = relative(base, candidate);
-  if (inside === '' || inside.startsWith('..') || resolve(base, inside) !== candidate) throw new Error(`A shared file name would leave the profile: ${name}`);
-  return candidate;
-}
-
 /** Remove the directories a deletion emptied, up to the profile's own. */
 async function pruneEmpty(root: string, directory: string): Promise<void> {
   const base = resolve(root);
   let current = resolve(directory);
-  while (current !== base && current.startsWith(base)) {
+  while (current !== base && !relative(base, current).startsWith('..')) {
     try { await rmdir(current); } catch { return; }
     current = dirname(current);
   }
