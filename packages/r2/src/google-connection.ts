@@ -115,7 +115,6 @@ export class GoogleConnection {
       name: stored.account?.name ?? null,
       connectedAt: stored.connectedAt,
       lastError: stored.lastError,
-      displacedBy: null,
       storage: state === 'connected' && this.storage ? {
         usedBytes: this.storage.usedBytes,
         limitBytes: this.storage.limitBytes,

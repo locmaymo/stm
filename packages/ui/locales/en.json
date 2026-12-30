@@ -1007,6 +1007,7 @@
     "upload_abandoned": "Nothing arrived from the browser for ten minutes, so the upload was given up.",
     "upload_busy": "Too many uploads are open at once. Finish or cancel one first.",
     "other_devices": "Your other machines still use this storage, so the cloud backups cannot be deleted from here.",
+    "device_unknown": "That device is no longer in this storage.",
     "unsafe_archive": "That ZIP contains entries that would write outside the profile, so it was refused.",
     "unsupported_archive": "That ZIP uses a format the manager cannot read.",
     "upload_already_started": "That upload has already started.",
@@ -1071,7 +1072,6 @@
       "stoppedConfigChange": "Stopped: applying a configuration change",
       "stoppedPasswordChange": "Stopped: applying the new SillyTavern password",
       "stoppedShutdown": "Stopped: the manager is shutting down",
-      "stoppedUsedElsewhere": "Stopped: another of your devices is using this data",
       "stoppedStartupFailed": "Stopped: it did not finish starting",
       "exited": "Exited on its own ({detail})",
       "stoppedUninstall": "Stopped: removing SillyTavern",
@@ -1210,7 +1210,6 @@
       "stoppedConfigChange": "Stopped: applying a configuration change",
       "stoppedPasswordChange": "Stopped: applying the new SillyTavern password",
       "stoppedShutdown": "Stopped: the manager is shutting down",
-      "stoppedUsedElsewhere": "Stopped: another of your devices is using this data",
       "stoppedStartupFailed": "Stopped: it did not finish starting",
       "exited": "Exited on its own ({detail})",
       "reconnecting": "Reconnecting in {seconds}s",
@@ -1240,12 +1239,6 @@
       "awaitingInstall": "The bucket holds {count} recovery point(s), the newest from {createdAt}; installing SillyTavern brings the newest one back automatically",
       "checkFailed": "The bucket could not be read: {reason}",
       "checked": "The bucket answered: {objects} object(s), {size}, {points} recovery point(s)",
-      "claimed": "This machine of yours ({label}) is now the one backing up to this bucket",
-      "displaced": "Your machine {label} signed in with this account, so this machine has stopped backing up; sign in again here to take it back",
-      "accountSurrendered": "This machine has given up its sign-in, because your machine {label} holds the account now; nothing here can reach that account until somebody signs in again",
-      "claimReleaseFailed": "The bucket claim could not be given up: {reason}",
-      "claimTaken": "Your previous machine ({label}) had not used this bucket for days, so this one took it over",
-      "claimTakenOver": "This machine took the bucket over from your machine {label}",
       "cloudflareConnectFailed": "Connecting to Cloudflare failed: {reason}",
       "googleConnectFailed": "Connecting Google Drive failed: {reason}",
       "cloudSignedOut": "{provider} sign-in expired or was revoked; reconnect to keep backing up",
@@ -1262,7 +1255,6 @@
       "settingsRestoreFailed": "The settings in the bucket could not be applied: {reason}",
       "settingsSaved": "Manager settings saved to the cloud",
       "settingsSaveSkipped": "The manager’s own settings could not be saved to the bucket: {reason}",
-      "takeOwnershipFailed": "This machine could not take the bucket: {reason}",
       "freeingSpace": "Storage is at its limit; thinning old recovery points and clearing unused data, then trying once more",
       "targetChanged": "Backups now go to a different bucket, which already holds {chunks} chunk(s); only what it is missing is sent",
       "uploadNowSettings": "The manager’s own settings are up to date in the bucket",
@@ -1274,20 +1266,12 @@
       "deviceIdRotated": "Another device is using the same device ID on this storage, so this device took a new ID"
     },
     "sync": {
-      "catchUpFailed": "This device could not check for newer data before starting, so it starts on what it has: {reason}",
-      "caughtUp": "Caught up with your device {label}: {taken} file(s) taken, {removed} removed, {kept} chat(s) kept twice",
-      "notStarted": "SillyTavern was not started with the manager: your device {label} is using this data; start it here to carry on from there",
-      "handedOver": "Your device {label} is using this data now, so SillyTavern was stopped here; start it again on this device to carry on from there",
-      "joined": "This device joined the devices sharing this storage (started on {label})",
-      "keptOwnCopy": "{count} file(s) changed on both devices; this device’s versions are in a recovery point before anything is replaced",
       "ledgerRebuilt": "Another device tidied storage, so the list of stored chunks was read again: {chunks}",
       "left": "This device no longer shares its data",
-      "pushFailed": "What changed could not be sent just now; the next run sends it: {reason}",
-      "started": "This device now shares its data with your other devices on this storage",
-      "superseded": "Your device {label} moved the shared data on first, so this device stops sending until it has caught up",
-      "watchFailed": "Storage could not be asked whether another device is in use: {reason}",
-      "behindWhileRunning": "Your device {label} has newer data from before SillyTavern started here; this device carries on with what it has and takes that in when SillyTavern next starts",
-      "released": "This device is no longer the one in use; another device can start on the shared data by itself"
+      "pushFailed": "What changed could not be sent just now; the next run sends it: {reason}"
+    },
+    "device": {
+      "taking": "Bringing over the data from {name}"
     },
     "extensions": {
       "adopted": "{name} was installed for all users; it now lives in this profile, so it is backed up and goes to your other devices",
@@ -1458,10 +1442,6 @@
       "title": "SillyTavern ran out of memory",
       "body": "It used all {heap} MB it may use on this device and stopped. The largest file in your data is {file} ({size}); a file that big is the usual cause."
     },
-    "sillytavernPaused": {
-      "title": "SillyTavern is paused on this device",
-      "body": "{device} is using your data now. To carry on here, open the manager and press “Use it on this device”."
-    },
     "installFinished": {
       "title": "SillyTavern {ref} is installed",
       "body": "It is ready to use."
@@ -1529,10 +1509,6 @@
     "cloudQuota": {
       "title": "The cloud backup is near its limit",
       "body": "{percent}% of this month's {what} is used."
-    },
-    "bucketTaken": {
-      "title": "Another machine took over cloud backups",
-      "body": "This machine has stopped backing up to your Cloudflare account."
     },
     "broadcast": {
       "title": "News from SillyTavern Manager",

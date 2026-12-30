@@ -131,18 +131,14 @@ test('the usage log goes up on a machine with nothing installed', async () => {
 });
 
 /*
- * The window between connecting an account and answering what it holds.
- *
- * A machine set up by hand - a password, SillyTavern installed, the empty
- * profile that comes with it - connects to an account holding a year of
- * somebody's chats. A minute later the newest recovery point in that account
- * was the empty profile, written by the ordinary schedule, while the card
- * offering to bring the library back was still on the screen. Pressing it then
- * brought back the emptiness, because newest is what it restores; left alone,
- * retention would have thinned the real points away underneath it.
+ * A new device uploads its own profile data and metrics immediately (every
+ * device writes under its own profileId, so nobody overwrites anyone else).
+ * Only STM manager settings wait until the settings-offer card is answered.
  */
-test('nothing goes up to an account that is still offering somebody else’s library', async () => {
+test('profile data and metrics upload immediately while settings wait for an unanswered offer', async () => {
   const sent: string[] = [];
+  const dataPath = await mkdtemp(join(tmpdir(), 'stm-handover-'));
+  await writeFile(join(dataPath, 'chat.jsonl'), '{"mes":"hi"}\n', 'utf8');
   const scheduler = new BackupScheduler({
     backups: {
       isOperationRunning: () => false,
@@ -150,19 +146,18 @@ test('nothing goes up to an account that is still offering somebody else’s lib
       fingerprint: async () => 'changed',
       getSchedule: async () => ({ intervalMinutes: 60 }),
       list: async () => [],
-      // The copy on this machine is not going anywhere near the bucket, so it
-      // is taken as usual.
+      inventory: async () => ({ sources: [{ name: 'chat.jsonl', path: join(dataPath, 'chat.jsonl') }], missing: [], linked: [] }),
       create: async (_profile: unknown, options: { kind: string }) => { sent.push(`local:${options.kind}`); return { name: options.kind }; },
     } as unknown as BackupStore,
-    profiles: { getActive: async () => ({ id: 'p1', name: 'Main', dataPath: tmpdir() }) } as unknown as ProfileStore,
+    profiles: { getActive: async () => ({ id: 'p1', name: 'Main', dataPath, layout: 'public', configPath: join(dataPath, 'config.yaml'), runtimePath: dataPath }) } as unknown as ProfileStore,
     r2: {
       getConfig: async () => ({ enabled: true, configured: true, schedule: { hotIntervalMinutes: 5 }, lastFingerprint: null }),
-      // Nothing of this machine's is in that bucket yet, which is the only
-      // state the question can be asked in.
+      devices: async () => ({ thisDevice: { id: 'this', label: 'This' }, others: [], ahead: null, checkedAt: null }),
       neverUploaded: async () => true,
+      listSnapshots: async () => [],
       syncMetricsFile: async (path: string) => { sent.push(`metrics:${path}`); return null; },
-      syncProfile: async () => { sent.push('profile'); return {}; },
-      coldDue: async () => true,
+      syncProfile: async () => { sent.push('profile'); return { snapshot: { id: 's1', profileId: 'p1', createdAt: new Date().toISOString(), indexBytes: 1, fileCount: 1, dataBytes: 13 }, fileCount: 1, uploadedChunks: 1, uploadedBytes: 13, reusedChunks: 0, usage: { storageBytes: 13, blobCount: 1, snapshotCount: 1 }, written: true, unreadable: 0 }; },
+      coldDue: async () => false,
       pruneDue: async () => false,
       reconcileDue: async () => false,
     } as unknown as R2Manager,
@@ -173,7 +168,7 @@ test('nothing goes up to an account that is still offering somebody else’s lib
   });
 
   await scheduler.tick();
-  assert.deepEqual(sent, ['local:scheduled']);
+  assert.deepEqual(sent, ['metrics:/tmp/usage.jsonl', 'local:scheduled', 'profile']);
 });
 
 test('the manager’s own settings go up before there is anything installed', async () => {
@@ -588,8 +583,61 @@ test('a scheduled cold run reuses reconcile listing to re-upload an externally d
   bucket.objects.delete(blobObjectKey);
   const listsBefore = bucket.requests.list;
   await instance.tick();
-  // One listing shared between reconcile and cold verification, never two.
-  assert.equal(bucket.requests.list - listsBefore, 1);
+  // One listing shared between reconcile and cold verification, and one for the
+  // short list of device cards.
+  assert.equal(bucket.requests.list - listsBefore, 2);
   assert.equal(bucket.objects.has(blobObjectKey), true);
   assert.equal((await r2.readBlob(hash)).toString('utf8'), 'keep me safe\n');
+});
+
+test('scheduler polls other devices at most every 5 minutes, fast-pushes only with other devices, and passes sillyTavernVersion', async () => {
+  let clock = Date.parse('2026-10-01T00:00:00.000Z');
+  const { profile, backups, r2, write } = await createRealWorld({ now: () => new Date(clock) });
+  await r2.update({ hotIntervalMinutes: 30 });
+  await write('chats/Assistant/one.jsonl', 'v1\n');
+
+  const deviceChecks: Array<number | undefined> = [];
+  let others: Array<{ id: string; label: string; at: string; profileId: string; snapshotId: string; sillyTavernVersion: string | null; fileCount: number; relation: 'same' }> = [];
+  r2.devices = async (options = {}) => {
+    deviceChecks.push(options.atMostEvery);
+    return { thisDevice: { id: 'this-dev', label: 'This' }, others, ahead: null, checkedAt: new Date(clock).toISOString() };
+  };
+
+  const versionsPassed: Array<string | null | undefined> = [];
+  const originalSync = r2.syncProfile.bind(r2);
+  r2.syncProfile = async (input) => {
+    versionsPassed.push(input.sillyTavernVersion);
+    return await originalSync(input);
+  };
+
+  const profiles = { getActive: async () => profile } as unknown as ProfileStore;
+  const instance = new BackupScheduler({
+    backups, profiles, r2, logger: () => undefined,
+    now: () => new Date(clock),
+    sillyTavernVersion: async () => '1.13.4',
+  });
+
+  // First tick: polls devices with atMostEvery = 5 minutes and uploads initial snapshot with sillyTavernVersion.
+  await instance.tick();
+  assert.ok(deviceChecks.includes(5 * 60 * 1000), `expected 5-minute poll, got ${JSON.stringify(deviceChecks)}`);
+  assert.deepEqual(versionsPassed, ['1.13.4']);
+
+  // Alone (others.length === 0): pushNow does nothing and tick respects the 30-minute schedule.
+  await write('chats/Assistant/one.jsonl', 'v2-alone\n');
+  await instance.pushNow();
+  assert.equal(versionsPassed.length, 1, 'pushNow must not upload when alone');
+  clock += 2 * 60 * 1000;
+  await instance.tick();
+  assert.equal(versionsPassed.length, 1, 'alone keeps the user 30-minute schedule');
+
+  // Another device appears: pushNow uploads immediately and passes sillyTavernVersion.
+  others = [{ id: 'other-1', label: 'Phone', at: new Date(clock).toISOString(), profileId: 'p-other', snapshotId: 'snap-1', sillyTavernVersion: '1.13.4', fileCount: 1, relation: 'same' }];
+  await instance.pushNow();
+  assert.deepEqual(versionsPassed, ['1.13.4', '1.13.4']);
+
+  // With another device present, a change after 1 minute uploads on tick without waiting 30 minutes.
+  await write('chats/Assistant/one.jsonl', 'v3-shared\n');
+  clock += 60 * 1000;
+  await instance.tick();
+  assert.deepEqual(versionsPassed, ['1.13.4', '1.13.4', '1.13.4']);
 });

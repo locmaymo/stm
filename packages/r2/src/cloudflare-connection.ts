@@ -179,7 +179,6 @@ export class CloudflareConnection {
       connectedAt: stored.connectedAt,
       lastError: stored.lastError,
       problem: stored.problem,
-      displacedBy: null,
     };
   }
 

@@ -302,7 +302,6 @@ test('legacy displacedBy in cloudflare-connection.json is treated as reconnect_r
   const conn = new CloudflareConnection({ paths, client: CLIENT, fetchImpl: cloudflare.fetchImpl, sleep: async () => undefined });
   const status = await conn.status();
   assert.equal(status.state, 'reconnect_required');
-  assert.equal(status.displacedBy, null);
 });
 
 test('an account that has never turned R2 on says so, and stays where it can be changed', async () => {

@@ -151,6 +151,13 @@ interface PersistedManagerState {
   readonly setupStepsDone: readonly SetupStep[];
   /** How each door's addresses are offered; see `AccessLinkPreference`. */
   readonly accessLinks: AccessLinkPreferences;
+  /**
+   * The `writtenAt` of another machine's manager settings first seen before
+   * this machine had uploaded anything to this storage. Kept so uploading
+   * profile data immediately does not dismiss the unanswered settings offer,
+   * while an upgraded machine that already uploaded is never offered one.
+   */
+  readonly pendingSettingsOffer: string | null;
 }
 
 /** A Cloudflare account as a sign-in names it. */
@@ -259,6 +266,7 @@ export class StateStore {
         firstRunDeferred: false,
         setupStepsDone: [],
         accessLinks: parseAccessLinks(null),
+        pendingSettingsOffer: null,
       };
       await this.write(state);
       this.state = state;
@@ -820,6 +828,20 @@ export class StateStore {
     await this.adminWriteQueue;
   }
 
+  /** Remember or clear a pending manager-settings offer from another machine. */
+  public async setPendingSettingsOffer(writtenAt: string | null): Promise<void> {
+    const operation = async (): Promise<void> => {
+      const state = await this.load();
+      if (state.pendingSettingsOffer === writtenAt) return;
+      const updated: PersistedManagerState = { ...state, pendingSettingsOffer: writtenAt, updatedAt: this.now().toISOString() };
+      await this.write(updated);
+      this.state = updated;
+    };
+    const previous = this.adminWriteQueue;
+    this.adminWriteQueue = previous.then(operation, operation);
+    await this.adminWriteQueue;
+  }
+
   public async getPersisted(): Promise<PersistedManagerState> {
     return this.load();
   }
@@ -977,7 +999,8 @@ export class StateStore {
     // Absent in a file written before either address could be preferred: the
     // fixed one first, and shown, which is what the console always did.
     const accessLinks = parseAccessLinks(input.accessLinks);
-    return { ...input, accessPasswordHash, accessPasscode, accessLanEnabled, sillyTavernPort, autoStartSillyTavern, firstInstallStartedAt, keepOnline, keepOnlineMinutes, keepOnlineOrigin, ownerAccountId, ownerAccountName, googleOwnerId, googleOwnerEmail, noticeAcknowledgedAt, saverMode, accessLinkOpened, firstRunDeferred, setupStepsDone, accessLinks } as unknown as PersistedManagerState;
+    const pendingSettingsOffer = isNullableString(input.pendingSettingsOffer) ? input.pendingSettingsOffer : null;
+    return { ...input, accessPasswordHash, accessPasscode, accessLanEnabled, sillyTavernPort, autoStartSillyTavern, firstInstallStartedAt, keepOnline, keepOnlineMinutes, keepOnlineOrigin, ownerAccountId, ownerAccountName, googleOwnerId, googleOwnerEmail, noticeAcknowledgedAt, saverMode, accessLinkOpened, firstRunDeferred, setupStepsDone, accessLinks, pendingSettingsOffer } as unknown as PersistedManagerState;
   }
 }
 

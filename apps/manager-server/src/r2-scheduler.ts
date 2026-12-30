@@ -2,7 +2,7 @@ import { logEvent, logLineText, type BackupManifest, type LogSink, type Profile,
 import { BackupStore, type ArchiveSource } from '../../../packages/backup/src/index.js';
 import { listServerPlugins, parseOtherUserName } from '../../../packages/backup/src/contents.js';
 import { isWaitingProfile, ProfileStore } from '../../../packages/profiles/src/index.js';
-import { R2Error, R2Manager, type SyncSource } from '../../../packages/r2/src/index.js';
+import { R2Manager, type SyncSource } from '../../../packages/r2/src/index.js';
 import type { R2Config } from '../../../packages/contracts/src/index.js';
 import { hashFile, looksUnchanged, type HashedFile, type R2Snapshot } from '../../../packages/r2/src/sync.js';
 import { ioConcurrency, runPooled } from '../../../packages/platform/src/index.js';
@@ -69,20 +69,18 @@ export interface BackupSchedulerOptions {
    *
    * Passed in because answering it means reading the bucket's record and
    * comparing it with this machine's own install, which is the server's
-   * business rather than the scheduler's. See `waitingOnHandover`.
+   * business rather than the scheduler's. Only delays writing this machine's
+   * manager settings; profile data uploads immediately under its own profile.
    */
   readonly handoverPending?: () => Promise<string | null>;
-  /**
-   * Looks, on this clock, for another device having taken over the shared
-   * data, and stops SillyTavern here when one has. See `DeviceSync`.
-   */
-  readonly sharing?: { watch(): Promise<void>; handOver(label: string): Promise<void> };
+  /** The SillyTavern version currently installed on this machine. */
+  readonly sillyTavernVersion?: () => Promise<string | null>;
 }
 
-/** How often a device that has sent nothing yet asks whether storage is shared. */
-const SHARING_LOOK_MS = 5 * 60 * 1000;
-/** How often a device that shares its data sends what changed, at the most. */
-const SHARED_HOT_INTERVAL_MINUTES = 1;
+/** How often the scheduler asks storage about other devices on this account. */
+const DEVICES_LOOK_MS = 5 * 60 * 1000;
+/** How often a device with other devices on the same storage sends changes, at the most. */
+const FAST_HOT_INTERVAL_MINUTES = 1;
 
 /**
  * How long the answer to that question is trusted before asking again.
@@ -126,13 +124,11 @@ export class BackupScheduler {
   private readonly saveSettings: () => Promise<unknown>;
   private readonly metricsFile: string | null;
   private readonly handoverPending: () => Promise<string | null>;
-  private readonly sharing: BackupSchedulerOptions['sharing'] | null;
+  private readonly sillyTavernVersion: () => Promise<string | null>;
   /** Set when something asked for the next run not to wait for the clock. */
   private pushRequested = false;
   /** Fingerprint of the last run that had unreadable files, so pushNow does not spin every few seconds. */
   private lastMissingFingerprint: string | null = null;
-  /** When storage was last asked whether other devices share it; see `lookForSharing`. */
-  private lookedForSharingAt: number | null = null;
   /** The last answer about a waiting handover, and when it was given. */
   private handover: { readonly at: number; readonly label: string | null } | null = null;
 
@@ -146,16 +142,17 @@ export class BackupScheduler {
     this.saveSettings = options.saveSettings ?? (async () => undefined);
     this.metricsFile = options.metricsFile ?? null;
     this.handoverPending = options.handoverPending ?? (async () => null);
-    this.sharing = options.sharing ?? null;
+    this.sillyTavernVersion = options.sillyTavernVersion ?? (async () => null);
   }
 
   /**
-   * Send what changed now instead of at the next minute.
+   * Send what changed now instead of waiting for the schedule, when other
+   * devices share this storage.
    *
    * For the moments a device is likely to be walked away from: a reply just
-   * finished, the app went to the background, the manager is closing. Whatever
-   * is on this device and not in storage at that moment is what the next
-   * device would not see.
+   * finished, the app went to the background, SillyTavern was stopped, or the
+   * manager is closing. When this device is alone on the storage, it keeps the
+   * user's schedule untouched.
    */
   public async pushNow(): Promise<void> {
     // A run already under way has read the disk; the next one is told not to wait.
@@ -163,13 +160,14 @@ export class BackupScheduler {
     this.running = true;
     try {
       const config = await this.r2.getConfig();
-      if (!config.enabled || !config.configured || config.sync?.state !== 'ready') return;
+      if (!config.enabled || !config.configured) return;
+      if (((await this.readDevices())?.others.length ?? 0) === 0) return;
       if (this.backups.isOperationRunning()) return;
       const profile = await this.profiles.getActive();
       if (!profile || isWaitingProfile(profile)) return;
       const fingerprint = await this.backups.fingerprint(profile);
       if (config.lastFingerprint === fingerprint) return;
-      const interval = Math.min(config.schedule.hotIntervalMinutes, SHARED_HOT_INTERVAL_MINUTES);
+      const interval = Math.min(config.schedule.hotIntervalMinutes, FAST_HOT_INTERVAL_MINUTES);
       if (
         this.lastMissingFingerprint === fingerprint
         && this.lastHotUploadAt !== null
@@ -184,33 +182,24 @@ export class BackupScheduler {
     }
   }
 
-  /** One backup to storage, with the answer "another device is in use now" acted on. */
+  /** One backup to storage. */
   private async sendChanges(
     profile: Profile,
     fingerprint: string,
     tier: 'hot' | 'cold',
     ledgerVerified = false,
-  ): Promise<Awaited<ReturnType<typeof syncProfileToR2>> | null> {
-    try {
-      const result = await syncProfileToR2({
-        profile, backups: this.backups, r2: this.r2, tier, fingerprint, logger: this.logger,
-        ...(ledgerVerified ? { ledgerVerified: true } : {}),
-      });
-      this.lastHotUploadAt = this.now().getTime();
-      this.lastMissingFingerprint = result.unreadable > 0 ? fingerprint : null;
-      if (result.written !== false || result.uploadedChunks > 0) {
-        this.logger(logEvent('backup.r2Synced', `[backup] ${tier === 'cold' ? 'full' : 'frequent'} R2 backup: ${result.uploadedChunks} chunk(s) sent, ${result.fileCount} file(s) recorded`, { tier, chunks: result.uploadedChunks, files: result.fileCount }));
-      }
-      return result;
-    } catch (error: unknown) {
-      // Another device took the number this one reached for: it is the one in use now.
-      if (error instanceof R2Error && error.code === 'sync_superseded') {
-        const ahead = (await this.r2.getConfig()).sync?.ahead?.label ?? '';
-        await this.sharing?.handOver(ahead);
-        return null;
-      }
-      throw error;
+  ): Promise<Awaited<ReturnType<typeof syncProfileToR2>>> {
+    const sillyTavernVersion = await this.sillyTavernVersion().catch(() => null);
+    const result = await syncProfileToR2({
+      profile, backups: this.backups, r2: this.r2, tier, fingerprint, sillyTavernVersion, logger: this.logger,
+      ...(ledgerVerified ? { ledgerVerified: true } : {}),
+    });
+    this.lastHotUploadAt = this.now().getTime();
+    this.lastMissingFingerprint = result.unreadable > 0 ? fingerprint : null;
+    if (result.written !== false || result.uploadedChunks > 0) {
+      this.logger(logEvent('backup.r2Synced', `[backup] ${tier === 'cold' ? 'full' : 'frequent'} R2 backup: ${result.uploadedChunks} chunk(s) sent, ${result.fileCount} file(s) recorded`, { tier, chunks: result.uploadedChunks, files: result.fileCount }));
     }
+    return result;
   }
 
   public start(): void {
@@ -254,71 +243,16 @@ export class BackupScheduler {
       // that, which is what it used to have when this interval came out of
       // the R2 settings.
       const config = await this.r2.getConfig();
+      const remote = config.enabled && config.configured;
+      if (remote) await this.readDevices({ atMostEvery: DEVICES_LOOK_MS });
       /*
-       * Nothing of this machine's goes up while the bucket is still offering
-       * it somebody else's library.
-       *
-       * This is the window between connecting an account and answering the
-       * card, and it used to be minutes of ordinary backing up. A machine set
-       * up by hand - a password, SillyTavern installed, the empty profile that
-       * comes with it - connected to an account holding a year of somebody's
-       * chats, and a minute later the newest recovery point in that bucket was
-       * the empty profile. The card was still on the screen offering to bring
-       * the library back; pressing it brought back the emptiness, because
-       * newest is what it means. Given long enough, retention would have thinned
-       * the real points away underneath it.
-       *
-       * So the automatic tiers wait for the answer. Both answers release it,
-       * and either one takes seconds to give: restore that setup, or say it is
-       * not wanted. The local copy on this machine is not affected - it is not
-       * going anywhere near the bucket - and neither is a press of Back up now,
-       * which is somebody asking for this on purpose.
+       * Each device writes its own profile data, so data uploads never wait on
+       * another machine. Only writing this machine's manager settings waits
+       * while the card offering another machine's settings is unanswered.
        */
-      /*
-       * A device that has not joined the others on shared storage, or has to
-       * catch up with them first, sends nothing there. It still looks for
-       * another device having taken over, which is how it finds out.
-       */
-      let sharing = config.sync?.state ?? null;
-      if (sharing === null && config.enabled && config.configured && await this.lookForSharing()) {
-        sharing = (await this.r2.getConfig()).sync?.state ?? null;
-      }
-      // A device on the line has its answer: what it holds is the line's, and
-      // the setup another machine left here is not a question it is waiting on.
-      const waiting = sharing === null ? await this.waitingOnHandover(config) : false;
+      const waiting = remote ? await this.waitingOnHandover(config) : false;
       if (!waiting) this.waitingState = null;
-      if (config.enabled && config.configured && (sharing === 'ready' || sharing === 'catching_up')) {
-        await this.sharing?.watch();
-        // Looking may be what found another device ahead.
-        sharing = (await this.r2.getConfig()).sync?.state ?? null;
-      }
-      const remote = config.enabled && config.configured && !waiting && (sharing === null || sharing === 'ready');
-      /*
-       * What the manager itself is set to: the password, the passcode, the
-       * port, the schedules, the release being run.
-       *
-       * Before the profile and not behind it, because it does not need one
-       * and used to be stuck behind the return below. A machine with nothing
-       * installed yet is exactly the machine whose settings are worth having
-       * in the bucket - it is a machine somebody is in the middle of setting
-       * up - and it was the one machine that never sent them. Somebody who
-       * set a password, moved SillyTavern's port, turned the tunnel on and
-       * was then wiped before the install finished came back to none of it,
-       * because the first upload of any of it was waiting on a profile that
-       * did not exist yet.
-       *
-       * It does nothing when nothing has moved.
-       */
-      if (remote) await this.saveSettings();
-      /*
-       * The usage log, which needs no profile either.
-       *
-       * It used to be sent from inside the profile sync, behind the same early
-       * return the settings used to be behind - so a machine with nothing
-       * installed recorded usage and never sent any of it. It is not profile
-       * data, it does not belong in a recovery point, and the only thing it
-       * has in common with one is the bucket it goes to.
-       */
+      if (remote && !waiting) await this.saveSettings();
       if (remote) await this.syncMetrics(config);
       const profile = await this.profiles.getActive();
       /*
@@ -357,44 +291,12 @@ export class BackupScheduler {
   }
 
   /**
-   * Ask storage whether other devices share it, on a device that has sent
-   * nothing there yet.
-   *
-   * That is the one device the answer matters to and that has no other way to
-   * learn it: it sends nothing while the setup another machine left is
-   * unanswered, so it never reaches the check a send would make, and what it
-   * was told when it signed in is gone after a restart. Asked at once, then
-   * every few minutes; a device that has uploaded here is not asked at all.
-   */
-  private async lookForSharing(): Promise<boolean> {
-    const now = this.now().getTime();
-    if (this.lookedForSharingAt !== null && now - this.lookedForSharingAt < SHARING_LOOK_MS) return false;
-    try {
-      if (!await this.r2.neverUploaded()) return false;
-      this.lookedForSharingAt = now;
-      return await this.r2.sharedLine() !== null;
-    } catch {
-      // Storage that cannot be read now is asked again at the next minute.
-      return false;
-    }
-  }
-
-  /**
-   * Whether this machine is still waiting to be told what to do with a bucket
-   * that describes another machine.
-   *
-   * Only ever asked of a bucket this machine has never uploaded to, which is
-   * the only state the question can be true in and makes it a question that
-   * stops being asked: one upload and it is over for the life of the
-   * connection. The answer is held for a few minutes so a manager sitting in
-   * this state is not making a charged read every time the clock ticks.
+   * Whether this machine is still waiting to be told what to do with another
+   * machine's settings in storage. Only delays saving this machine's own
+   * manager settings; data uploads proceed immediately.
    */
   private async waitingOnHandover(config: R2Config): Promise<boolean> {
     if (!config.enabled || !config.configured) return false;
-    // A question that cannot be answered is not a reason to stop backing up.
-    let fresh = false;
-    try { fresh = await this.r2.neverUploaded(); } catch { return false; }
-    if (!fresh) return false;
     const now = this.now().getTime();
     if (!this.handover || now - this.handover.at > HANDOVER_RECHECK_MS) {
       const label = await this.handoverPending().catch(() => null);
@@ -461,10 +363,11 @@ export class BackupScheduler {
 
   private async runRemoteSync(profile: Profile, fingerprint: string, config: Awaited<ReturnType<R2Manager['getConfig']>>): Promise<void> {
     const coldDue = await this.r2.coldDue();
-    // What is on a shared device and not in storage is what the next device
-    // would not see, so it is sent sooner than a backup alone would be.
-    const interval = config.sync ? Math.min(config.schedule.hotIntervalMinutes, SHARED_HOT_INTERVAL_MINUTES) : config.schedule.hotIntervalMinutes;
-    const asked = this.pushRequested;
+    // When other devices share this storage, send changes sooner so switching
+    // devices does not leave the newest messages behind. Alone, keep the user's schedule.
+    const hasOthers = ((await this.readDevices())?.others.length ?? 0) > 0;
+    const interval = hasOthers ? Math.min(config.schedule.hotIntervalMinutes, FAST_HOT_INTERVAL_MINUTES) : config.schedule.hotIntervalMinutes;
+    const asked = hasOthers && this.pushRequested;
     this.pushRequested = false;
     const hotDue = asked || this.lastHotUploadAt === null || this.now().getTime() - this.lastHotUploadAt >= interval * 60 * 1000;
     // Nothing has changed and the verification clock is not up: the cheapest
@@ -484,7 +387,7 @@ export class BackupScheduler {
         // Let the cold backup proceed and list blobs directly.
       }
     }
-    if (!await this.sendChanges(profile, fingerprint, tier, ledgerVerified)) return;
+    await this.sendChanges(profile, fingerprint, tier, ledgerVerified);
 
     // Thinning needs a listing, which is charged. Asking for one after every
     // upload spent it on being told there was nothing to thin.
@@ -492,6 +395,11 @@ export class BackupScheduler {
     // The only sweep whose cost grows with how much is stored, so it runs on
     // its own slow clock rather than after every upload.
     if (await this.r2.reconcileDue()) await this.r2.reconcile();
+  }
+
+  private async readDevices(options: { readonly atMostEvery?: number } = {}) {
+    if (typeof this.r2.devices !== 'function') return null;
+    return await this.r2.devices(options).catch(() => null);
   }
 
   public async close(): Promise<void> {
@@ -507,38 +415,13 @@ export interface SyncProfileOptions {
   /** `cold` re-hashes every file and verifies stored chunks; `hot` hashes only what stat says moved. */
   readonly tier: 'hot' | 'cold';
   readonly fingerprint?: string;
+  /** The SillyTavern version running here, recorded on this device's card. */
+  readonly sillyTavernVersion?: string | null;
   readonly logger?: LogSink;
   readonly signal?: AbortSignal;
   readonly onProgress?: (progress: TransferProgress) => void;
-  /** False for the copy a device takes of itself before catching up; see `R2SyncInput.generation`. */
-  readonly generation?: boolean;
   /** True when the caller already reconciled the blob ledger right before a cold run. */
   readonly ledgerVerified?: boolean;
-}
-
-/** The files a device shares but cannot hold, as the list it agreed on names them. */
-export function unheldFiles(place: { readonly files: readonly HashedFile[] | null; readonly unheld: readonly string[] }, onDisk: ReadonlySet<string>): HashedFile[] {
-  if (place.unheld.length === 0 || !place.files) return [];
-  const names = new Set(place.unheld);
-  return place.files.filter((file) => names.has(file.name) && !onDisk.has(file.name));
-}
-
-/**
- * Every file of a profile that is worth sharing, hashed where a stat says it
- * may have changed since `known` was true.
- */
-export async function hashProfile(profile: Profile, backups: BackupStore, known: ReadonlyMap<string, HashedFile>): Promise<{ hashed: SyncSource[]; carried: HashedFile[] }> {
-  const inventory = await backups.inventory(profile);
-  const sources = inventory.sources.filter((source) => !isRegenerable(source.name));
-  const invMissing = inventory.missing.filter((name) => !isRegenerable(name));
-  const { hashed, carried, missing } = await hashChanged(sources, known, false);
-  // What a device takes in replaces what is on its disk. A file that is there
-  // and cannot be read would count as unchanged, or as absent, and be replaced
-  // with nobody having seen what was in it; the next look is a minute away.
-  if (missing.length > 0) throw new Error(`${missing.length} file(s) cannot be read right now, starting with ${missing[0]}, so nothing is taken in yet`);
-  const seen = new Set<string>([...hashed.map((source) => source.file.name), ...carried.map((file) => file.name)]);
-  const carriedMissing = carryMissing(invMissing, [...known.values()], seen);
-  return { hashed, carried: [...carried, ...carriedMissing] };
 }
 
 /**
@@ -551,16 +434,8 @@ export async function hashProfile(profile: Profile, backups: BackupStore, known:
 export async function syncProfileToR2(options: SyncProfileOptions): Promise<Awaited<ReturnType<R2Manager['syncProfile']>>> {
   const { profile, backups, r2, tier } = options;
   const fingerprint = options.fingerprint ?? await backups.fingerprint(profile);
-  /*
-   * On a device that shares its data, the list to compare against is the one
-   * it last agreed on with the others, not the newest recovery point in
-   * storage: that one may be another device's, and carrying files forward
-   * from it would record that device's files as being on this disk.
-   */
-  const place = await r2.syncPlace();
-  const shared = place !== null && place.profileId === profile.id && place.files !== null ? place : null;
-  let previous = shared ? null : await previousSnapshot(r2, profile.id, options.logger);
-  const previousFiles = shared ? (shared.files ?? []) : (previous?.files ?? []);
+  const previous = await previousSnapshot(r2, profile.id, options.logger);
+  const previousFiles = previous?.files ?? [];
   const known = new Map(previousFiles.map((file) => [file.name, file]));
   const inventory = await backups.inventory(profile);
   const sources = inventory.sources.filter((source) => !isRegenerable(source.name));
@@ -570,27 +445,21 @@ export async function syncProfileToR2(options: SyncProfileOptions): Promise<Awai
   // Keep previously known entries for files or folders that could not be read,
   // so another device never mistakes a transient lock for a deletion.
   const carriedMissing = carryMissing(invMissing, previousFiles, seen);
-  // Files this device's file system cannot hold are on no disk walk, and
-  // leaving them out would read to the other devices as deleting them.
-  const unheld = shared ? unheldFiles(shared, new Set([...sources.map((source) => source.name), ...seen])) : [];
   const missing = [...new Set([...invMissing, ...readMissing])].sort();
-  // A file that stays locked is tried again on every run; without the last
-  // recovery point to compare with, each try would write the same one again.
-  if (shared && missing.length > 0) previous = await previousSnapshot(r2, profile.id, options.logger);
   const plugins = await listServerPlugins(profile.runtimePath);
   return await r2.syncProfile({
     profile,
     sources: hashed,
-    carried: [...carried, ...carriedMissing, ...unheld],
+    carried: [...carried, ...carriedMissing],
     missing,
     linked: inventory.linked,
     ...(plugins.length > 0 ? { plugins } : {}),
     known: previousFiles,
     previous,
     fingerprint,
+    ...(options.sillyTavernVersion !== undefined ? { sillyTavernVersion: options.sillyTavernVersion } : {}),
     tier,
     ...(options.ledgerVerified ? { ledgerVerified: true } : {}),
-    ...(options.generation === false ? { generation: false } : {}),
     ...(options.signal ? { signal: options.signal } : {}),
     ...(options.onProgress ? { onProgress: options.onProgress } : {}),
   });

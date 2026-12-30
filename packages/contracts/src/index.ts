@@ -623,8 +623,6 @@ export interface GoogleConnectionStatus {
   readonly name: string | null;
   readonly connectedAt: string | null;
   readonly lastError: string | null;
-  /** The machine that signed in with this Drive after this one; see CloudflareConnectionStatus. */
-  readonly displacedBy: string | null;
   /**
    * The whole Google account's space, shared with Gmail and Photos, and what the
    * backups in the app's hidden folder take of it; null until read.
@@ -665,16 +663,6 @@ export interface CloudflareConnectionStatus {
   readonly lastError: string | null;
   /** Something about the account that has to be dealt with on Cloudflare, not here. */
   readonly problem: CloudflareAccountProblem | null;
-  /**
-   * The machine that took this account, when that is why the sign-in is gone.
-   *
-   * Set when this manager gave its own grant up rather than lost it: another
-   * machine signed in with the same Cloudflare account, so this one stopped
-   * being allowed to touch it and threw its own credentials away. It is the
-   * difference between "sign in again, Cloudflare stopped accepting this" and
-   * "sign in again, and you will be taking the account back from that machine".
-   */
-  readonly displacedBy: string | null;
 }
 
 /**
@@ -796,58 +784,6 @@ export interface R2Config {
      */
     readonly sizeBytes?: number;
   } | null;
-  /**
-   * Which installation is backing up to this bucket, as last read from it.
-   *
-   * One account, one manager. Two of them share a bucket without ever seeing
-   * each other - they write under different profile ids - while the sweep that
-   * collects chunks nothing points at is a whole-bucket operation and would
-   * run against whatever the other one had uploaded but not yet indexed. So
-   * the bucket carries a claim, and a manager that is not the one named in it
-   * stops and says so here instead.
-   *
-   * Null when nothing has been read yet, when the bucket was connected with
-   * manual keys - somebody carrying their own credentials between machines is
-   * doing it on purpose - or on an older manager's answer.
-   */
-  readonly owner?: {
-    /** What the holding machine calls itself, usually its hostname. */
-    readonly label: string;
-    /**
-     * When the holder signed in and took the account; absent on an older
-     * manager's answer. `lastSeenAt` moves on with every backup it sends.
-     */
-    readonly claimedAt?: string;
-    readonly lastSeenAt: string;
-    /** Whether the holder is this manager. */
-    readonly mine: boolean;
-  } | null;
-  /**
-   * This device's place among the devices sharing the data, or null when it
-   * shares with none. Absent on an older manager's answer.
-   */
-  readonly sync?: DeviceSyncStatus | null;
-}
-
-/**
- * One person, several devices, one set of data used on one of them at a time.
- *
- * `ready` is the ordinary state: this device holds the newest data and sends
- * what changes. `catching_up` is a device that joined, or was told another
- * device is ahead, and must take that device's changes in before it adds its
- * own - SillyTavern is not started on it until it has. `invited` is a device
- * connected to storage that other devices already share, which has not joined
- * them: it sends nothing there until it does.
- */
-export interface DeviceSyncStatus {
-  readonly state: 'ready' | 'catching_up' | 'invited';
-  /** How many times the shared data has been moved on, by any device. */
-  readonly generation: number;
-  /** When this device last agreed with storage, and which device wrote that state. */
-  readonly syncedAt: string | null;
-  readonly writtenBy: string | null;
-  /** The device that is ahead of this one, when one is. */
-  readonly ahead: { readonly label: string; readonly at: string } | null;
 }
 
 /**
@@ -907,23 +843,6 @@ export interface DevicesStatus {
   /** The one to offer now: `newer` or `both`, and not put off. */
   readonly ahead: OtherDevice | null;
   readonly checkedAt: string | null;
-}
-
-/** What catching up did, for telling the reader about it afterwards. */
-export interface DeviceSyncOutcome {
-  readonly at: string;
-  /** The device whose changes were taken in. */
-  readonly from: string;
-  readonly taken: number;
-  readonly removed: number;
-  /** Chats both devices had written to, each kept as a second chat: the new file names. */
-  readonly keptBoth: readonly string[];
-  /** Files where the other device's version replaced this one's; the old ones are in `recoveryPoint`. */
-  readonly setAside: readonly string[];
-  /** Files this device cannot hold, by name. */
-  readonly skipped: readonly string[];
-  /** The recovery point holding this device's data as it was before catching up. */
-  readonly recoveryPoint: string | null;
 }
 
 export interface R2OperationCounts {
@@ -1840,26 +1759,6 @@ export interface ConsoleStatus {
    * nothing.
    */
   readonly ports: PortSettings;
-  /**
-   * Which machine is backing up to the Cloudflare account, if one is.
-   *
-   * Here for the same reason the ports are. The console used to ask this once,
-   * as it opened, down the one route that goes and reads the bucket - so a
-   * console that was already open when somebody signed in on another machine
-   * showed nothing at all. It went on showing a backup card that had stopped
-   * being true until the page happened to be reloaded, which is exactly the
-   * moment a reader is least likely to reload it. Read from memory, so it
-   * costs this answer nothing.
-   */
-  readonly r2Owner: R2Config['owner'];
-  /**
-   * This device's place among the devices sharing its data, and what the last
-   * catch-up did that still has to be read. Here, not only in the backup
-   * settings, because another device taking over stops SillyTavern on this
-   * one, and the page somebody is looking at has to say why.
-   */
-  readonly sync?: DeviceSyncStatus | null;
-  readonly syncOutcome?: DeviceSyncOutcome | null;
   /** The other devices on this storage; null when no storage is connected. */
   readonly devices?: DevicesStatus | null;
   /**
@@ -2200,10 +2099,6 @@ function newestRelease(versions: readonly VersionOption[]): VersionOption | null
  */
 export const NOTIFICATION_KINDS = [
   'sillytavernCrashed',
-  // Not a failure: another of the owner's devices took the shared data over,
-  // and this one stepped aside for it. Said apart from a crash so it is not
-  // read as one.
-  'sillytavernPaused',
   // A crash with a cause the reader can act on: SillyTavern used all the
   // memory it may use. Named apart so it says which file is the likely cause.
   'sillytavernOutOfMemory',
@@ -2224,7 +2119,6 @@ export const NOTIFICATION_KINDS = [
   'tunnelDown',
   'diskLow',
   'cloudQuota',
-  'bucketTaken',
   'broadcast',
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];

@@ -114,8 +114,8 @@ test('Back up now sends the settings and the usage log, not only the chats', asy
    * their chats back and a console with no password, no passcode, default
    * schedules and a usage page reading zero.
    */
-  assert.ok(keys.includes('sillytavern-manager/manager.json'), 'the manager settings went up');
-  assert.ok(keys.some((key) => key.endsWith('/metrics.json')), `the usage log went up; bucket holds ${keys.join(', ')}`);
+  assert.ok(keys.some((key) => /\/settings\/[^/]+\.json$/u.test(key)), 'the manager settings went up');
+  assert.ok(keys.some((key) => /\/metrics\/[^/]+\.json$/u.test(key)), `the usage log went up; bucket holds ${keys.join(', ')}`);
 });
 
 function serverUrl(manager: ManagerServer): string {

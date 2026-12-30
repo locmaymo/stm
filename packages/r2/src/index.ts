@@ -1531,7 +1531,10 @@ export class R2Manager {
 
         const contentChanged = effectiveContentKey !== info.contentKey;
         const nextEdits: Record<string, number> = { ...baseEdits };
-        if (contentChanged) {
+        // A new device whose SillyTavern was only just opened holds stock files and
+        // no chat: nothing of its own that another device's data would replace.
+        const nothingYet = info.contents.chats === 0 && Object.keys(latest.edits).length === 0;
+        if (contentChanged && !nothingYet) {
           nextEdits[deviceId] = (nextEdits[deviceId] ?? 0) + 1;
         } else if (rotated && nextEdits[deviceId] === undefined) {
           nextEdits[deviceId] = 0;

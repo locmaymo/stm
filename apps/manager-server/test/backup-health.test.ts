@@ -85,8 +85,6 @@ function makeR2Config(overrides: Partial<R2Config> = {}): R2Config {
     },
     lastFingerprint: null,
     lastRecovery: null,
-    owner: null,
-    sync: null,
     ...overrides,
   };
 }
@@ -119,7 +117,7 @@ test('healthy local and cloud backups report no trouble and the newest good time
       enabled: true,
       configured: true,
       lastUploadAt: '2026-09-28T10:05:00.000Z',
-      google: { state: 'connected', email: 'user@example.com', name: 'User', connectedAt: '2026-09-01T00:00:00.000Z', lastError: null, displacedBy: null, storage: null },
+      google: { state: 'connected', email: 'user@example.com', name: 'User', connectedAt: '2026-09-01T00:00:00.000Z', lastError: null, storage: null },
     }),
   }));
 
@@ -138,7 +136,7 @@ test('reconnect_required is detected from connection state even when config.conf
       enabled: true,
       configured: false,
       lastUploadAt: '2026-09-28T09:00:00.000Z',
-      google: { state: 'reconnect_required', email: 'user@example.com', name: 'User', connectedAt: '2026-09-01T00:00:00.000Z', lastError: 'revoked', displacedBy: null, storage: null },
+      google: { state: 'reconnect_required', email: 'user@example.com', name: 'User', connectedAt: '2026-09-01T00:00:00.000Z', lastError: 'revoked', storage: null },
     }),
   }));
   assert.equal(googleHealth.cloud.on, true, 'cloud remains marked on while reconnect is required');
@@ -154,7 +152,7 @@ test('reconnect_required is detected from connection state even when config.conf
       mode: 'cloudflare',
       enabled: true,
       configured: false,
-      cloudflare: { state: 'reconnect_required', account: { id: 'a1', name: 'Personal' }, bucket: 'stm', accounts: [], dataPath: null, restReason: null, analyticsGranted: false, connectedAt: '2026-09-01T00:00:00.000Z', lastError: 'revoked', problem: null, displacedBy: null },
+      cloudflare: { state: 'reconnect_required', account: { id: 'a1', name: 'Personal' }, bucket: 'stm', accounts: [], dataPath: null, restReason: null, analyticsGranted: false, connectedAt: '2026-09-01T00:00:00.000Z', lastError: 'revoked', problem: null },
     }),
   }));
   assert.equal(cfHealth.cloud.on, true);
@@ -170,7 +168,7 @@ test('reconnect_required is detected from connection state even when config.conf
       mode: 'google',
       enabled: false,
       configured: false,
-      google: { state: 'reconnect_required', email: 'user@example.com', name: 'User', connectedAt: null, lastError: 'revoked', displacedBy: null, storage: null },
+      google: { state: 'reconnect_required', email: 'user@example.com', name: 'User', connectedAt: null, lastError: 'revoked', storage: null },
     }),
   }));
   assert.equal(disabledHealth.cloud.on, false);
@@ -191,7 +189,7 @@ test('trouble priority is reconnect_required > waiting_for_answer > failing > no
       mode: 'google',
       enabled: true,
       configured: false,
-      google: { state: 'reconnect_required', email: 'user@example.com', name: null, connectedAt: null, lastError: null, displacedBy: null, storage: null },
+      google: { state: 'reconnect_required', email: 'user@example.com', name: null, connectedAt: null, lastError: null, storage: null },
     }),
     scheduler: () => troubledScheduler,
   }));
@@ -205,7 +203,7 @@ test('trouble priority is reconnect_required > waiting_for_answer > failing > no
       enabled: true,
       configured: true,
       lastUploadAt: null,
-      google: { state: 'connected', email: 'user@example.com', name: null, connectedAt: null, lastError: null, displacedBy: null, storage: null },
+      google: { state: 'connected', email: 'user@example.com', name: null, connectedAt: null, lastError: null, storage: null },
     }),
     scheduler: () => troubledScheduler,
   }));
@@ -219,7 +217,7 @@ test('trouble priority is reconnect_required > waiting_for_answer > failing > no
       enabled: true,
       configured: true,
       lastUploadAt: '2026-09-28T08:00:00.000Z',
-      google: { state: 'connected', email: 'user@example.com', name: null, connectedAt: null, lastError: null, displacedBy: null, storage: null },
+      google: { state: 'connected', email: 'user@example.com', name: null, connectedAt: null, lastError: null, storage: null },
     }),
     scheduler: () => troubledScheduler,
   }));

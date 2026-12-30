@@ -813,27 +813,22 @@ test('the page script loads again when it is looked at and a newer run is answer
   assert.equal(page.sent.filter((request) => request.url === '/__stm/instance').every((request) => request.headers.get('x-stm-tools') === '1'), true);
 });
 
-/*
- * Another of the owner's devices took the data over and SillyTavern here was
- * stopped for it. A page left open used to fail request by request in red,
- * which read as SillyTavern having broken.
- */
-test('the page script covers itself while SillyTavern is paused, and loads again once it runs here', async () => {
+test('the page script covers itself while SillyTavern is down, and loads again once it runs here', async () => {
   const page = scriptedPage();
-  const paused = { title: 'Paused', body: 'SillyTavern is paused here because Pixel-7 is using your data.' };
+  const stopped = { title: 'Stopped', body: 'SillyTavern is stopped. Start it in SillyTavern Manager; this page will load again on its own.' };
   const answering = (instance: string | null, other: () => Response = () => new Response('{}')): void => {
-    page.answer((url) => url === '/__stm/instance' ? Response.json({ instance, down: instance ? null : paused }) : other());
+    page.answer((url) => url === '/__stm/instance' ? Response.json({ instance, down: instance ? null : stopped }) : other());
   };
 
   answering(null, () => new Response('<p>down</p>', { status: 502, headers: { 'x-stm-down': '1' } }));
   const failed = await page.fetch('/api/chats/save', { method: 'POST', body: '{}' });
   assert.equal(failed.status, 502, 'SillyTavern’s own request still gets its answer');
   await page.later();
-  assert.ok(page.covered()?.includes('Pixel-7'), 'a request the door answered in its place asks why at once, and the page says so');
+  assert.ok(page.covered()?.includes('Stopped'), 'a request the door answered in its place asks why at once, and the page says so');
   assert.equal(page.reloads(), 0);
 
   await page.later();
-  assert.ok(page.covered()?.includes('Paused'), 'asked again a few seconds on, still the one cover');
+  assert.ok(page.covered()?.includes('Stopped'), 'asked again a few seconds on, still the one cover');
   answering('first');
   await page.later();
   assert.equal(page.covered(), null, 'the run that served the page came back: the cover goes and nothing is lost');
@@ -841,7 +836,7 @@ test('the page script covers itself while SillyTavern is paused, and loads again
 
   answering(null);
   await page.shown();
-  assert.ok(page.covered()?.includes('Paused'), 'looked at again while paused, it says so');
+  assert.ok(page.covered()?.includes('Stopped'), 'looked at again while stopped, it says so');
   answering('second');
   await page.later();
   assert.equal(page.reloads(), 1, 'started here again: the page loads on the new run');
@@ -853,11 +848,11 @@ test('the page script covers itself while SillyTavern is paused, and loads again
   assert.equal(plain.covered(), null, 'an answer that says nothing about why covers nothing');
 });
 
-test('while SillyTavern is not running the door says why: starting, stopped, or paused for another device', async (t) => {
+test('while SillyTavern is not running the door says why: starting or stopped', async (t) => {
   // Nothing listens here: SillyTavern is down.
   const gone = await startUpstream();
   await gone.close();
-  let down: GatewayDown | Error = { state: 'paused', device: 'Pixel-7' };
+  let down: GatewayDown | Error = { state: 'stopped' };
   const gateway = new AccessGateway({ port: 0, targetPort: gone.port, logger: () => undefined, instance: () => null, whyDown: async () => { if (down instanceof Error) throw down; return down; } });
   gateway.setPassword(hashPassword(PASSWORD));
   const base = `http://127.0.0.1:${(await gateway.start(false)).port}`;
@@ -870,14 +865,11 @@ test('while SillyTavern is not running the door says why: starting, stopped, or 
   assert.equal(page.status, 502);
   assert.equal(page.headers.get('x-stm-down'), '1', 'marked, so a page still open asks why');
   const html = await page.text();
-  assert.ok(html.includes('SillyTavern is paused here because Pixel-7 is using your data.'), html);
+  assert.ok(html.includes('SillyTavern is stopped.'), html);
   assert.ok(html.includes('<meta http-equiv="refresh" content="15">'), 'and it is shown again by itself once SillyTavern runs');
-  assert.ok((await (await open('vi-VN,vi;q=0.9')).text()).includes('SillyTavern đang tạm dừng ở máy này vì Pixel-7 đang dùng dữ liệu của bạn.'));
-  assert.deepEqual(await asked('vi'), { instance: null, down: { title: 'Tạm dừng', body: 'SillyTavern đang tạm dừng ở máy này vì Pixel-7 đang dùng dữ liệu của bạn. Muốn dùng tiếp ở đây, mở SillyTavern Manager và bấm “Dùng ở máy này”. Trang này sẽ tự tải lại khi SillyTavern chạy.' } });
-
-  down = { state: 'stopped' };
-  assert.ok((await (await open()).text()).includes('SillyTavern is stopped.'));
+  assert.ok((await (await open('vi-VN,vi;q=0.9')).text()).includes('SillyTavern đang dừng.'));
   assert.equal(((await asked()) as { down: { title: string } }).down.title, 'Stopped');
+  assert.equal(((await asked('vi')) as { down: { title: string } }).down.title, 'Đã dừng');
 
   down = { state: 'starting' };
   const starting = await (await open()).text();

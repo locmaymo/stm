@@ -108,45 +108,38 @@ export async function saveManagerSettings(deps: ManagerSettingsDeps, options: { 
 }
 
 /**
- * The setup of some other machine, as this bucket still holds it.
- *
- * Two places to look, because one bucket describes one machine and this one
- * writes its own settings over whatever was there. That is right - it is the
- * machine now - and it was quietly destroying the thing the console was in the
- * middle of offering: a minute after signing in, the card still named the old
- * machine while the record behind it had already become this one's, so
- * pressing Restore everything restored this machine onto itself.
- *
- * So the record being replaced is kept beside the current one, and that is
- * what this falls back to. Null when neither is another machine's, which is
- * the ordinary state of a machine that has been running for a while.
+ * The newest manager settings left in storage by another machine.
  */
 export async function foreignManagerSettings(deps: ManagerSettingsDeps): Promise<ManagerSettingsRecord | null> {
   const current = await deps.r2.loadManagerSettings().catch(() => null);
   if (current && !await isMine(deps, current)) return current;
-  const previous = await deps.r2.loadPreviousManagerSettings().catch(() => null);
-  if (previous && !await isMine(deps, previous)) return previous;
   return null;
 }
 
+const NO_OFFER: ManagerSettingsOffer = { available: false, label: null, writtenAt: null, mine: false, hasAdminPassword: false, hasAccessPassword: false };
+
 /**
- * What the panel is told about settings some machine has left in the bucket.
+ * What the panel is told about settings another machine has left in storage.
  *
- * Unavailable once the reader has answered it - restored it, or said they did
- * not want it. That answer lives with the manager rather than in the browser,
- * because more than the card depends on it: until it is given, this machine
- * does not upload anything of its own over what the bucket is holding.
+ * Offered only to a machine that has not uploaded to this storage yet (or
+ * already saw the offer before its first data upload), and unavailable once
+ * answered. An existing machine that uploaded before upgrading is never offered
+ * another machine's settings.
  */
 export async function managerSettingsOffer(deps: ManagerSettingsDeps): Promise<ManagerSettingsOffer> {
+  const fresh = await deps.r2.neverUploaded().catch(() => false);
+  const state = await deps.store.getPersisted();
+  if (!fresh && state.pendingSettingsOffer === null) return NO_OFFER;
   const record = await foreignManagerSettings(deps);
   const answered = await deps.r2.answeredSettingsOffer().catch(() => null);
-  if (!record || record.writtenAt === answered) return { available: false, label: null, writtenAt: null, mine: false, hasAdminPassword: false, hasAccessPassword: false };
+  if (!record || record.writtenAt === answered) return NO_OFFER;
+  if (state.pendingSettingsOffer !== record.writtenAt) {
+    await deps.store.setPendingSettingsOffer(record.writtenAt).catch(() => undefined);
+  }
   return {
     available: true,
     label: record.label,
     writtenAt: record.writtenAt,
-    // Never this machine's, by construction: that is the whole of what the
-    // lookup above decides. Kept in the shape the panel already reads.
     mine: false,
     hasAdminPassword: record.adminPasswordHash !== null,
     hasAccessPassword: record.accessPasswordHash !== null,
@@ -197,7 +190,7 @@ export class SettingsOfferWatch {
 
 /** Which connection an offer was read through; a new one is a new question. */
 export function settingsOfferKey(config: R2Config): string {
-  return [config.mode, config.enabled, config.configured, config.bucket ?? '', config.owner?.label ?? '', config.owner?.mine ?? ''].join('|');
+  return [config.mode, config.enabled, config.configured, config.bucket ?? ''].join('|');
 }
 
 export interface ApplyManagerSettingsResult {
@@ -318,27 +311,11 @@ export async function applyManagerSettings(deps: ManagerSettingsDeps, record: Ma
   }
 
   logger(logEvent('r2.settingsRestored', `[r2] restored the manager’s settings from ${record.label}: ${applied.join(', ') || 'nothing'}`, { from: record.label, applied: applied.join(', ') }));
-  // Answered, so the card stops offering it and the uploads this machine was
-  // holding back may go.
+  // Answered, so the card stops offering it and this machine's own settings may
+  // now be saved.
   await deps.r2.answerSettingsOffer(record.writtenAt).catch(() => undefined);
-  /*
-   * The record in the bucket now describes this machine, so it should say so.
-   *
-   * Without this the console went on offering the restore it had just carried
-   * out, for as long as the record kept the previous installation's id - which
-   * reads as the restore not having worked. Best effort: the bucket may not be
-   * this machine's to write to yet, and the scheduler writes these anyway. A
-   * restore that happened is not undone by a write that did not.
-   */
+  await deps.store.setPendingSettingsOffer(null).catch(() => undefined);
   await saveManagerSettings(deps).catch(() => false);
-  /*
-   * The kept copy of the record just restored, thrown away.
-   *
-   * It exists only to survive the window between a handover and this moment;
-   * left behind, it would be offered again for the life of the bucket, to the
-   * machine that has this second finished restoring it.
-   */
-  await deps.r2.forgetPreviousManagerSettings().catch(() => undefined);
   return { applied, skipped };
 }
 

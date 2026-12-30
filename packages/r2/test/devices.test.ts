@@ -297,6 +297,22 @@ test('two devices take turns and handle concurrent edits via devices/readDevice/
   assert.equal((await pc.manager.devices())?.others[0]?.relation, 'same');
 });
 
+test('a new device with no chat yet has nothing of its own, so the other device is simply newer', async () => {
+  const storage = fakeStorage();
+  const pc = await createDevice(storage, 'pc');
+  const phone = await createDevice(storage, 'phone');
+  await pc.manager.syncProfile({ profile: pc.profile, sources: [await source(pc.root, 'chats/A/talk.jsonl', 'from pc\n')], fingerprint: 'pc-1' });
+  const stock = await source(phone.root, 'characters/Seraphina.png', 'stock card');
+  await phone.manager.syncProfile({ profile: phone.profile, sources: [stock], fingerprint: 'phone-0' });
+  assert.equal((await phone.manager.devices({ atMostEvery: 0 }))?.ahead?.relation, 'newer');
+  assert.equal((await pc.manager.devices({ atMostEvery: 0 }))?.ahead, null);
+
+  // Its first chat is its own.
+  const first = await source(phone.root, 'chats/B/new.jsonl', 'from phone\n');
+  await phone.manager.syncProfile({ profile: phone.profile, sources: [stock, first], fingerprint: 'phone-1' });
+  assert.equal((await phone.manager.devices())?.ahead?.relation, 'both');
+});
+
 test('changing only settings.json/stats.json/content.log/config.yaml/backups/git-extension files backs up fully without becoming newer', async () => {
   const storage = fakeStorage();
   const pc = await createDevice(storage, 'pc');

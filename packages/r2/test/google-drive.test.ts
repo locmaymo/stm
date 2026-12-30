@@ -254,7 +254,6 @@ test('two machines on the same Drive stay connected, and legacy displacedBy read
   const legacy = new GoogleConnection({ paths: getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: legacyRoot } }), client: CLIENT, fetchImpl: fake.fetchImpl });
   const legacyStatus = await legacy.status();
   assert.equal(legacyStatus.state, 'reconnect_required');
-  assert.equal(legacyStatus.displacedBy, null);
 });
 
 test('a machine that disconnects without revoke: true does not sign out another machine', async () => {

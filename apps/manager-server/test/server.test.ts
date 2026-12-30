@@ -2149,49 +2149,6 @@ test('a fixed address stops being this machine\u2019s when the account does', as
 });
 
 /*
- * And the card that offers to rebuild this machine out of the account stops
- * being an offer.
- *
- * It was still on the page after the account had gone, over settings this
- * manager could no longer read - so pressing it failed by saying the account
- * held no manager settings at all. It holds them; they are simply not this
- * machine's to take until somebody signs in here again.
- */
-test('nothing is restored from an account another machine has taken', async (t) => {
-  const manager = await createServer({
-    bootstrapPassword: 'correct horse battery staple',
-    // What the last look at the bucket found: the claim names another machine.
-    prepare: async (paths) => {
-      await mkdir(paths.state, { recursive: true });
-      await writeFile(join(paths.state, 'r2-config.json'), JSON.stringify({
-        schemaVersion: 2,
-        mode: 'cloudflare',
-        enabled: true,
-        claim: { keyId: 'a1b2c3d4', label: 'studio', lastSeenAt: '2026-09-22T08:24:55.000Z', mine: false, checkedAt: '2026-09-22T08:30:00.000Z' },
-      }), 'utf8');
-    },
-  });
-  t.after(() => manager.close());
-  const base = serverUrl(manager);
-  const auth = await signIn(base);
-  const post = async (path: string): Promise<Response> => await fetch(`${base}${path}`, {
-    method: 'POST',
-    headers: { cookie: auth.cookie, 'x-csrf-token': auth.csrfToken, 'content-type': 'application/json' },
-    body: '{}',
-  });
-
-  for (const path of ['/api/v1/r2/settings/restore', '/api/v1/r2/restore']) {
-    const response = await post(path);
-    assert.equal(response.status, 409, path);
-    const body = await response.json() as { error: { code: string; message: string } };
-    assert.equal(body.error.code, 'r2_in_use', path);
-    // Named, because "this cannot be done" with no reason is the thing this
-    // whole path exists to stop happening.
-    assert.match(body.error.message, /studio/u);
-  }
-});
-
-/*
  * A permanent address is still only an address while a tunnel is behind it.
  *
  * The Worker outlives the tunnel on purpose, and says so politely when there
@@ -2612,7 +2569,7 @@ test("a day's Worker allowance running down takes the fixed addresses back, in o
   // reads the connection as well as the tunnels, so this fake answers both.
   const cloudflare = {
     workersAccount: async () => ({ id: 'account-1', name: 'Acme' }),
-    status: async () => ({ state: 'disconnected', account: null, bucket: null, accounts: [], dataPath: null, restReason: null, analyticsGranted: false, connectedAt: null, lastError: null, problem: null, displacedBy: null }),
+    status: async () => ({ state: 'disconnected', account: null, bucket: null, accounts: [], dataPath: null, restReason: null, analyticsGranted: false, connectedAt: null, lastError: null, problem: null }),
   };
 
   const read = async (level: 'clear' | 'easing' | 'console' | 'shared') => {
@@ -2662,7 +2619,7 @@ test("a manager that cannot see its Worker usage keeps handing out fixed address
     proxy: fakeProxy({ manager: { url: 'https://stm.acme.workers.dev', origin: 'https://today.trycloudflare.com' } }),
     cloudflare: {
       workersAccount: async () => ({ id: 'account-1', name: 'Acme' }),
-      status: async () => ({ state: 'disconnected', account: null, bucket: null, accounts: [], dataPath: null, restReason: null, analyticsGranted: false, connectedAt: null, lastError: null, problem: null, displacedBy: null }),
+      status: async () => ({ state: 'disconnected', account: null, bucket: null, accounts: [], dataPath: null, restReason: null, analyticsGranted: false, connectedAt: null, lastError: null, problem: null }),
     },
   });
   t.after(() => manager.close());
