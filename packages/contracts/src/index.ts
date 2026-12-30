@@ -864,6 +864,51 @@ export function machineName(label: string): string {
   return label.includes('.') && label.length > keep * 2 + 3 ? `${label.slice(0, keep)}...${label.slice(-keep)}` : label;
 }
 
+/**
+ * How another device's data stands against this one's.
+ *
+ * Decided by counting: every device counts its own changes and remembers how
+ * many of every other device's it has already taken in. No clock is compared.
+ *
+ * `same`   both hold each other's changes.
+ * `older`  this device already has everything that one has.
+ * `newer`  that device has changes this one lacks, and this one has none of its own.
+ * `both`   each has changes the other lacks.
+ */
+export type DeviceRelation = 'same' | 'older' | 'newer' | 'both';
+
+/** Another device of the same person, backing up to the same storage. */
+export interface OtherDevice {
+  readonly id: string;
+  /** What it calls itself; shown through `machineName`. */
+  readonly label: string;
+  /** When it last sent its data, by its own clock. For showing only. */
+  readonly at: string;
+  /** The recovery point that is its data now, and the profile it is kept under. */
+  readonly profileId: string;
+  readonly snapshotId: string;
+  readonly sillyTavernVersion: string | null;
+  readonly fileCount: number;
+  readonly contents?: BackupContents;
+  readonly relation: DeviceRelation;
+}
+
+/**
+ * This device and the others on the storage it backs up to.
+ *
+ * Every device writes only its own data there. Nothing is shared, joined or
+ * owned: a device with something newer is named here, and its data is brought
+ * over when somebody presses for it.
+ */
+export interface DevicesStatus {
+  readonly thisDevice: { readonly id: string; readonly label: string };
+  /** The most recently sent first. */
+  readonly others: readonly OtherDevice[];
+  /** The one to offer now: `newer` or `both`, and not put off. */
+  readonly ahead: OtherDevice | null;
+  readonly checkedAt: string | null;
+}
+
 /** What catching up did, for telling the reader about it afterwards. */
 export interface DeviceSyncOutcome {
   readonly at: string;
@@ -1815,6 +1860,8 @@ export interface ConsoleStatus {
    */
   readonly sync?: DeviceSyncStatus | null;
   readonly syncOutcome?: DeviceSyncOutcome | null;
+  /** The other devices on this storage; null when no storage is connected. */
+  readonly devices?: DevicesStatus | null;
   /**
    * The setup another machine left in the bucket, offered to this one.
    *

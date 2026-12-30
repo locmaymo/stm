@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { hostname, type as systemType } from 'node:os';
 import { mkdir, open, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { formatBytes, logEvent, logLineText, type BackupContents, type LogSink, type ManagerSettingsRecord, type Profile, type R2CheckResult, type R2CloudflareUsage, type DeviceSyncStatus, type R2Config, type R2ConnectionMode, type R2UsageResponse, type R2UsageWarning, type R2EnvironmentField, type R2Object, type R2SnapshotSummary, type R2Transfer, type R2Usage, type TransferProgress } from '../../contracts/src/index.js';
+import { formatBytes, logEvent, logLineText, type BackupContents, type LogSink, type ManagerSettingsRecord, type Profile, type R2CheckResult, type R2CloudflareUsage, type DeviceSyncStatus, type DevicesStatus, type OtherDevice, type R2Config, type R2ConnectionMode, type R2UsageResponse, type R2UsageWarning, type R2EnvironmentField, type R2Object, type R2SnapshotSummary, type R2Transfer, type R2Usage, type TransferProgress } from '../../contracts/src/index.js';
 import { describeContents } from '../../backup/src/contents.js';
 import { parseS3Endpoint, R2_FREE_TIER, readR2Usage } from '../../cloudflare/src/index.js';
 import { ioConcurrency, runPooled } from '../../platform/src/index.js';
@@ -313,6 +313,8 @@ export interface R2SyncInput {
   /** True when the caller just reconciled the ledger against storage in this run. */
   readonly ledgerVerified?: boolean;
   readonly fingerprint: string;
+  /** The SillyTavern running here, for a device on another version to be told. */
+  readonly sillyTavernVersion?: string | null;
   readonly tier?: 'hot' | 'cold';
   /**
    * False to put this device's data in storage without declaring it the newest
@@ -1565,6 +1567,41 @@ export class R2Manager {
   private async remoteProfile(profileId: string): Promise<string> {
     const place = await this.line.state();
     return place && place.profileId === profileId ? place.lineId : profileId;
+  }
+
+  /**
+   * The other devices on this storage and how their data stands against this
+   * one's. Read from memory; storage is asked first when what is known is
+   * older than `atMostEvery` milliseconds (absent: never asked). Null when no
+   * storage is connected. Never throws: storage that cannot be reached leaves
+   * what was last known.
+   */
+  public async devices(_options: { readonly atMostEvery?: number } = {}): Promise<DevicesStatus | null> {
+    throw new Error('Not written yet');
+  }
+
+  /** The newest data of another device, read from storage now. Throws `device_unknown`. */
+  public async readDevice(_id: string): Promise<{ readonly device: OtherDevice; readonly snapshot: R2Snapshot }> {
+    throw new Error('Not written yet');
+  }
+
+  /**
+   * Record that this device took another one's data in, once it is in place.
+   * `unheld` names the files this device's file system cannot hold: they stay
+   * in every recovery point this device sends until it holds them.
+   */
+  public async tookDevice(_device: OtherDevice, _snapshot: R2Snapshot, _unheld: readonly string[] = []): Promise<void> {
+    throw new Error('Not written yet');
+  }
+
+  /** Stop offering a device until it sends something newer than it has now. */
+  public async putOffDevice(_id: string): Promise<void> {
+    throw new Error('Not written yet');
+  }
+
+  /** Take this device's card away, for one that is being disconnected. True when no other device is left. Best effort. */
+  public async forgetThisDevice(): Promise<boolean> {
+    throw new Error('Not written yet');
   }
 
   /** What this device is called where the others read about it. */
