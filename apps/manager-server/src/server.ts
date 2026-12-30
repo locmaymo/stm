@@ -5,7 +5,7 @@ import { createReadStream } from 'node:fs';
 import { hostname, networkInterfaces } from 'node:os';
 import { createSocket } from 'node:dgram';
 import { extname, join, relative, resolve, sep } from 'node:path';
-import { applyQuery, BACKUP_PURPOSES, isLogEvent, availableUpdate, backupSearchText, backupSortValue, installationSearchText, installationSortValue, pageInfo, parseTableQuery, snapshotSearchText, snapshotSortValue, logEvent, logLineText, isConsoleStatusSection, KEEP_ONLINE_DEFAULT_MINUTES, OPERATION_JOB_KINDS, SETUP_STEPS, type AccessGatewayState, type ApiErrorBody, type BackupManifest, type BackupPurpose, type ConfigUpdateInput, type ConsoleStatus, type ConsoleStatusSection, type HealthResponse, type Installation, type Job, type JobKind, type JobState, type LogEntry, type LogEvent, type LogLine, type LogPage, type LogSink, type LogSourceFilter, type LegalReview, type ManagerPorts, type ManagerUpdateStatus, type OnlineState, type PortSettings, type Profile, type ProfileLayout, type RestorePreview, type SetupChecklistState, type SetupStatus, type SetupStep, type StartupSettings, type TunnelState, type VersionSelector } from '../../../packages/contracts/src/index.js';
+import { applyQuery, BACKUP_PURPOSES, isLogEvent, availableUpdate, backupSearchText, backupSortValue, installationSearchText, installationSortValue, pageInfo, parseTableQuery, snapshotSearchText, snapshotSortValue, logEvent, logLineText, isConsoleStatusSection, KEEP_ONLINE_DEFAULT_MINUTES, OPERATION_JOB_KINDS, SETUP_STEPS, type AccessGatewayState, type ApiErrorBody, type BackupHealth, type BackupManifest, type BackupPurpose, type ConfigUpdateInput, type ConsoleStatus, type ConsoleStatusSection, type HealthResponse, type Installation, type Job, type JobKind, type JobState, type LogEntry, type LogEvent, type LogLine, type LogPage, type LogSink, type LogSourceFilter, type LegalReview, type ManagerPorts, type ManagerUpdateStatus, type OnlineState, type PortSettings, type Profile, type ProfileLayout, type RestorePreview, type SetupChecklistState, type SetupStatus, type SetupStep, type StartupSettings, type TunnelState, type VersionSelector } from '../../../packages/contracts/src/index.js';
 import { getPlatformPaths, onNetworkStorage, PROFILE_STORE_DIR, storageDurability, storageMedium, storageReport, workedFromLocalDisk, type PlatformPaths } from '../../../packages/platform/src/index.js';
 import { INSTALL_CANCELED, RuntimeError, RuntimeManager, type InstallationProgress } from '../../../packages/sillytavern-runtime/src/index.js';
 import { hashPassword, MIN_PASSWORD_LENGTH, validatePasscode, validatePassword, verifyPassword } from './password.js';
@@ -32,6 +32,7 @@ import { BackupError, BackupStore, MAX_ZIP_DIRECTORY_BYTES, type RestoreOptions 
 import { CloudflareConnection, GoogleConnection, R2Error, R2Manager, type R2UpdateInput } from '../../../packages/r2/src/index.js';
 import { CloudflareApiError, CloudflareOAuthError, CloudflareRateLimitError, DEFAULT_SCOPES, PROXY_WORKER_TARGETS, ProxyWorkerManager, type ProxyWorkerTarget } from '../../../packages/cloudflare/src/index.js';
 import { BackupScheduler, syncProfileToR2 } from './r2-scheduler.js';
+import { BackupEventHistory, backupHealth } from './backup-health.js';
 import { DeviceSync } from './device-sync.js';
 import { fetchSnapshotToLibrary, isProfileEmpty, recoverProfileFromR2, restoreSnapshotInPlace } from './r2-restore.js';
 import { TransferMeter } from './progress.js';
@@ -120,6 +121,7 @@ const PROTECTED_PATHS = new Set([
   '/api/v1/installations/reinstall',
   '/api/v1/profiles',
   '/api/v1/backups',
+  '/api/v1/backups/health',
   '/api/v1/config',
   '/api/v1/config/port',
   '/api/v1/access/security',
@@ -352,9 +354,10 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
   const recordedProfileData = resolve(paths.profiles, '.profile-data');
   const vault = resolve(paths.profileData) === recordedProfileData ? null : new ProfileVault({ local: paths.profileData, durable: join(paths.profiles, PROFILE_STORE_DIR), legacy: recordedProfileData, logger: profileLogger });
   const profiles = options.profileStore ?? new ProfileStore({ paths, vault, logger: profileLogger });
-  const backups = options.backupStore ?? new BackupStore({ paths, logger: (line) => { jobs.append('backup', line); baseLogger(line); } });
-  const cloudflare = options.cloudflare !== undefined ? options.cloudflare : cloudflareConnectionFromEnvironment(paths, env);
-  const google = options.google !== undefined ? options.google : googleConnectionFromEnvironment(paths, env);
+  const backupLogger: LogSink = (line) => { jobs.append('backup', line); baseLogger(line); };
+  const backups = options.backupStore ?? new BackupStore({ paths, logger: backupLogger });
+  const cloudflare = options.cloudflare !== undefined ? options.cloudflare : cloudflareConnectionFromEnvironment(paths, env, backupLogger);
+  const google = options.google !== undefined ? options.google : googleConnectionFromEnvironment(paths, env, backupLogger);
   const r2 = options.r2 ?? new R2Manager({
     paths,
     env,
@@ -1002,6 +1005,18 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
    * The bell, and what rings it. Read off the log the manager already writes
    * and off a slow clock for the things nothing logs; see `notifications.ts`.
    */
+  const backupEvents = new BackupEventHistory();
+  const readBackupHealth = (): Promise<BackupHealth> => backupHealth({
+    profile: async () => profiles.filling
+      ? (await profiles.peek()).find((profile) => profile.active) ?? null
+      : await profiles.getActive(),
+    hasData: async (profile) => !profiles.filling && !(await isProfileEmpty(profile)),
+    backups: (profileId) => backups.list(profileId),
+    localSchedule: () => backups.getSchedule(),
+    saving: () => backups.saving,
+    cloud: () => r2.getConfig(),
+    events: () => backupEvents.events(),
+  });
   const notifications = new NotificationCenter({ paths, locale: env.LANG?.toLowerCase().startsWith('vi') ? 'vi' : 'en' });
   await notifications.load();
   const notificationRules = new NotificationRules({
@@ -1036,6 +1051,7 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
       const profile = await profiles.getActive();
       return profile ? await largestDataFile(await backups.dataRoot(profile)) : null;
     },
+    backupHealth: readBackupHealth,
   });
   // Every browser that asked to be told is told, in the language it asked in.
   const push = new WebPush({ paths });
@@ -1062,6 +1078,7 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
       }
     });
   }
+  jobs.onLine((line) => backupEvents.onLog(line));
   jobs.onLine((line) => notificationRules.onLog(line));
   jobs.onFinish((job) => notificationRules.onJob(job));
   if (!testRuntime) notificationRules.start();
@@ -1195,6 +1212,7 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
       publishProxies,
       budget,
       saver,
+      readBackupHealth,
       shutdownToken,
       autoInstall,
       onShutdownRequest: options.onShutdownRequest,
@@ -1427,6 +1445,7 @@ async function handleRequest(options: {
   readonly budget: WorkerBudget;
   /** Whether the manager keeps disk and memory to the minimum; see `saver.ts`. */
   readonly saver: SaverMode;
+  readonly readBackupHealth: () => Promise<BackupHealth>;
   readonly shutdownToken: string | null;
   /**
    * Whether the manager may install SillyTavern by itself on a first run.
@@ -1439,7 +1458,7 @@ async function handleRequest(options: {
   readonly onShutdownRequest: (() => void) | undefined;
   readonly onPushRequest: () => void;
 }): Promise<void> {
-  const { request, response, store, sessions, rateLimiter, handoffs, settingsComing, startedAt, publicOrigins, proxiedOrigin, ports, staticRoot, platform, logger, runtime, jobs, supervisor, tunnel, managerTunnel, earlyLink, gateway, profiles, backups, r2, cloudflare, google, sharing, metrics, activity, config, system, releases, online, notifications, push, proxy, publishProxies, budget, saver, shutdownToken, autoInstall, onShutdownRequest, onPushRequest } = options;
+  const { request, response, store, sessions, rateLimiter, handoffs, settingsComing, startedAt, publicOrigins, proxiedOrigin, ports, staticRoot, platform, logger, runtime, jobs, supervisor, tunnel, managerTunnel, earlyLink, gateway, profiles, backups, r2, cloudflare, google, sharing, metrics, activity, config, system, releases, online, notifications, push, proxy, publishProxies, budget, saver, readBackupHealth, shutdownToken, autoInstall, onShutdownRequest, onPushRequest } = options;
   // Whether the browser's side of this connection is HTTPS, which is not the
   // same question as whether ours is: a hosted console is reached over HTTPS
   // that a proxy terminates before us, and only the proxy's own header says so.
@@ -1827,7 +1846,7 @@ async function handleRequest(options: {
     if (method !== 'GET' && !requireCsrf(context, session.csrfToken)) {
       return;
     }
-    await handleRuntimeRequest(context, store, runtime, jobs, supervisor, tunnel, managerTunnel, gateway, profiles, backups, r2, cloudflare, metrics, activity, config, system, online, proxy, publishProxies, budget, logger, handoffs, saver, sessions, notifications, push, google, sharing);
+    await handleRuntimeRequest(context, store, runtime, jobs, supervisor, tunnel, managerTunnel, gateway, profiles, backups, r2, cloudflare, metrics, activity, config, system, online, proxy, publishProxies, budget, logger, handoffs, saver, sessions, notifications, push, google, sharing, readBackupHealth);
     return;
   }
 
@@ -2089,7 +2108,7 @@ async function adoptRestoredPort(deps: PortAdoptionDeps, port: number): Promise<
   }
 }
 
-async function handleRuntimeRequest(context: RequestContext, store: StateStore, runtime: RuntimeManager, jobs: JobStore, supervisor: ProcessSupervisor, tunnel: TunnelManager, managerTunnel: TunnelManager, gateway: AccessGateway, profiles: ProfileStore, backups: BackupStore, r2: R2Manager, cloudflare: CloudflareConnection | null, metrics: MetricsStore, activity: ActivityMeter, config: ConfigStore, system: SystemStore, online: OnlineKeeper, proxy: ProxyWorkerManager | null, publishProxies: () => void, budget: WorkerBudget, logger: LogSink, handoffs: HandoffStore, saver: SaverMode, sessions: SessionStore, notifications: NotificationCenter, push: WebPush, google: GoogleConnection | null, sharing: DeviceSync): Promise<void> {
+async function handleRuntimeRequest(context: RequestContext, store: StateStore, runtime: RuntimeManager, jobs: JobStore, supervisor: ProcessSupervisor, tunnel: TunnelManager, managerTunnel: TunnelManager, gateway: AccessGateway, profiles: ProfileStore, backups: BackupStore, r2: R2Manager, cloudflare: CloudflareConnection | null, metrics: MetricsStore, activity: ActivityMeter, config: ConfigStore, system: SystemStore, online: OnlineKeeper, proxy: ProxyWorkerManager | null, publishProxies: () => void, budget: WorkerBudget, logger: LogSink, handoffs: HandoffStore, saver: SaverMode, sessions: SessionStore, notifications: NotificationCenter, push: WebPush, google: GoogleConnection | null, sharing: DeviceSync, readBackupHealth: () => Promise<BackupHealth>): Promise<void> {
   const { pathname, ports, request, response, searchParams } = context;
   const method = request.method ?? 'GET';
   const adoptSillyTavernPort = (port: number): Promise<void> =>
@@ -2841,6 +2860,10 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
     if ('error' in started) { sendError(response, started.error.status, started.error.code, started.error.message); return; }
     if ('unchanged' in started) { sendJson(response, 200, started); return; }
     sendJson(response, 202, started);
+    return;
+  }
+  if (pathname === '/api/v1/backups/health' && method === 'GET') {
+    sendJson(response, 200, await readBackupHealth());
     return;
   }
   if (pathname === '/api/v1/backups/schedule' && method === 'GET') {
@@ -3928,20 +3951,20 @@ function userDataRoot(profile: Profile): string {
   return profile.layout === 'data' ? join(profile.dataPath, 'default-user') : profile.dataPath;
 }
 
-function cloudflareConnectionFromEnvironment(paths: PlatformPaths, env: NodeJS.ProcessEnv): CloudflareConnection | null {
+function cloudflareConnectionFromEnvironment(paths: PlatformPaths, env: NodeJS.ProcessEnv, logger?: LogSink): CloudflareConnection | null {
   const clientId = (env.STM_CLOUDFLARE_OAUTH_CLIENT_ID ?? DEFAULT_CLOUDFLARE_CLIENT_ID).trim();
   if (!clientId) return null;
   const redirectUri = env.STM_CLOUDFLARE_OAUTH_REDIRECT_URI?.trim() || DEFAULT_CLOUDFLARE_REDIRECT_URI;
   const scopes = env.STM_CLOUDFLARE_OAUTH_SCOPES?.split(/[\s,]+/u).filter(Boolean) ?? Object.values(DEFAULT_SCOPES);
-  return new CloudflareConnection({ paths, client: { clientId, redirectUri, scopes } });
+  return new CloudflareConnection({ paths, client: { clientId, redirectUri, scopes }, ...(logger ? { logger } : {}) });
 }
 
-function googleConnectionFromEnvironment(paths: PlatformPaths, env: NodeJS.ProcessEnv): GoogleConnection | null {
+function googleConnectionFromEnvironment(paths: PlatformPaths, env: NodeJS.ProcessEnv, logger?: LogSink): GoogleConnection | null {
   const clientId = (env.STM_GOOGLE_CLIENT_ID ?? DEFAULT_GOOGLE_CLIENT_ID).trim();
   if (!clientId) return null;
   const brokerUrl = env.STM_GOOGLE_BROKER_URL?.trim() || DEFAULT_GOOGLE_BROKER_URL;
   const redirectUri = env.STM_GOOGLE_REDIRECT_URI?.trim() || new URL(GOOGLE_CALLBACK_PATH, brokerUrl).toString();
-  return new GoogleConnection({ paths, client: { clientId, redirectUri, brokerUrl } });
+  return new GoogleConnection({ paths, client: { clientId, redirectUri, brokerUrl }, ...(logger ? { logger } : {}) });
 }
 
 /**

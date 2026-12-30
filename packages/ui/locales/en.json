@@ -1206,6 +1206,7 @@
       "claimTakenOver": "This machine took the bucket over from your machine {label}",
       "cloudflareConnectFailed": "Connecting to Cloudflare failed: {reason}",
       "googleConnectFailed": "Connecting Google Drive failed: {reason}",
+      "cloudSignedOut": "{provider} sign-in expired or was revoked; reconnect to keep backing up",
       "metricsRecoveryFailed": "The usage history could not be brought back: {reason}",
       "metricsRestored": "Brought back {size} of usage history",
       "metricsSynced": "Sent {chunks} chunk(s) of the usage log, now {size}",
@@ -1428,6 +1429,18 @@
     "backupRecovered": {
       "title": "Automatic backups are working again",
       "body": "The latest backup went through."
+    },
+    "backupIncomplete": {
+      "title": "Latest backup is missing files",
+      "body": "{count} file(s) could not be backed up. Open Data to check."
+    },
+    "backupNowhere": {
+      "title": "Your data is not being backed up",
+      "body": "Local backups are off and no cloud storage is connected. Turn on local backups or connect Google Drive or Cloudflare R2."
+    },
+    "cloudSignedOut": {
+      "title": "Cloud backup signed out",
+      "body": "{provider} was signed out. Reconnect to keep backing up."
     },
     "backupDone": {
       "title": "Backup finished",

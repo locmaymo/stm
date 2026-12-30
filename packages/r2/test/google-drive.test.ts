@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getPlatformPaths } from '../../platform/src/index.js';
-import type { Profile } from '../../contracts/src/index.js';
+import { isLogEvent, type LogLine, type Profile } from '../../contracts/src/index.js';
 import { GoogleConnection, R2Manager, type SyncSource } from '../src/index.js';
 import { hashFile } from '../src/sync.js';
 import { fakeGoogle, type FakeGoogle } from './google-fake.js';
@@ -20,11 +20,11 @@ function profile(): Profile {
 
 interface Machine { root: string; google: GoogleConnection; manager: R2Manager; sleeps: number[] }
 
-async function machine(fake: FakeGoogle, label: string, now?: () => number): Promise<Machine> {
+async function machine(fake: FakeGoogle, label: string, now?: () => number, logger?: (line: LogLine) => void): Promise<Machine> {
   const root = await mkdtemp(join(tmpdir(), 'stm-gdrive-'));
   const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
   const sleeps: number[] = [];
-  const google = new GoogleConnection({ paths, client: CLIENT, fetchImpl: fake.fetchImpl, sleep: async (milliseconds) => { sleeps.push(milliseconds); }, ...(now ? { now } : {}) });
+  const google = new GoogleConnection({ paths, client: CLIENT, fetchImpl: fake.fetchImpl, sleep: async (milliseconds) => { sleeps.push(milliseconds); }, ...(now ? { now } : {}), ...(logger ? { logger } : {}) });
   const manager = new R2Manager({ paths, env: { STM_DATA_DIR: root }, logger: () => undefined, google, installationLabel: label, ...(now ? { now: () => new Date(now()) } : {}) });
   return { root, google, manager, sleeps };
 }
@@ -303,4 +303,16 @@ test('disconnecting revokes the grant at Google and leaves the files in Drive', 
   assert.equal(fake.files.size, before);
   const stored = JSON.parse(await readFile(join(desk.root, 'state', 'google-connection.json'), 'utf8')) as { refreshToken: string | null };
   assert.equal(stored.refreshToken, null);
+});
+
+test('a revoked Google grant logs r2.cloudSignedOut when reconnect becomes required', async () => {
+  const fake = fakeGoogle();
+  const logged: LogLine[] = [];
+  const desk = await machine(fake, 'desk', undefined, (line) => logged.push(line));
+  await signIn(fake, desk.google);
+  fake.expireAccessTokens();
+  fake.revokeAll();
+  await assert.rejects(desk.google.objectStore().listObjects('sillytavern-manager/', 10), { code: 'google_reconnect_required' });
+  assert.equal((await desk.google.status()).state, 'reconnect_required');
+  assert.ok(logged.some((line) => isLogEvent(line) && line.code === 'r2.cloudSignedOut' && line.params?.provider === 'Google Drive'));
 });
