@@ -2,7 +2,7 @@ import { createWriteStream } from 'node:fs';
 import { createInflateRaw } from 'node:zlib';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -31,9 +31,8 @@ const GITHUB_API = 'https://api.github.com';
 const MAX_ZIP_DIRECTORY_BYTES = 64 * 1024 * 1024;
 const GIT_REPOSITORY = `https://github.com/${REPOSITORY}.git`;
 const DEPENDENCY_MARKER = '.stm-dependencies.json';
-/** SillyTavern's own default, used when no console has said where it runs. */
-/** The port this console runs SillyTavern on; see SILLYTAVERN_PORT in the server. */
-const DEFAULT_SILLYTAVERN_PORT = 8002;
+const COMPILED_CACHE_DIR = '.stm-webpack';
+const KEPT_PLUGINS_DIR = '.kept-plugins';
 
 /** How the work of taking over says what it is doing. */
 export type BeforeInstallReport = (progress: number, step: LogEvent) => Promise<void>;
@@ -65,17 +64,8 @@ export interface RuntimeManagerOptions {
   readonly githubApiBaseUrl?: string;
   readonly npmCommand?: string;
   readonly installDependencies?: (runtimePath: string, onLine: (line: string) => void, signal?: AbortSignal) => Promise<void>;
-  readonly healthCheck?: (runtimePath: string, onLine?: (line: string) => void) => Promise<void>;
+  readonly healthCheck?: (runtimePath: string, onLine?: (line: string) => void, signal?: AbortSignal) => Promise<void>;
   readonly healthCheckTimeoutMs?: number;
-  /**
-   * Which port to check a fresh installation on.
-   *
-   * A function where the console supplies it, because the console can move
-   * SillyTavern between two installs and a port captured here would have the
-   * check refusing over whatever happens to hold the old one. Tests pass a
-   * number, which is the port they bound.
-   */
-  readonly healthCheckPort?: number | (() => number);
   /** Production uses one shared Git checkout. Tests can force the zip fallback. */
   readonly useGit?: boolean;
   readonly gitCommand?: string;
@@ -116,7 +106,7 @@ export class RuntimeManager {
   private readonly githubApiBaseUrl: string;
   private readonly npmCommand: string;
   private readonly installDependencies: (runtimePath: string, onLine: (line: string) => void, signal?: AbortSignal) => Promise<void>;
-  private readonly healthCheck: (runtimePath: string, onLine?: (line: string) => void) => Promise<void>;
+  private readonly healthCheck: (runtimePath: string, onLine?: (line: string) => void, signal?: AbortSignal) => Promise<void>;
   private readonly healthCheckTimeoutMs: number;
   private readonly useGit: boolean;
   private readonly gitCommand: string;
@@ -135,6 +125,8 @@ export class RuntimeManager {
    */
   private readonly packDirectory: string | null;
   private background: Promise<void> = Promise.resolve();
+  /** The previous installation still on disk after a beside install, until kept or reverted. */
+  private replaced: { readonly previous: Installation; readonly current: Installation } | null = null;
 
   public constructor(options: RuntimeManagerOptions) {
     this.paths = options.paths;
@@ -152,13 +144,11 @@ export class RuntimeManager {
     this.gitCommand = options.gitCommand ?? 'git';
     this.repositoryUrl = options.repositoryUrl ?? GIT_REPOSITORY;
     this.packDirectory = this.useGit && !isInside(this.paths.runtime, this.paths.root) ? join(this.paths.profiles, RUNTIME_PACK_DIR) : null;
-    const configured = options.healthCheckPort;
-    const healthCheckPort = typeof configured === 'function' ? configured : (): number => configured ?? DEFAULT_SILLYTAVERN_PORT;
     this.healthCheck = options.healthCheck
       ? options.healthCheck
-      : (runtimePath, onLine) => probeRuntime(runtimePath, this.healthCheckTimeoutMs, healthCheckPort(), (line) => {
+      : (runtimePath, onLine, signal) => probeRuntime(runtimePath, this.healthCheckTimeoutMs, (line) => {
         if (onLine) onLine(line); else this.logger(`[sillytavern] ${line}`);
-      });
+      }, signal);
   }
 
   /**
@@ -328,10 +318,11 @@ export class RuntimeManager {
    */
   public async migrateLegacyInstallation(installation: Installation): Promise<Installation> {
     if (!this.useGit || installation.status !== 'ready') return installation;
+    if (this.isRuntimeSlot(installation.runtimePath)) return this.ensureOnDisk(installation);
     const runtimePath = this.runtimePathFor(installation.id);
-    if (resolve(installation.runtimePath) === resolve(runtimePath)) return this.ensureOnDisk(installation);
     const previousPath = resolve(installation.runtimePath);
-    const leavingDataDirectory = previousPath === resolve(this.paths.profiles, 'runtime');
+    const leavingDataDirectory = samePath(previousPath, join(this.paths.profiles, 'runtime'))
+      || samePath(previousPath, join(this.paths.profiles, 'runtime-2'));
     // A runtime that still holds a profile in its public folder is where that
     // profile lives, so it stays where it is until the profile has moved out.
     if (leavingDataDirectory && await holdsLegacyUserData(join(previousPath, 'public'))) {
@@ -419,6 +410,8 @@ export class RuntimeManager {
       const started = Date.now();
       try {
         const identity = { installationId: installation.id, revision: installation.revision ?? null };
+        const before = await this.getActiveInstallation();
+        if (before?.id !== installation.id || (before.revision ?? null) !== identity.revision) return;
         const record = await writeRuntimePack(installation.runtimePath, directory, identity, this.now);
         // An install that started while this was packing has changed the
         // checkout under it, and its own pack is queued behind this one.
@@ -444,7 +437,17 @@ export class RuntimeManager {
    * background. Nothing to do when it was not built beside another.
    */
   public async keepInstallation(): Promise<void> {
-    throw new Error('Not written yet');
+    const pending = this.replaced;
+    if (!pending) return;
+    this.replaced = null;
+    const remaining = (await this.listInstallations()).filter((installation) => installation.id !== pending.previous.id);
+    await this.writeInstallations(remaining);
+    const oldRoot = resolve(pending.previous.runtimePath);
+    if (!samePath(oldRoot, pending.current.runtimePath) && this.ownsRuntimeRoot(oldRoot)) {
+      this.later(async () => {
+        await removeTreeGently(oldRoot);
+      });
+    }
   }
 
   /**
@@ -453,7 +456,28 @@ export class RuntimeManager {
    * back to. SillyTavern must be off.
    */
   public async revertInstallation(): Promise<Installation | null> {
-    throw new Error('Not written yet');
+    const pending = this.replaced;
+    if (!pending) return null;
+    this.replaced = null;
+    await this.background;
+    if (await pathExists(join(pending.current.runtimePath, '.git'))) {
+      await this.moveUserFiles(pending.current.runtimePath, pending.previous.runtimePath);
+    }
+    await this.writeActiveInstallation(pending.previous.id);
+    const newRoot = resolve(pending.current.runtimePath);
+    if (!samePath(newRoot, pending.previous.runtimePath) && this.ownsRuntimeRoot(newRoot)) {
+      await removeDirectory(newRoot);
+    }
+    const currentRecord = await this.getInstallation(pending.current.id) ?? pending.current;
+    await this.upsert({
+      ...currentRecord,
+      status: 'failed',
+      step: 'Reverted to previous installation',
+      error: 'The new installation did not start and was reverted to the previous version',
+      updatedAt: this.now().toISOString(),
+    });
+    if (this.useGit) this.savePack(pending.previous);
+    return await this.getInstallation(pending.previous.id) ?? pending.previous;
   }
 
   /**
@@ -461,15 +485,61 @@ export class RuntimeManager {
    * only the folder of the active version remains. SillyTavern must be off.
    */
   public async tidyInstallations(): Promise<void> {
-    throw new Error('Not written yet');
+    if (!this.useGit) return;
+    const active = await this.getActiveInstallation();
+    if (!active || active.status !== 'ready' || !this.isRuntimeSlot(active.runtimePath)) return;
+    if (!await pathExists(active.runtimePath)) return;
+    const other = this.otherSlot(active.runtimePath);
+    if (!await pathExists(other)) return;
+    if (await pathExists(join(other, '.git'))) {
+      await this.moveUserFiles(other, active.runtimePath);
+    }
+    if (this.replaced && samePath(this.replaced.previous.runtimePath, other)) {
+      this.replaced = null;
+    }
+    const otherRoot = resolve(other);
+    if (this.ownsRuntimeRoot(otherRoot)) {
+      this.later(async () => {
+        await removeTreeGently(otherRoot);
+      });
+    }
   }
 
   /**
    * Give a profile the frontend the check run already compiled, so the first
    * start of a new version does not compile it again. Best effort.
    */
-  public async handOverCompiled(_dataPath: string): Promise<void> {
-    throw new Error('Not written yet');
+  public async handOverCompiled(dataPath: string): Promise<void> {
+    try {
+      const active = await this.getActiveInstallation();
+      if (!active) return;
+      const stored = join(active.runtimePath, 'node_modules', COMPILED_CACHE_DIR);
+      let entries;
+      try { entries = await readdir(stored, { withFileTypes: true }); } catch (error: unknown) {
+        if (isFileNotFound(error)) return;
+        throw error;
+      }
+      const destination = join(dataPath, '_webpack');
+      await mkdir(destination, { recursive: true });
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const target = join(destination, entry.name);
+        if (await pathExists(target)) continue;
+        const source = join(stored, entry.name);
+        const staging = join(destination, `${entry.name}.tmp-${randomBytes(4).toString('hex')}`);
+        try {
+          await movePath(source, staging);
+          await renameWithRetry(staging, target);
+        } catch (error: unknown) {
+          await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+          throw error;
+        }
+      }
+      await removeDirectory(stored);
+    } catch (error: unknown) {
+      const reason = error instanceof Error ? error.message : 'unknown error';
+      this.logger(`[installer] could not hand over compiled frontend: ${reason}`);
+    }
   }
 
   /** Resolves once the background work queued so far is done. */
@@ -477,22 +547,37 @@ export class RuntimeManager {
     await this.background;
   }
 
+  private runtimeSlots(): readonly [string, string] {
+    return [this.paths.runtime, `${this.paths.runtime}-2`];
+  }
+
+  private isRuntimeSlot(path: string): boolean {
+    if (!this.useGit) return false;
+    return this.runtimeSlots().some((slot) => samePath(path, slot));
+  }
+
+  private otherSlot(current: string): string {
+    const [first, second] = this.runtimeSlots();
+    return samePath(current, first) ? second : first;
+  }
+
   /** Whether `root` is a runtime this manager put there, and so may delete. */
   private ownsRuntimeRoot(root: string): boolean {
-    if (root === resolve(this.paths.runtime)) return true;
+    if (this.useGit && this.isRuntimeSlot(root)) return true;
+    if (samePath(root, this.paths.runtime)) return true;
     const base = resolve(this.paths.profiles);
-    return root !== base && (root.startsWith(`${base}/`) || root.startsWith(`${base}\\`));
+    if (samePath(root, base)) return false;
+    return isInside(root, base);
   }
 
   /** Remove pre-shared-checkout runtime copies after their data has been rebound. */
   public async cleanupLegacyRuntimeCopies(exceptId: string): Promise<void> {
     if (!this.useGit) return;
-    const shared = resolve(this.runtimePathFor(exceptId));
     for (const installation of await this.listInstallations()) {
       const candidate = resolve(installation.runtimePath);
-      if (installation.id === exceptId || candidate === shared) continue;
+      if (installation.id === exceptId || this.isRuntimeSlot(candidate)) continue;
       const parent = resolve(this.paths.profiles, installation.id);
-      if (!candidate.startsWith(`${parent}\\`) && !candidate.startsWith(`${parent}/`)) continue;
+      if (!isInside(candidate, parent) || samePath(candidate, parent)) continue;
       await rm(parent, { recursive: true, force: true });
       await this.upsert({ ...installation, status: 'failed', step: 'Runtime moved to shared checkout', error: 'This legacy runtime copy was removed after switching to the shared Git checkout', updatedAt: this.now().toISOString() });
       this.logger(logEvent('installer.removedLegacyCopy', `[installer] removed legacy runtime copy ${installation.id}`, { id: installation.id }));
@@ -513,20 +598,35 @@ export class RuntimeManager {
    */
   public async removeInstallations(): Promise<void> {
     if (this.inFlightId) throw new RuntimeError('installation_busy', 'An installation is already in progress');
+    await this.background;
+    this.replaced = null;
+    const active = await this.getActiveInstallation();
     const installations = await this.listInstallations();
-    const roots = new Set<string>();
+    const roots: string[] = [];
+    const addRoot = (candidate: string) => {
+      const resolved = resolve(candidate);
+      if (!roots.some((existing) => samePath(existing, resolved))) roots.push(resolved);
+    };
+    if (active) addRoot(active.runtimePath);
     for (const installation of installations) {
-      roots.add(resolve(installation.runtimePath));
+      addRoot(installation.runtimePath);
       // A pre-shared-checkout install kept its runtime under its own folder;
       // that folder is the installation's and goes with it.
-      if (!this.useGit) roots.add(resolve(this.paths.profiles, installation.id));
+      if (!this.useGit) addRoot(join(this.paths.profiles, installation.id));
     }
-    roots.add(resolve(this.runtimePathFor(installations[0]?.id ?? 'runtime')));
+    if (this.useGit) {
+      for (const slot of this.runtimeSlots()) addRoot(slot);
+    } else {
+      addRoot(this.runtimePathFor(installations[0]?.id ?? 'runtime'));
+    }
     for (const root of roots) {
       // Never step outside the runtime's own place, whatever a record claims
       // its runtime path was.
       if (!this.ownsRuntimeRoot(root)) continue;
-      await rm(root, { recursive: true, force: true });
+      if (this.useGit && await pathExists(join(root, '.git'))) {
+        await this.keepUserPlugins(root);
+      }
+      await removeDirectory(root);
     }
     if (this.packDirectory) await removeRuntimePack(this.packDirectory);
     await this.writeInstallations([]);
@@ -538,7 +638,7 @@ export class RuntimeManager {
   public async activateInstallation(id: string): Promise<Installation> {
     const installation = await this.getInstallation(id);
     if (!installation || installation.status !== 'ready') throw new RuntimeError('installation_not_ready', 'The selected SillyTavern installation is not ready');
-    if (this.useGit && resolve(installation.runtimePath) === resolve(this.runtimePathFor(id))) {
+    if (this.useGit && this.isRuntimeSlot(installation.runtimePath)) {
       await rm(installation.markerPath, { force: true });
       await this.prepareGitCheckout(installation.runtimePath, installation.resolvedRef, this.logger, installation.revision);
       await this.installDependenciesIfNeeded(installation.runtimePath, this.logger);
@@ -601,25 +701,57 @@ export class RuntimeManager {
     let finalRoot: string | null = null;
     const previous = await this.getActiveInstallation();
     let checkoutChanged = false;
+    let installBeside = false;
+    let besideRoot: string | null = null;
+    let pastTakeOver = false;
+    this.replaced = null;
     try {
       throwIfCanceled(signal);
       const resolved = await this.resolveSelector(selector);
       await update('queued', 2, logEvent('install.resolved', `Resolved ${resolved.ref}`, { ref: resolved.ref }));
-      await beforeInstall?.((progress, step) => update('queued', progress, step).then(() => undefined));
+      const canBeside = this.useGit
+        && previous !== null
+        && previous.status === 'ready'
+        && this.isRuntimeSlot(previous.runtimePath)
+        && await pathExists(previous.runtimePath);
+      installBeside = canBeside && Boolean(await options.beside?.());
       throwIfCanceled(signal);
+
+      const targetPath = this.useGit
+        ? (installBeside
+          ? this.otherSlot(previous!.runtimePath)
+          : (previous && this.isRuntimeSlot(previous.runtimePath) ? previous.runtimePath : this.paths.runtime))
+        : this.runtimePathFor(id);
+      if (!samePath(targetPath, initial.runtimePath)) {
+        const current = await this.getInstallation(id);
+        if (current) await this.upsert({ ...current, runtimePath: targetPath, markerPath: join(targetPath, MARKER_FILE) });
+      }
+
+      if (!installBeside) {
+        await beforeInstall?.((progress, step) => update('queued', progress, step).then(() => undefined));
+        throwIfCanceled(signal);
+      }
+
       await rm(stagingRoot, { recursive: true, force: true });
       await mkdir(stagingRoot, { recursive: true });
       let extractedPath: string;
       let revision: string | undefined;
       if (this.useGit) {
+        await waitOrAbort(this.background, signal);
+        throwIfCanceled(signal);
+        if (installBeside) {
+          besideRoot = targetPath;
+          if (this.ownsRuntimeRoot(resolve(targetPath))) await removeDirectory(targetPath);
+          throwIfCanceled(signal);
+        } else {
+          checkoutChanged = true;
+          await rm(join(targetPath, MARKER_FILE), { force: true });
+        }
         await update('downloading', 15, logEvent('install.preparingCheckout', `Preparing shared Git checkout for ${resolved.ref}`, { ref: resolved.ref }));
-        const sharedPath = this.runtimePathFor(id);
-        checkoutChanged = true;
-        await rm(join(sharedPath, MARKER_FILE), { force: true });
-        revision = await this.prepareGitCheckout(sharedPath, resolved.ref, (line) => this.logger(`[installer:${id}] ${line}`), undefined, signal);
+        revision = await this.prepareGitCheckout(targetPath, resolved.ref, (line) => this.logger(`[installer:${id}] ${line}`), undefined, signal);
         await update('extracting', 48, logEvent('install.checkedOut', `Checked out ${resolved.ref}`, { ref: resolved.ref }));
-        extractedPath = sharedPath;
-        finalRoot = sharedPath;
+        extractedPath = targetPath;
+        finalRoot = targetPath;
       } else {
         const zipPath = join(stagingRoot, 'source.zip');
         await update('downloading', 5, logEvent('install.downloading', `Downloading ${resolved.ref}`, { ref: resolved.ref }));
@@ -636,15 +768,62 @@ export class RuntimeManager {
       await this.installDependenciesIfNeeded(extractedPath, (line) => this.logger(`[installer:${id}] ${line}`), signal);
       await update('health_check', 90, logEvent('install.checking', 'Checking the installation'));
       throwIfCanceled(signal);
-      await this.healthCheck(extractedPath, (line) => this.logger(`[installer:${id}] ${line}`));
+      await this.healthCheck(extractedPath, (line) => this.logger(`[installer:${id}] ${line}`), signal);
       throwIfCanceled(signal);
+
+      if (installBeside) {
+        await beforeInstall?.((progress, step) => update('health_check', progress, step).then(() => undefined));
+        // Once takeOver returns, SillyTavern is stopped and cancellation no longer applies.
+        pastTakeOver = true;
+        try {
+          await this.moveUserFiles(previous!.runtimePath, targetPath);
+          await this.restoreKeptPlugins(targetPath);
+          const readyStep = logEvent('install.ready', 'Installation ready');
+          const current = await this.getInstallation(id);
+          if (!current) throw new Error('Installation record disappeared');
+          const readyAt = this.now().toISOString();
+          const activated: Installation = {
+            ...current,
+            ...(revision ? { revision } : {}),
+            resolvedRef: resolved.ref,
+            channel: resolved.channel,
+            runtimePath: targetPath,
+            markerPath: join(targetPath, MARKER_FILE),
+            status: 'ready',
+            progress: 100,
+            step: readyStep.message,
+            stepCode: readyStep.code,
+            error: null,
+            activatedAt: readyAt,
+            updatedAt: readyAt,
+          };
+          await this.writeMarker(activated);
+          await this.upsert(activated);
+          await this.writeActiveInstallation(id);
+          this.replaced = { previous: previous!, current: activated };
+          onProgress?.({ status: 'ready', progress: 100, step: readyStep });
+          this.logger(logEvent(readyStep.code, `[installer:${id}] ${readyStep.message}`, readyStep.params));
+          this.logger(logEvent('installer.ready', `[installer:${id}] installation ${resolved.ref} is ready`, { ref: resolved.ref }));
+          this.savePack(activated);
+          return activated;
+        } catch (handoverError: unknown) {
+          await this.moveUserFiles(targetPath, previous!.runtimePath).catch((rollbackError: unknown) => {
+            const reason = rollbackError instanceof Error ? rollbackError.message : 'unknown error';
+            this.logger(logEvent('installer.rollbackFailed', `[installer] rollback failed: ${reason}`, { reason }));
+          });
+          await this.writeActiveInstallation(previous!.id).catch(() => undefined);
+          throw handoverError;
+        }
+      }
+
       if (!this.useGit) {
         finalRoot = this.runtimePathFor(id);
         await mkdir(join(this.paths.profiles, id), { recursive: true });
         await rm(finalRoot, { recursive: true, force: true });
         await rename(extractedPath, finalRoot);
       }
-      const installedRoot = finalRoot ?? this.runtimePathFor(id);
+      const installedRoot = finalRoot ?? targetPath;
+      if (this.useGit) await this.restoreKeptPlugins(installedRoot);
       const ready = await update('ready', 100, logEvent('install.ready', 'Installation ready'));
       const activated = { ...ready, ...(revision ? { revision } : {}), resolvedRef: resolved.ref, channel: resolved.channel, runtimePath: installedRoot, markerPath: join(installedRoot, MARKER_FILE), activatedAt: this.now().toISOString(), updatedAt: this.now().toISOString() } satisfies Installation;
       await this.writeMarker(activated);
@@ -665,8 +844,8 @@ export class RuntimeManager {
        * previous installation, that one is put back instead and its files are
        * not this attempt's to remove.
        */
-      if (error instanceof RuntimeError && error.code === INSTALL_CANCELED) {
-        const stopped = await this.cleanUpCanceledInstall(id, previous, checkoutChanged);
+      if (!pastTakeOver && error instanceof RuntimeError && error.code === INSTALL_CANCELED) {
+        const stopped = await this.cleanUpCanceledInstall(id, previous, checkoutChanged, besideRoot);
         await rm(stagingRoot, { recursive: true, force: true });
         return stopped;
       }
@@ -674,8 +853,11 @@ export class RuntimeManager {
       // Only a refusal this manager wrote carries a code. A line from git or
       // npm is that program's own words and is shown as it arrived.
       const failed = await update('failed', 100, logEvent('install.failed', 'Installation failed'), message, error instanceof RuntimeError ? error.code : undefined);
-      if (finalRoot && !this.useGit) await rm(finalRoot, { recursive: true, force: true });
-      if (checkoutChanged && previous) {
+      if (besideRoot && this.ownsRuntimeRoot(resolve(besideRoot))) {
+        await removeDirectory(besideRoot).catch(() => undefined);
+      } else if (finalRoot && !this.useGit) {
+        await rm(finalRoot, { recursive: true, force: true });
+      } else if (checkoutChanged && previous) {
         try { await this.activateInstallation(previous.id); this.logger(logEvent('installer.previousRestored', '[installer] previous runtime restored')); }
         catch (rollbackError: unknown) { const reason = rollbackError instanceof Error ? rollbackError.message : 'unknown error'; this.logger(logEvent('installer.rollbackFailed', `[installer] rollback failed: ${reason}`, { reason })); }
       }
@@ -695,17 +877,23 @@ export class RuntimeManager {
    * dependencies, because a node_modules killed partway through is worse than
    * none at all: it looks installed and is not.
    */
-  private async cleanUpCanceledInstall(id: string, previous: Installation | null, checkoutChanged: boolean): Promise<Installation> {
+  private async cleanUpCanceledInstall(id: string, previous: Installation | null, checkoutChanged: boolean, besideRoot: string | null): Promise<Installation> {
     const record = await this.getInstallation(id);
     const now = this.now().toISOString();
-    if (!previous && checkoutChanged) {
-      const root = resolve(this.runtimePathFor(id));
+    if (besideRoot) {
+      const root = resolve(besideRoot);
       if (this.ownsRuntimeRoot(root)) {
-        await rm(root, { recursive: true, force: true });
+        await removeDirectory(root).catch(() => undefined);
+        this.logger(logEvent('installer.canceledCleanup', `[installer:${id}] the stopped installation was removed`, { id }));
+      }
+    } else if (!previous && checkoutChanged) {
+      const root = resolve(record?.runtimePath ?? this.runtimePathFor(id));
+      if (this.ownsRuntimeRoot(root)) {
+        await removeDirectory(root).catch(() => undefined);
         this.logger(logEvent('installer.canceledCleanup', `[installer:${id}] the stopped installation was removed`, { id }));
       }
       await rm(join(this.paths.state, ACTIVE_FILE), { force: true });
-    } else if (previous) {
+    } else if (previous && checkoutChanged) {
       try { await this.activateInstallation(previous.id); this.logger(logEvent('installer.previousRestored', '[installer] previous runtime restored')); }
       catch (error: unknown) { const reason = error instanceof Error ? error.message : 'unknown error'; this.logger(logEvent('installer.rollbackFailed', `[installer] rollback failed: ${reason}`, { reason })); }
     }
@@ -714,6 +902,47 @@ export class RuntimeManager {
     await this.writeInstallations(remaining);
     this.logger(logEvent('installer.canceled', `[installer:${id}] the installation was stopped`, { id }));
     return { ...(record ?? {} as Installation), id, status: 'failed', progress: 0, step: 'Installation stopped', stepCode: 'install.canceled', error: null, errorCode: INSTALL_CANCELED, updatedAt: now };
+  }
+
+  /**
+   * Move untracked user files kept beside SillyTavern's code (plugins,
+   * third-party extensions, custom files) from `fromRoot` to `toRoot`.
+   * Idempotent and works in both directions.
+   */
+  private async moveUserFiles(fromRoot: string, toRoot: string): Promise<void> {
+    if (!await pathExists(join(fromRoot, '.git')) || !await pathExists(toRoot)) return;
+    // HEAD is written last. Without it the checkout was cut short, and Git would
+    // list SillyTavern's own half-written code as the user's files.
+    if (!await hasCommit(this.gitCommand, fromRoot, 'HEAD')) return;
+    const entries = await listUntrackedEntries(this.gitCommand, fromRoot);
+    for (const raw of entries) {
+      if (isIgnoredUntracked(raw)) continue;
+      const normalized = raw.replace(/\/+$/u, '');
+      await moveMissing(join(fromRoot, normalized), join(toRoot, normalized));
+    }
+  }
+
+  /** Save untracked server plugins before uninstalling a Git runtime. */
+  private async keepUserPlugins(runtimePath: string): Promise<void> {
+    const keptDir = join(this.paths.profiles, KEPT_PLUGINS_DIR);
+    const entries = await listUntrackedEntries(this.gitCommand, runtimePath);
+    for (const raw of entries) {
+      const normalized = raw.replace(/\/+$/u, '');
+      if (normalized === 'plugins') {
+        await moveMissing(join(runtimePath, 'plugins'), keptDir);
+      } else if (normalized.startsWith('plugins/')) {
+        const rel = normalized.slice('plugins/'.length);
+        if (!rel) continue;
+        await moveMissing(join(runtimePath, normalized), join(keptDir, rel));
+      }
+    }
+  }
+
+  /** Restore server plugins kept across an uninstall, without overwriting anything already there. */
+  private async restoreKeptPlugins(runtimePath: string): Promise<void> {
+    const keptDir = join(this.paths.profiles, KEPT_PLUGINS_DIR);
+    if (!await pathExists(keptDir)) return;
+    await moveMissing(keptDir, join(runtimePath, 'plugins'));
   }
 
   private runtimePathFor(id: string): string {
@@ -755,10 +984,10 @@ export class RuntimeManager {
     if (!await pathExists(gitDir)) {
       await mkdir(runtimePath, { recursive: true });
       if ((await readdir(runtimePath)).length > 0) throw new RuntimeError('runtime_not_managed', 'The shared runtime directory is not empty and is not a Git checkout');
-      await runGit(this.gitCommand, ['init', runtimePath], onLine);
-      await runGit(this.gitCommand, ['-C', runtimePath, 'remote', 'add', 'origin', this.repositoryUrl], onLine);
+      await runGit(this.gitCommand, ['init', runtimePath], onLine, signal);
+      await runGit(this.gitCommand, ['-C', runtimePath, 'remote', 'add', 'origin', this.repositoryUrl], onLine, signal);
     }
-    const top = await runGit(this.gitCommand, ['-C', runtimePath, 'rev-parse', '--show-toplevel'], () => undefined);
+    const top = await runGit(this.gitCommand, ['-C', runtimePath, 'rev-parse', '--show-toplevel'], () => undefined, signal);
     const [checkoutRoot, managedRoot] = await Promise.all([realpath(top.trim()), realpath(runtimePath)]);
     const sameRoot = process.platform === 'win32'
       ? checkoutRoot.toLowerCase() === managedRoot.toLowerCase()
@@ -770,16 +999,27 @@ export class RuntimeManager {
     // A pinned revision is only as good as the checkout holding it. One built
     // again on an empty disk has none, so the revision is fetched by itself,
     // and when the remote will not hand it over the ref is fetched instead.
-    if (revision && !await hasCommit(this.gitCommand, runtimePath, revision)) {
+    if (revision && !await hasCommit(this.gitCommand, runtimePath, revision, signal)) {
       onLine(`Fetching ${revision.slice(0, 12)}`);
-      await runGit(this.gitCommand, ['-C', runtimePath, 'fetch', '--depth=1', '--no-tags', 'origin', revision], onLine).catch(() => undefined);
-      if (!await hasCommit(this.gitCommand, runtimePath, revision)) revision = undefined;
+      await runGit(this.gitCommand, ['-C', runtimePath, 'fetch', '--depth=1', '--no-tags', 'origin', revision], onLine, signal).catch((error: unknown) => {
+        if (signal?.aborted) throw error;
+        return undefined;
+      });
+      if (!await hasCommit(this.gitCommand, runtimePath, revision, signal)) revision = undefined;
     }
-    if (!revision && !moving) revision = await runGit(this.gitCommand, ['-C', runtimePath, 'rev-parse', '--verify', `${localRef}^{commit}`], () => undefined).then((value) => value.trim()).catch(() => undefined);
+    if (!revision && !moving) {
+      revision = await runGit(this.gitCommand, ['-C', runtimePath, 'rev-parse', '--verify', `${localRef}^{commit}`], () => undefined, signal)
+        .then((value) => value.trim())
+        .catch((error: unknown) => {
+          if (signal?.aborted) throw error;
+          return undefined;
+        });
+    }
     if (!revision) {
       onLine(`Fetching ${ref}`);
       let failure: unknown;
       for (const attempt of gitFetchAttempts(runtimePath, moving ? 'heads' : 'tags', ref, localRef)) {
+        throwIfCanceled(signal);
         if (attempt.note) {
           // An interrupted or refused fetch leaves a half-written packfile
           // behind. Remove only Git's temporary pack files; the objects that
@@ -787,17 +1027,20 @@ export class RuntimeManager {
           onLine(attempt.note);
           await removeTemporaryGitPacks(runtimePath);
         }
-        try { await runGit(this.gitCommand, attempt.args, onLine); failure = undefined; break; }
-        catch (error: unknown) { failure ??= error; }
+        try { await runGit(this.gitCommand, attempt.args, onLine, signal); failure = undefined; break; }
+        catch (error: unknown) {
+          if (signal?.aborted) throw error;
+          failure ??= error;
+        }
       }
       // The first failure is the one that says what went wrong; a later attempt
       // only ever reports that the same fetch failed again.
       if (failure !== undefined) throw failure;
-      revision = (await runGit(this.gitCommand, ['-C', runtimePath, 'rev-parse', '--verify', `${localRef}^{commit}`], () => undefined)).trim();
+      revision = (await runGit(this.gitCommand, ['-C', runtimePath, 'rev-parse', '--verify', `${localRef}^{commit}`], () => undefined, signal)).trim();
     } else onLine(`Using cached source ${ref}`);
     if (!/^[a-f0-9]{40,64}$/u.test(revision)) throw new RuntimeError('invalid_revision', 'Git returned an invalid revision');
-    await runGit(this.gitCommand, ['-C', runtimePath, 'clean', '-fd', '-e', 'node_modules', '-e', 'public', '-e', 'data', '-e', 'backups', '-e', 'thumbnails', '-e', 'vectors', '-e', 'secrets.json', '-e', 'config.conf'], onLine);
-    await runGit(this.gitCommand, ['-C', runtimePath, 'checkout', '--force', '--detach', revision], onLine);
+    await runGit(this.gitCommand, ['-C', runtimePath, 'clean', '-fd', '-e', 'node_modules', '-e', 'public', '-e', 'data', '-e', 'backups', '-e', 'thumbnails', '-e', 'vectors', '-e', 'secrets.json', '-e', 'config.conf'], onLine, signal);
+    await runGit(this.gitCommand, ['-C', runtimePath, 'checkout', '--force', '--detach', revision], onLine, signal);
     return revision;
   }
 
@@ -909,15 +1152,17 @@ function throwIfCanceled(signal?: AbortSignal): void {
 async function probeRuntime(
   runtimePath: string,
   timeoutMs: number,
-  port = DEFAULT_SILLYTAVERN_PORT,
   onLine?: (line: string) => void,
+  signal?: AbortSignal,
 ): Promise<void> {
+  throwIfCanceled(signal);
   let packageJson: unknown;
   try { packageJson = JSON.parse(await readFile(join(runtimePath, 'package.json'), 'utf8')); } catch { throw new RuntimeError('health_check_failed', 'The installation does not contain a valid package.json'); }
   if (!isRecord(packageJson) || packageJson.name !== 'sillytavern' || !isRecord(packageJson.scripts) || typeof packageJson.scripts.start !== 'string') {
     throw new RuntimeError('health_check_failed', 'The SillyTavern start script is missing');
   }
-  await assertPortAvailable(port);
+  const port = await findFreePort();
+  throwIfCanceled(signal);
   const supportsDataRoot = (await readFile(join(runtimePath, 'server.js'), 'utf8')).includes('dataRoot');
   const dataRoot = supportsDataRoot ? join(tmpdir(), 'sillytavern-manager-health', randomUUID()) : null;
   if (dataRoot) await mkdir(dataRoot, { recursive: true });
@@ -940,41 +1185,132 @@ async function probeRuntime(
   child.stderr?.setEncoding('utf8');
   child.stdout?.on('data', appendOutput);
   child.stderr?.on('data', appendOutput);
+  let killing: Promise<void> | null = null;
+  const onAbort = () => { killing ??= killProcessTree(child); };
+  signal?.addEventListener('abort', onAbort, { once: true });
+  if (signal?.aborted) onAbort();
   try {
-    await waitForHttp(`http://127.0.0.1:${port}/`, child, timeoutMs, () => output);
-  } finally {
+    await waitForHttp(`http://127.0.0.1:${port}/`, child, timeoutMs, () => output, signal);
     await stopChild(child);
-    if (dataRoot) await rm(dataRoot, { recursive: true, force: true });
+    if (dataRoot && !signal?.aborted) {
+      await preserveCompiled(join(dataRoot, '_webpack'), join(runtimePath, 'node_modules', COMPILED_CACHE_DIR), onLine);
+    }
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+    if (killing) await killing;
+    await stopChild(child);
+    if (dataRoot) await removeDirectory(dataRoot).catch(() => undefined);
   }
 }
 
-async function assertPortAvailable(port: number): Promise<void> {
-  await new Promise<void>((resolvePromise, reject) => {
+async function findFreePort(): Promise<number> {
+  return new Promise<number>((resolvePromise, reject) => {
     const probe = createProbeServer();
-    probe.once('error', () => { probe.close(); reject(new RuntimeError('health_check_failed', `Port ${port} is already in use`)); });
-    probe.listen(port, '127.0.0.1', () => probe.close(() => resolvePromise()));
+    probe.once('error', () => { probe.close(); reject(new RuntimeError('health_check_failed', 'Could not allocate a free port for the health check')); });
+    probe.listen(0, '127.0.0.1', () => {
+      const address = probe.address();
+      if (!address || typeof address === 'string') { probe.close(); reject(new RuntimeError('health_check_failed', 'Could not allocate a free port for the health check')); return; }
+      const port = address.port;
+      probe.close((error) => error ? reject(error) : resolvePromise(port));
+    });
   });
 }
 
-async function waitForHttp(url: string, child: ChildProcess, timeoutMs: number, getOutput: () => string[]): Promise<void> {
+async function waitForHttp(url: string, child: ChildProcess, timeoutMs: number, getOutput: () => string[], signal?: AbortSignal): Promise<void> {
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
+    throwIfCanceled(signal);
     if (child.exitCode !== null) {
+      if (signal?.aborted) throw canceled();
       const details = getOutput().slice(-8).join(' | ');
       throw new RuntimeError('health_check_failed', details.length > 0 ? `SillyTavern exited during the health check: ${details}` : 'SillyTavern exited during the health check');
     }
-    try { const response = await fetch(url); if (response.ok) return; } catch { /* startup is still in progress */ }
-    await new Promise((resolvePromise) => setTimeout(resolvePromise, 250));
+    try {
+      const response = await fetch(url, signal ? { signal } : undefined);
+      if (response.ok) return;
+    } catch {
+      if (signal?.aborted) throw canceled();
+      /* startup is still in progress */
+    }
+    await sleepWithAbort(250, signal);
   }
+  throwIfCanceled(signal);
   const details = getOutput().slice(-8).join(' | ');
   throw new RuntimeError('health_check_failed', details.length > 0 ? `SillyTavern did not become ready in time: ${details}` : 'SillyTavern did not become ready in time');
 }
 
+async function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  throwIfCanceled(signal);
+  await new Promise<void>((resolvePromise, reject) => {
+    const onAbort = () => { clearTimeout(timer); reject(canceled()); };
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolvePromise(); }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function waitOrAbort(pending: Promise<void>, signal?: AbortSignal): Promise<void> {
+  throwIfCanceled(signal);
+  if (!signal) { await pending; return; }
+  await new Promise<void>((resolvePromise, reject) => {
+    const onAbort = () => reject(canceled());
+    signal.addEventListener('abort', onAbort, { once: true });
+    pending.then(
+      () => { signal.removeEventListener('abort', onAbort); resolvePromise(); },
+      (error: unknown) => { signal.removeEventListener('abort', onAbort); reject(error); },
+    );
+  });
+}
+
+async function killProcessTree(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null) return;
+  if (process.platform === 'win32' && child.pid !== undefined) {
+    // On Windows, shell-spawned commands (npm) run under cmd.exe; killing only
+    // the shell PID leaves child node processes alive holding file handles.
+    await new Promise<void>((resolvePromise) => {
+      const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+      killer.once('error', () => { try { child.kill(); } catch { /* already gone */ } resolvePromise(); });
+      killer.once('close', () => resolvePromise());
+    });
+    return;
+  }
+  try { child.kill('SIGTERM'); } catch { /* already gone */ }
+  await new Promise<void>((resolvePromise) => {
+    if (child.exitCode !== null) { resolvePromise(); return; }
+    const timer = setTimeout(resolvePromise, 2_000);
+    child.once('exit', () => { clearTimeout(timer); resolvePromise(); });
+  });
+  if (child.exitCode === null) {
+    try { child.kill('SIGKILL'); } catch { /* already gone */ }
+  }
+}
+
 async function stopChild(child: ChildProcess): Promise<void> {
   if (child.exitCode !== null) return;
-  child.kill('SIGTERM');
-  await new Promise<void>((resolvePromise) => { const timer = setTimeout(resolvePromise, 2_000); child.once('exit', () => { clearTimeout(timer); resolvePromise(); }); });
-  if (child.exitCode === null) child.kill('SIGKILL');
+  const exited = new Promise<void>((resolvePromise) => {
+    if (child.exitCode !== null) { resolvePromise(); return; }
+    const timer = setTimeout(resolvePromise, 2_000);
+    child.once('exit', () => { clearTimeout(timer); resolvePromise(); });
+  });
+  await killProcessTree(child);
+  await exited;
+}
+
+/** Save `_webpack` from the check run into `node_modules/.stm-webpack` for handover. */
+async function preserveCompiled(source: string, destination: string, onLine?: (line: string) => void): Promise<void> {
+  try {
+    let entries;
+    try { entries = await readdir(source); } catch (error: unknown) {
+      if (isFileNotFound(error)) return;
+      throw error;
+    }
+    if (entries.length === 0) return;
+    await mkdir(dirname(destination), { recursive: true });
+    await removeDirectory(destination);
+    await movePath(source, destination);
+  } catch (error: unknown) {
+    const reason = error instanceof Error ? error.message : 'unknown error';
+    onLine?.(`could not keep compiled frontend from health check: ${reason}`);
+  }
 }
 
 export interface GitFetchAttempt {
@@ -1046,6 +1382,7 @@ export function npmInvocation(npmCommand: string, args: readonly string[], env: 
 }
 
 async function spawnNpmInstall(runtimePath: string, npmCommand: string, cacheDirectory: string, onLine: (line: string) => void, signal?: AbortSignal): Promise<void> {
+  throwIfCanceled(signal);
   await new Promise<void>((resolvePromise, reject) => {
     const invocation = npmInvocation(npmCommand, ['install', '--omit=dev', '--no-audit', '--no-fund', '--prefer-offline', '--progress=false']);
     const child = spawn(invocation.command, invocation.args, {
@@ -1053,9 +1390,6 @@ async function spawnNpmInstall(runtimePath: string, npmCommand: string, cacheDir
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       shell: invocation.shell,
-      // Node kills the child when this fires, which is the whole of what
-      // stopping an install means while npm is the thing taking the minutes.
-      ...(signal ? { signal } : {}),
       env: {
         ...process.env,
         npm_config_cache: cacheDirectory,
@@ -1063,6 +1397,11 @@ async function spawnNpmInstall(runtimePath: string, npmCommand: string, cacheDir
         TMPDIR: cacheDirectory,
       },
     });
+    let killing: Promise<void> | null = null;
+    const onAbort = () => { killing ??= killProcessTree(child); };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+    const cleanup = () => { signal?.removeEventListener('abort', onAbort); };
     const consume = (stream: NodeJS.ReadableStream) => {
       let pending = '';
       stream.setEncoding('utf8');
@@ -1070,10 +1409,16 @@ async function spawnNpmInstall(runtimePath: string, npmCommand: string, cacheDir
       stream.on('end', () => { if (pending.trim()) onLine(pending.replace(/\u001b\[[0-?]*[ -\/]*[@-~]/gu, '')); });
     };
     consume(child.stdout); consume(child.stderr);
-    // An abort arrives here as the spawn's own AbortError. It is not npm
-    // failing, and must not be reported as one.
-    child.once('error', (error) => reject(signal?.aborted ? canceled() : new RuntimeError('npm_failed', `Could not start npm: ${error.message}`)));
-    child.once('close', (code) => code === 0 ? resolvePromise() : reject(signal?.aborted ? canceled() : new RuntimeError('npm_failed', `npm install exited with code ${code ?? 'unknown'}`)));
+    child.once('error', (error) => { cleanup(); reject(signal?.aborted ? canceled() : new RuntimeError('npm_failed', `Could not start npm: ${error.message}`)); });
+    child.once('close', (code) => {
+      cleanup();
+      const finish = () => {
+        if (signal?.aborted) reject(canceled());
+        else if (code === 0) resolvePromise();
+        else reject(new RuntimeError('npm_failed', `npm install exited with code ${code ?? 'unknown'}`));
+      };
+      if (killing) void killing.finally(finish); else finish();
+    });
   });
 }
 
@@ -1119,7 +1464,12 @@ async function runGit(gitCommand: string, args: readonly string[], onLine: (line
   throwIfCanceled(signal);
   return new Promise<string>((resolvePromise, reject) => {
     let output = '';
-    const child = spawn(gitCommand, [...args], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, ...(signal ? { signal } : {}) });
+    const child = spawn(gitCommand, [...args], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let killing: Promise<void> | null = null;
+    const onAbort = () => { killing ??= killProcessTree(child); };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+    const cleanup = () => { signal?.removeEventListener('abort', onAbort); };
     child.stdout.on('data', (chunk: Buffer | string) => { output = (output + chunk.toString()).slice(-16_384); });
     const consume = (stream: NodeJS.ReadableStream) => {
       let pending = '';
@@ -1128,9 +1478,120 @@ async function runGit(gitCommand: string, args: readonly string[], onLine: (line
       stream.on('end', () => { if (pending.trim()) onLine(pending.replace(/\u001b\[[0-?]*[ -\/]*[@-~]/gu, '')); });
     };
     consume(child.stdout); consume(child.stderr);
-    child.once('error', (error) => reject(signal?.aborted ? canceled() : new RuntimeError('git_failed', `Could not start git: ${error.message}`)));
-    child.once('close', (code) => code === 0 ? resolvePromise(output) : reject(signal?.aborted ? canceled() : new RuntimeError('git_failed', `git command exited with code ${code ?? 'unknown'}`)));
+    child.once('error', (error) => { cleanup(); reject(signal?.aborted ? canceled() : new RuntimeError('git_failed', `Could not start git: ${error.message}`)); });
+    child.once('close', (code) => {
+      cleanup();
+      const finish = () => {
+        if (signal?.aborted) reject(canceled());
+        else if (code === 0) resolvePromise(output);
+        else reject(new RuntimeError('git_failed', `git command exited with code ${code ?? 'unknown'}`));
+      };
+      if (killing) void killing.finally(finish); else finish();
+    });
   });
+}
+
+/**
+ * List untracked files and directories in a Git checkout, including ones
+ * matched by `.gitignore` (no `--exclude-standard`), without path quoting or
+ * truncation.
+ */
+async function listUntrackedEntries(gitCommand: string, runtimePath: string): Promise<string[]> {
+  return new Promise<string[]>((resolvePromise, reject) => {
+    const chunks: Buffer[] = [];
+    let stderr = '';
+    const child = spawn(gitCommand, ['-C', runtimePath, 'ls-files', '--others', '--directory', '-z'], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    child.stdout.on('data', (chunk: Buffer) => { chunks.push(chunk); });
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-2048); });
+    child.once('error', (error) => reject(new RuntimeError('git_failed', `Could not start git: ${error.message}`)));
+    child.once('close', (code) => {
+      if (code !== 0) { reject(new RuntimeError('git_failed', `git ls-files exited with code ${code ?? 'unknown'}${stderr.trim() ? `: ${stderr.trim()}` : ''}`)); return; }
+      const raw = Buffer.concat(chunks).toString('utf8');
+      resolvePromise(raw.split('\0').filter((entry) => entry.length > 0));
+    });
+  });
+}
+
+function isIgnoredUntracked(entry: string): boolean {
+  const normalized = entry.replace(/\/+$/u, '');
+  return normalized.length === 0
+    || normalized === 'node_modules'
+    || normalized.startsWith('node_modules/')
+    || normalized === MARKER_FILE
+    || normalized === `${MARKER_FILE}.tmp`
+    || normalized === '.git'
+    || normalized.startsWith('.git/');
+}
+
+const RETRYABLE_MOVE_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+
+async function renameWithRetry(src: string, dest: string): Promise<void> {
+  const delays = [50, 150, 300, 500];
+  for (let attempt = 0; attempt <= delays.length; attempt += 1) {
+    try {
+      await rename(src, dest);
+      return;
+    } catch (error: unknown) {
+      const code = isRecord(error) && typeof error.code === 'string' ? error.code : '';
+      if (RETRYABLE_MOVE_CODES.has(code) && attempt < delays.length) {
+        await new Promise((done) => setTimeout(done, delays[attempt]));
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
+async function movePath(src: string, dest: string): Promise<void> {
+  await mkdir(dirname(dest), { recursive: true });
+  try {
+    await renameWithRetry(src, dest);
+    return;
+  } catch (error: unknown) {
+    const code = isRecord(error) && typeof error.code === 'string' ? error.code : '';
+    if (code !== 'EXDEV' && !RETRYABLE_MOVE_CODES.has(code)) throw error;
+  }
+  const staging = `${dest}.tmp-${randomBytes(4).toString('hex')}`;
+  try {
+    await cp(src, staging, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true });
+    await renameWithRetry(staging, dest);
+  } catch (error: unknown) {
+    await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
+  }
+  await removeDirectory(src);
+}
+
+/**
+ * Move `src` to `dest` when `dest` does not exist; when both are directories,
+ * move only the missing children recursively and remove `src` if emptied.
+ */
+async function moveMissing(src: string, dest: string): Promise<void> {
+  let srcStat;
+  try { srcStat = await lstat(src); } catch (error: unknown) {
+    if (isFileNotFound(error)) return;
+    throw error;
+  }
+  let destStat = null;
+  try { destStat = await lstat(dest); } catch (error: unknown) {
+    if (!isFileNotFound(error)) throw error;
+  }
+  if (destStat === null) {
+    await movePath(src, dest);
+    return;
+  }
+  if (srcStat.isDirectory() && destStat.isDirectory()) {
+    const children = await readdir(src);
+    for (const child of children) {
+      await moveMissing(join(src, child), join(dest, child));
+    }
+    await rmdir(src).catch(() => undefined);
+  }
+}
+
+async function removeDirectory(path: string): Promise<void> {
+  await rm(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 export async function extractZipSafely(zipPath: string, destination: string, onProgress?: (progress: number) => void, signal?: AbortSignal): Promise<void> {
@@ -1263,14 +1724,26 @@ async function pathExists(path: string): Promise<boolean> {
   try { await stat(path); return true; } catch (error: unknown) { return isFileNotFound(error) ? false : Promise.reject(error); }
 }
 
-async function hasCommit(gitCommand: string, runtimePath: string, revision: string): Promise<boolean> {
-  return runGit(gitCommand, ['-C', runtimePath, 'cat-file', '-e', `${revision}^{commit}`], () => undefined).then(() => true, () => false);
+async function hasCommit(gitCommand: string, runtimePath: string, revision: string, signal?: AbortSignal): Promise<boolean> {
+  return runGit(gitCommand, ['-C', runtimePath, 'cat-file', '-e', `${revision}^{commit}`], () => undefined, signal).then(
+    () => true,
+    (error: unknown) => {
+      if (signal?.aborted) throw error;
+      return false;
+    },
+  );
+}
+
+function samePath(left: string, right: string): boolean {
+  const a = resolve(left);
+  const b = resolve(right);
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
 /** Whether `path` is `parent` or somewhere inside it. */
 function isInside(path: string, parent: string): boolean {
-  const child = resolve(path);
-  const base = resolve(parent);
+  const child = process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path);
+  const base = process.platform === 'win32' ? resolve(parent).toLowerCase() : resolve(parent);
   return child === base || child.startsWith(`${base}/`) || child.startsWith(`${base}\\`);
 }
 
