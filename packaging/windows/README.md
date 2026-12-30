@@ -13,8 +13,8 @@ the background without a console window.
   in its user agent and `window.STMApp` injected for native backup zip imports,
   SillyTavern window management, and 1-click in-app updates. Closing the window
   (`X`) hides it to the Windows system tray so SillyTavern and the Cloudflare
-  tunnel keep running; choosing **Quit** in the tray menu shuts everything down
-  cleanly.
+  tunnel keep running; choosing **Quit SillyTavern Manager** in the tray menu
+  shuts everything down cleanly.
 - **Process lifecycle (`ManagerProcess.cs`)**:
   Runs the bundled `resources/runtime/node.exe` with `CreateNoWindow = true` and
   prepends `resources/runtime` and `resources/git/cmd` to `PATH`. Stopping sends
