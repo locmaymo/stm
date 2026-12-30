@@ -1,31 +1,10 @@
 import type { ManagerRelease } from '../../../packages/contracts/src/index.js';
-
-/** Where the dismissal is remembered, per browser. */
-const SEEN_KEY = 'stm-update-seen';
 /** The same, for the manager's own releases, which are a different question. */
 const MANAGER_SEEN_KEY = 'stm-manager-update-seen';
 
 type UpdateStorage = Pick<Storage, 'getItem' | 'setItem'>;
 
 export { availableUpdate, type AvailableUpdate } from '../../../packages/contracts/src/index.js';
-
-export function readDismissedUpdate(storage?: UpdateStorage): string | null {
-  try {
-    return storage?.getItem(SEEN_KEY) ?? null;
-  } catch {
-    return null;
-  }
-}
-
-export function saveDismissedUpdate(ref: string, storage?: UpdateStorage): void {
-  try {
-    storage?.setItem(SEEN_KEY, ref);
-  } catch {
-    // Without storage the notice comes back next time, which is the safe way
-    // round: a reminder nobody wanted beats a release nobody heard about.
-  }
-}
-
 /**
  * Whether to show what the server found out about the manager's own version.
  *

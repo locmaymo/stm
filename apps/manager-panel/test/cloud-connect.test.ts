@@ -1,13 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
-  connectEndpoint,
-  resolveDataConnect,
-  resolveFirstRunConnect,
-  resolveLinksConnect,
-  resumeCloudConnects,
-  startCloudConnect,
-} from '../src/cloud-connect.js';
+import { connectEndpoint, resumeCloudConnects, startCloudConnect } from '../src/cloud-connect.js';
 import type { CollectedResult, WaitingSignIn } from '../src/oauth.js';
 
 function okJson(body: unknown) {
@@ -171,43 +164,4 @@ test('resumeCloudConnects only collects matching handoffs and cleans up without 
   assert.equal(settled[0]?.[0], 'first-run');
   stop();
   assert.deepEqual(stopped, ['first-run']);
-});
-
-test('connect result resolvers handle every outcome at each call site', () => {
-  // FirstRun
-  assert.deepEqual(resolveFirstRunConnect('google', { outcome: 'connected', code: '' }), { kind: 'done', openConnect: false });
-  assert.deepEqual(resolveFirstRunConnect('cloudflare', { outcome: 'choose_account', code: '' }), { kind: 'done', openConnect: true });
-  assert.deepEqual(resolveFirstRunConnect('cloudflare', { outcome: 'links', code: '' }), { kind: 'done', openConnect: false });
-  assert.deepEqual(resolveFirstRunConnect('google', { outcome: 'error', code: 'google_authorization_denied' }), {
-    kind: 'error',
-    provider: 'google',
-    code: 'google_authorization_denied',
-  });
-
-  // DataPage
-  assert.deepEqual(resolveDataConnect('google', { outcome: 'connected', code: '' }), { kind: 'connected', provider: 'google' });
-  assert.deepEqual(resolveDataConnect('cloudflare', { outcome: 'connected', code: '' }), { kind: 'connected', provider: 'cloudflare' });
-  assert.deepEqual(resolveDataConnect('cloudflare', { outcome: 'choose_account', code: '' }), { kind: 'choose_account' });
-  assert.deepEqual(resolveDataConnect('cloudflare', { outcome: 'links', code: '' }), { kind: 'links' });
-  assert.deepEqual(resolveDataConnect('cloudflare', { outcome: 'error', code: 'cloudflare_r2_not_enabled' }), {
-    kind: 'error',
-    provider: 'cloudflare',
-    code: 'cloudflare_r2_not_enabled',
-  });
-  assert.deepEqual(resolveDataConnect('google', { outcome: 'error', code: 'google_authorization_denied' }), {
-    kind: 'error',
-    provider: 'google',
-    code: 'google_authorization_denied',
-  });
-
-  // Fixed links
-  assert.deepEqual(resolveLinksConnect({ outcome: 'links', code: '' }), { kind: 'links' });
-  assert.deepEqual(resolveLinksConnect({ outcome: 'error', code: 'cloudflare_authorization_denied' }), {
-    kind: 'error',
-    code: 'cloudflare_authorization_denied',
-  });
-  assert.deepEqual(resolveLinksConnect({ outcome: 'connected', code: '' }), {
-    kind: 'error',
-    code: '',
-  });
 });

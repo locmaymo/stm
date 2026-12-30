@@ -145,7 +145,8 @@ test('InstallStage and FailedInstallStage render progress, stop control, and fai
   assert.ok(runningHtml.includes('aria-valuenow="62"'));
   assert.ok(runningHtml.includes(vi('welcome.willOpen')));
   assert.ok(runningHtml.includes(vi('welcome.haveData')));
-  assert.ok(!runningHtml.includes(`>${vi('welcome.stop')}<`));
+  // Its place is held from the start, so nothing moves when it appears.
+  assert.ok(/visibility:hidden[^>]*>[^<]*</u.test(runningHtml));
 
   const slowHtml = renderToStaticMarkup(createElement(InstallStage, {
     t: vi,

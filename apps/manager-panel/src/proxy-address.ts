@@ -155,13 +155,6 @@ export function maskProxy(url: string): string {
     return `${parsed.protocol}//${parsed.username}:•••@${parsed.host}`;
   } catch { return url; }
 }
-
-/** The kind an address names, when it is one of those offered. */
-export function proxySchemeOf(url: string): ProxyScheme | null {
-  const named = /^([a-z0-9]+):\/\//iu.exec(url)?.[1]?.toLowerCase();
-  return PROXY_SCHEMES.find((scheme) => scheme === named) ?? null;
-}
-
 /**
  * The address the console treats the file as holding: none, where all it
  * holds is the example SillyTavern ships.

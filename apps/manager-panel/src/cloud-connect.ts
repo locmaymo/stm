@@ -228,25 +228,6 @@ export function resumeCloudConnects(options: ResumeCloudConnectsOptions): () => 
     for (const stop of stops) stop();
   };
 }
-
-export type FirstRunConnectOutcome =
-  | { readonly kind: 'done'; readonly openConnect: boolean }
-  | { readonly kind: 'error'; readonly provider: CloudProvider; readonly code: string };
-
-/** Decide how the first-run screen reacts to a completed connect handoff. */
-export function resolveFirstRunConnect(
-  provider: CloudProvider,
-  result: Pick<CollectedResult, 'outcome' | 'code'>,
-): FirstRunConnectOutcome {
-  if (result.outcome === 'connected' || result.outcome === 'links') {
-    return { kind: 'done', openConnect: false };
-  }
-  if (result.outcome === 'choose_account') {
-    return { kind: 'done', openConnect: true };
-  }
-  return { kind: 'error', provider, code: result.code };
-}
-
 export type DataConnectOutcome =
   | { readonly kind: 'connected'; readonly provider: CloudProvider }
   | { readonly kind: 'links' }

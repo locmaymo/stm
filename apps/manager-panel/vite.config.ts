@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
-import tailwindcss from '@tailwindcss/vite';
 import { fileURLToPath, URL } from 'node:url';
 
 /**
@@ -17,7 +16,7 @@ const { version } = JSON.parse(readFileSync(fileURLToPath(new URL('../../package
 export default defineConfig({
   root: fileURLToPath(new URL('.', import.meta.url)),
   define: { __STM_VERSION__: JSON.stringify(version) },
-  plugins: [react(), tailwindcss()],
+  plugins: [react()],
   server: {
     port: 5173,
     strictPort: true,

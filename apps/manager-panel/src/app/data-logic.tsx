@@ -15,7 +15,7 @@ import {
 } from '../../../../packages/contracts/src/index.js';
 import { formatRelativeTime, missingFilesView, type MissingFilesView } from '../backup-health.js';
 import type { CloudProvider } from '../cloud-connect.js';
-import { snapshotDeviceLabel } from '../devices.js';
+import { otherDeviceName } from '../devices.js';
 import type { Fail, Translate } from '../i18n.js';
 import type { LocaleCode } from '../preferences.js';
 import { formatKeptTime, formatPointTime, formatSize, localeTagFor } from './data-format.js';
@@ -255,7 +255,7 @@ export function mergeSavedPoints(options: {
     if (matchedDevice) includedDevices.add(matchedDevice.id);
     const owner = matchedDevice
       ? machineName(matchedDevice.label)
-      : ownProfileIds.includes(snapshot.profileId) ? null : snapshotDeviceLabel(snapshot.profileId, { t, ownProfileIds, devices });
+      : ownProfileIds.includes(snapshot.profileId) ? null : otherDeviceName(snapshot.profileId, devices);
     const contents = snapshot.contents ?? matchedDevice?.contents;
     const detail = contents !== undefined
       ? formatChatsPart(contents.chats, locale, t)

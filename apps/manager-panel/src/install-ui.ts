@@ -1,6 +1,5 @@
-import type { StatusTone } from '../../../packages/ui/src/index.js';
 import { translateStep, type Installation, type Job, type MessageParams, type ProcessState } from '../../../packages/contracts/src/index.js';
-import type { Fail, MessageKey, Translate } from './i18n.js';
+import type { Fail, Translate } from './i18n.js';
 
 /** Steps from which stopping an installation is no longer offered. */
 const NON_STOPPABLE_INSTALL_STEPS: ReadonlySet<string> = new Set([
@@ -20,55 +19,6 @@ export interface InstallProgressView {
   readonly stepParams?: MessageParams;
   readonly progress: number;
 }
-
-/** Confirmation copy for installing, updating or reinstalling SillyTavern. */
-export function installConfirmBody(
-  t: Translate,
-  options: { readonly kind: 'install' | 'reinstall'; readonly saving: boolean; readonly installed: boolean },
-): string {
-  if (options.saving) {
-    return t(options.kind === 'reinstall' ? 'console.reinstallConfirmBodySaving' : 'console.installConfirmBodySaving');
-  }
-  if (!options.installed) return t('console.installConfirmBodyFirst');
-  return t(options.kind === 'reinstall' ? 'console.reinstallConfirmBody' : 'console.installConfirmBody');
-}
-
-/**
- * Status pill tone and label for the SillyTavern card.
- *
- * When updating beside a running SillyTavern, the running copy stays up and
- * usable, so the card still reads as Running rather than Installing.
- */
-export function runtimeStatusView(options: {
-  readonly process: Pick<ProcessState, 'status'>;
-  readonly installed: boolean;
-  readonly installingNow: boolean;
-  readonly installFailed: boolean;
-}): { readonly tone: StatusTone; readonly stateKey: MessageKey } {
-  if (options.process.status === 'running') {
-    return { tone: 'online', stateKey: 'console.stateRunning' };
-  }
-  if (options.installingNow) {
-    return { tone: 'working', stateKey: 'console.stateInstalling' };
-  }
-  if (options.installFailed) {
-    return { tone: 'attention', stateKey: 'console.stateInstallFailed' };
-  }
-  if (options.process.status === 'starting') {
-    return { tone: 'working', stateKey: 'console.stateStarting' };
-  }
-  if (options.process.status === 'stopping') {
-    return { tone: 'working', stateKey: 'console.stateStopping' };
-  }
-  if (options.process.status === 'error') {
-    return { tone: 'attention', stateKey: 'console.stateError' };
-  }
-  if (options.installed) {
-    return { tone: 'offline', stateKey: 'console.stateStopped' };
-  }
-  return { tone: 'offline', stateKey: 'console.stateNotInstalled' };
-}
-
 /** Pick the freshest progress snapshot across the installation record and its job. */
 export function activeInstallProgress(active: Installation | undefined, job: Job | null): InstallProgressView | null {
   if (job?.state === 'running') {

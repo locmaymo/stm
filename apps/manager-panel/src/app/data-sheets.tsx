@@ -10,7 +10,7 @@ import {
 } from '../../../../packages/contracts/src/index.js';
 import type { MissingFilesView } from '../backup-health.js';
 import type { CloudProvider } from '../cloud-connect.js';
-import { selectDisconnectView } from '../devices.js';
+import { otherDeviceNames } from '../devices.js';
 import type { Translate } from '../i18n.js';
 import { cloudPlaceName, selectCloudStorageNote } from './data-logic.js';
 import { Button, Field, Options, Row, Sheet, SwitchRow, useTalk, type Option } from './kit.js';
@@ -82,7 +82,7 @@ export function StorageSheet({
       ? t('dataview.disconnectBodyOthers', { names: otherNames.join(', ') })
       : t('dataview.disconnectBody');
     const allowDelete = config.mode === 'google'
-      && selectDisconnectView('google', devices, t).allowDeleteBackups;
+      && otherDeviceNames(devices).length === 0;
 
     ask({
       title: t('dataview.disconnectTitle', { place }),

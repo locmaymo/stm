@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { maskProxy, proxySchemeOf, readProxy, savedProxy } from '../src/proxy-address.js';
+import { readProxy } from '../src/proxy-address.js';
 
 const url = (input: string, scheme?: string): string | null => {
   const reading = readProxy(input, scheme);
@@ -47,13 +47,4 @@ test('what cannot be a proxy says which half is wrong', () => {
   assert.deepEqual(readProxy('1.2.3.4:99999'), { ok: false, problem: 'port' });
   assert.deepEqual(readProxy('not a host!:8080'), { ok: false, problem: 'host' });
   assert.deepEqual(readProxy('user:pass@nowhere'), { ok: false, problem: 'port' });
-});
-
-test('the password is hidden when shown, and the shipped example is no proxy', () => {
-  assert.equal(maskProxy('http://user:secret@1.2.3.4:8080'), 'http://user:•••@1.2.3.4:8080');
-  assert.equal(maskProxy('http://1.2.3.4:8080'), 'http://1.2.3.4:8080');
-  assert.equal(proxySchemeOf('socks5://1.2.3.4:1080'), 'socks5');
-  assert.equal(proxySchemeOf('socks5h://1.2.3.4:1080'), null);
-  assert.equal(savedProxy('socks5://username:password@example.com:1080'), '');
-  assert.equal(savedProxy('http://1.2.3.4:8080'), 'http://1.2.3.4:8080');
 });

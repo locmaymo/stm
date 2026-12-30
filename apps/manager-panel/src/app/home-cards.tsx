@@ -126,19 +126,26 @@ function OperationNotice({ job }: { job: Job }) {
 }
 
 function DeviceAheadNotice({ name, subtitle, device }: { name: string; subtitle: string; device: Extract<HomeNotice, { kind: 'device' }>['device'] }) {
-  const { t } = useManager();
+  const { t, call, refresh } = useManager();
   const { open } = useRestore();
+  const [busy, act] = useAct();
   const title = device.relation === 'both'
     ? t('homeview.deviceBothTitle', { name })
     : t('homeview.deviceAheadTitle', { name });
   return <Notice
     title={title}
     note={subtitle}
-    action={
+    action={<div className="line" style={{ gap: 4 }}>
       <Button tone="go" onClick={() => open({ kind: 'device', device })}>
         {t('homeview.takeDevice')}
       </Button>
-    }
+      <button type="button" className="btn-icon" aria-label={t('homeview.deviceLater')} disabled={busy} onClick={() => act(async () => {
+        await call('POST', `/api/v1/devices/${encodeURIComponent(device.id)}/later`);
+        refresh('health');
+      })}>
+        <Icon name="close" size={20} />
+      </button>
+    </div>}
   />;
 }
 

@@ -1,29 +1,3 @@
-import type { ConfigSettingsInput } from '../../../packages/contracts/src/index.js';
-
-/**
- * How long the settings card waits after a press before saving it.
- *
- * Saving restarts SillyTavern, so the wait is what lets three switches pressed
- * one after another go in one restart rather than three - and short enough
- * that somebody who presses one and leaves has it saved before they are gone.
- */
-export const AUTOSAVE_DELAY_MS = 1200;
-
-/**
- * What the switches say that the file does not, or null when nothing.
- *
- * Only what differs is sent, so a save never writes back a value the file
- * already holds - including one that changed in the file since the card read
- * it, by hand or by another console.
- */
-export function changedSettings(desired: ConfigSettingsInput, saved: ConfigSettingsInput): ConfigSettingsInput | null {
-  const changes: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(desired)) {
-    if (value !== undefined && value !== saved[key as keyof ConfigSettingsInput]) changes[key] = value;
-  }
-  return Object.keys(changes).length > 0 ? changes as ConfigSettingsInput : null;
-}
-
 /**
  * Why this text is not a configuration file, or null when it could be one.
  *

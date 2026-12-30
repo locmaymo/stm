@@ -2,14 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Installation, Job } from '../../../packages/contracts/src/index.js';
 import { failures, logCatalog, translator } from '../src/i18n.js';
-import {
-  activeInstallProgress,
-  installConfirmBody,
-  isInstallStoppable,
-  isInstallWentBack,
-  resolveInstallFailure,
-  runtimeStatusView,
-} from '../src/install-ui.js';
+import { activeInstallProgress, isInstallStoppable, isInstallWentBack, resolveInstallFailure } from '../src/install-ui.js';
 
 const vi = translator('vi');
 const en = translator('en');
@@ -52,64 +45,6 @@ function makeJob(overrides: Partial<Job> = {}): Job {
     ...overrides,
   };
 }
-
-test('installConfirmBody distinguishes normal updates, saver mode and first installs in both locales', () => {
-  const normalInstallVi = installConfirmBody(vi, { kind: 'install', saving: false, installed: true });
-  assert.ok(normalInstallVi.includes('Bạn vẫn dùng SillyTavern được'));
-  assert.ok(normalInstallVi.includes('khởi động lại'));
-  assert.ok(normalInstallVi.includes('Chat và dữ liệu giữ nguyên'));
-
-  const normalReinstallVi = installConfirmBody(vi, { kind: 'reinstall', saving: false, installed: true });
-  assert.ok(normalReinstallVi.includes('Bạn vẫn dùng SillyTavern được'));
-  assert.ok(normalReinstallVi.includes('khởi động lại'));
-
-  const normalInstallEn = installConfirmBody(en, { kind: 'install', saving: false, installed: true });
-  assert.ok(normalInstallEn.includes('keep using SillyTavern'));
-  assert.ok(normalInstallEn.includes('restarts'));
-
-  const normalReinstallEn = installConfirmBody(en, { kind: 'reinstall', saving: false, installed: true });
-  assert.ok(normalReinstallEn.includes('keep using SillyTavern'));
-
-  // Saver mode warns that SillyTavern stops during install instead of promising live use.
-  const savingInstallVi = installConfirmBody(vi, { kind: 'install', saving: true, installed: true });
-  assert.ok(savingInstallVi.includes('SillyTavern sẽ tắt trong lúc cài'));
-  assert.ok(!savingInstallVi.includes('vẫn dùng'));
-
-  const savingReinstallVi = installConfirmBody(vi, { kind: 'reinstall', saving: true, installed: true });
-  assert.ok(savingReinstallVi.includes('SillyTavern sẽ tắt trong lúc cài'));
-  assert.ok(!savingReinstallVi.includes('vẫn dùng'));
-
-  const savingInstallEn = installConfirmBody(en, { kind: 'install', saving: true, installed: true });
-  assert.ok(savingInstallEn.includes('stops during the install'));
-  assert.ok(!savingInstallEn.includes('keep using'));
-
-  // First install does not promise a running copy keeps working.
-  const firstVi = installConfirmBody(vi, { kind: 'install', saving: false, installed: false });
-  assert.ok(!firstVi.includes('vẫn dùng'));
-  const firstEn = installConfirmBody(en, { kind: 'install', saving: false, installed: false });
-  assert.ok(!firstEn.includes('keep using'));
-});
-
-test('runtimeStatusView keeps Running status while updating beside a running SillyTavern', () => {
-  assert.deepEqual(
-    runtimeStatusView({ process: { status: 'running' }, installed: true, installingNow: true, installFailed: false }),
-    { tone: 'online', stateKey: 'console.stateRunning' },
-  );
-  // After an update fails/reverts and the previous version is running, status stays Running.
-  assert.deepEqual(
-    runtimeStatusView({ process: { status: 'running' }, installed: true, installingNow: false, installFailed: true }),
-    { tone: 'online', stateKey: 'console.stateRunning' },
-  );
-  // When SillyTavern is stopped during install (first install, saver mode, or takeover), show Installing.
-  assert.deepEqual(
-    runtimeStatusView({ process: { status: 'stopped' }, installed: true, installingNow: true, installFailed: false }),
-    { tone: 'working', stateKey: 'console.stateInstalling' },
-  );
-  assert.deepEqual(
-    runtimeStatusView({ process: { status: 'stopped' }, installed: false, installingNow: false, installFailed: true }),
-    { tone: 'attention', stateKey: 'console.stateInstallFailed' },
-  );
-});
 
 test('isInstallStoppable allows stopping through install.safetyCopy and hides Stop from job.startingSillyTavern onward', () => {
   assert.equal(isInstallStoppable(undefined), true);

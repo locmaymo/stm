@@ -8,7 +8,7 @@ import {
   type LegalReview, type ManagerRelease, type ManagerUpdateStatus, type OtherDevice,
   type ProcessState, type ProcessStatus, type VersionOption,
 } from '../../../../packages/contracts/src/index.js';
-import { formatRelativeTime, latestBackupAt, selectBackupHealthView } from '../backup-health.js';
+import { formatRelativeTime, latestBackupAt } from '../backup-health.js';
 import type { CloudProvider } from '../cloud-connect.js';
 import { latestProfileChats } from '../devices.js';
 import type { Fail, Translate } from '../i18n.js';
@@ -103,12 +103,11 @@ export function selectBackupRow(
 ): RowSummary | null {
   if (health === null) return null;
   const { t, locale, fail, now } = options;
-  const view = selectBackupHealthView(health, { t, locale, fail, ...(now !== undefined ? { now } : {}) });
   if (health.trouble === null) {
     // The same moment the data page shows. A copy on this very machine is one
     // too, but losing the machine loses it, so it does not read as safe.
     const lastAt = health.cloud.on && health.cloud.lastAt ? health.cloud.lastAt : latestBackupAt(health);
-    if (view?.tone === 'success' && lastAt !== null) {
+    if (lastAt !== null) {
       const when = formatRelativeTime(lastAt, locale, now);
       return health.cloud.on && health.cloud.lastAt
         ? { value: t('homeview.backupOk', { when }), tone: 'ok' }

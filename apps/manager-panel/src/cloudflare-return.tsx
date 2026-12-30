@@ -1,8 +1,9 @@
 import { useEffect } from 'react';
-import { Button } from '../../../packages/ui/src/index.js';
 import { PHONE_APP_RETURN, returnWindowMode, type CloudflareOutcome } from './oauth.js';
 import { translator } from './i18n.js';
 import type { LocaleCode } from './preferences.js';
+import { Mark } from './app/kit.js';
+import './app/app.css';
 
 /**
  * The window a Cloudflare or Google connect came back to, getting out of the way.
@@ -39,26 +40,15 @@ export function CloudflareReturn({ outcome, locale, app = false }: { outcome: Cl
     );
     return () => window.clearTimeout(settled);
   }, [mode]);
-  if (mode === 'androidApp') {
-    return <div className="auth-shell grid content-center justify-items-center gap-4 p-6" role="status">
-      <p className="text-sm text-muted-foreground text-center">
-        {outcome === 'error' ? t('setup.cloudSignInFailed') : t('setup.cloudReturningApp')}
-      </p>
-      <Button asChild size="lg"><a href={PHONE_APP_RETURN}>{t('setup.cloudReturnToApp')}</a></Button>
-    </div>;
-  }
-  if (mode === 'desktopApp') {
-    return <div className="auth-shell" role="status">
-      <p className="text-sm text-muted-foreground text-center">
-        {outcome === 'error' ? t('setup.cloudSignInFailed') : t('setup.cloudDoneDesktopApp')}
-      </p>
-    </div>;
-  }
-  return <div className="auth-shell" role="status">
-    <p className="text-sm text-muted-foreground text-center">
-      {outcome === 'error' ? t('setup.cloudSignInFailed') : t('setup.cloudReturning')}
-      <br />
-      {t('setup.cloudReturningClose')}
-    </p>
-  </div>;
+  const line = outcome === 'error'
+    ? t('setup.cloudSignInFailed')
+    : t(mode === 'androidApp' ? 'setup.cloudReturningApp' : mode === 'desktopApp' ? 'setup.cloudDoneDesktopApp' : 'setup.cloudReturning');
+  return <div className="stm"><div className="stage" role="status">
+    <Mark size={96} />
+    <div className="stage-box center">
+      <p className="mu">{line}</p>
+      {mode === 'popup' ? <p className="mu">{t('setup.cloudReturningClose')}</p> : null}
+      {mode === 'androidApp' ? <a className="btn btn-go btn-full signin-link" href={PHONE_APP_RETURN}>{t('setup.cloudReturnToApp')}</a> : null}
+    </div>
+  </div></div>;
 }
