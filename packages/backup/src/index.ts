@@ -13,6 +13,7 @@ import { createIoLimiter, ioConcurrency, runPooled } from '../../platform/src/in
 import type { PlatformPaths } from '../../platform/src/index.js';
 import { ACCOUNTS_HANDLE, describeContents, OTHER_USERS_PREFIX, parseOtherUserName } from './contents.js';
 import { CaseNameTracker, isCaseInsensitivePlatform, isConfigName, MAX_ARCHIVE_WRAPPER_DEPTH, normalizeSeparators, readArchiveShape, RECOGNIZED_DATA_NAMES } from './shape.js';
+import { dropKeptSwap, exchangeKeptSwap, prepareSwap, readKeptData, settleKeptSwap, type SwapContext } from './swap.js';
 
 export { ACCOUNTS_HANDLE, describeContents, OTHER_USERS_PREFIX, parseOtherUserName } from './contents.js';
 export { isConfigName, MAX_ARCHIVE_WRAPPER_DEPTH, normalizeSeparators, readArchiveShape, RECOGNIZED_DATA_NAMES };
@@ -984,13 +985,29 @@ export class BackupStore {
   }
 
   /** The data the last replace took out of this profile, or null. */
-  public async kept(_profile: Profile): Promise<KeptData | null> { return null; }
+  public async kept(profile: Profile): Promise<KeptData | null> {
+    return await readKeptData(this.swapContext(profile));
+  }
 
   /** Exchange the kept data with what is in use. The caller has stopped SillyTavern. */
-  public async exchangeKept(_profile: Profile): Promise<KeptData> { throw new BackupError('nothing_kept', 'There is no earlier data to put back'); }
+  public async exchangeKept(profile: Profile): Promise<KeptData> {
+    const release = await this.acquireOperation();
+    try {
+      return await exchangeKeptSwap(this.swapContext(profile));
+    } finally {
+      release();
+    }
+  }
 
   /** Delete the kept data; false when there was none. */
-  public async dropKept(_profile: Profile): Promise<boolean> { return false; }
+  public async dropKept(profile: Profile): Promise<boolean> {
+    const release = await this.acquireOperation();
+    try {
+      return await dropKeptSwap(this.swapContext(profile));
+    } finally {
+      release();
+    }
+  }
 
   /**
    * Finish what a stopped manager left halfway, before SillyTavern starts.
@@ -998,7 +1015,24 @@ export class BackupStore {
    * `finished` completed an exchange that was under way, `discarded` removed a
    * half-written copy that never went into use. Kept data past its week goes.
    */
-  public async settleKept(_profile: Profile): Promise<'nothing' | 'finished' | 'discarded'> { return 'nothing'; }
+  public async settleKept(profile: Profile): Promise<'nothing' | 'finished' | 'discarded'> {
+    const release = await this.acquireOperation();
+    try {
+      return await settleKeptSwap(this.swapContext(profile));
+    } finally {
+      release();
+    }
+  }
+
+  private swapContext(profile: Profile): SwapContext {
+    return {
+      profile,
+      now: this.now,
+      logger: this.logger,
+      trackCleanup: (path) => this.trackCleanup(path),
+      maxAgeMs: SAFETY_COPY_MAX_AGE_MS,
+    };
+  }
 
   private async restorePlanned<T extends EntryInfo>(profile: Profile, entries: readonly T[], options: RestoreOptions, write: (plan: readonly PlannedEntry<T>[]) => Promise<void>): Promise<RestorePreview> {
     const preview = previewEntries(entries, profile.layout, options.caseInsensitive);
@@ -1014,8 +1048,11 @@ export class BackupStore {
     const everything = planEntries(entries, { dataDestination, dataPath, configPath, ...(options.caseInsensitive !== undefined ? { caseInsensitive: options.caseInsensitive } : {}) });
     const plan = options.trim ? everything.filter((item) => !isJunk(backupRelativeName(dataDestination, dataPath, configPath, item.target))) : everything;
     if (plan.length < everything.length) this.logger(logEvent('backup.trimmedJunk', `[backup] leaving out ${everything.length - plan.length} file(s) SillyTavern can do without`, { count: everything.length - plan.length }));
-    const keep = new Set(plan.map((item) => item.target));
     const otherHandles = otherHandlesInPlan(everything, dataDestination, dataPath, configPath);
+    if (options.swap && profile.layout === 'data' && !this.saving) {
+      return await this.restoreWithSwap(profile, preview, dataPath, dataDestination, configPath, everything, plan, otherHandles, options, write);
+    }
+    const keep = new Set(plan.map((item) => item.target));
     // Read the profile's current contents before writing, so a replace knows
     // which of its files the archive is not going to overwrite.
     const listed = options.mode === 'replace'
@@ -1056,6 +1093,77 @@ export class BackupStore {
     }
     options.onStatus?.(logEvent('restore.finalizing', 'Finalizing restored data'));
     const targetLabel = profile.layout === 'data' ? relative(resolve(profile.dataPath), dataDestination).replaceAll('\\', '/') || '.' : 'public/';
+    this.logger(logEvent('backup.restored', `[backup] restored ${plan.length} files to ${profile.name}/${targetLabel} (${options.mode})`, { count: plan.length, profile: profile.name, target: targetLabel, mode: options.mode }));
+    return preview;
+  }
+
+  private async restoreWithSwap<T extends EntryInfo>(
+    profile: Profile,
+    preview: RestorePreview,
+    dataPath: string,
+    dataDestination: string,
+    configPath: string,
+    everything: readonly PlannedEntry<T>[],
+    plan: readonly PlannedEntry<T>[],
+    otherHandles: readonly string[],
+    options: RestoreOptions,
+    write: (plan: readonly PlannedEntry<T>[]) => Promise<void>,
+  ): Promise<RestorePreview> {
+    throwIfStopped(options.signal);
+    const primaryRoot = relative(dataPath, dataDestination).replaceAll('\\', '/');
+    const roots = [primaryRoot, ...otherHandles];
+    const leave = options.mode === 'replace' && !options.trim
+      ? computeLeaveFolders(everything, roots, dataDestination, dataPath, configPath)
+      : [];
+    const initialUnits = options.mode === 'merge'
+      ? plan.map((item) => unitPathForTarget(item.target, dataPath, configPath))
+      : [];
+
+    const prepared = await prepareSwap(this.swapContext(profile), {
+      mode: options.mode,
+      roots,
+      leave,
+      initialUnits,
+    });
+
+    let exchanged = false;
+    let stuck = false;
+    try {
+      const stagedPlan = plan.map((item) => ({
+        entry: item.entry,
+        target: prepared.targetFor(item.target),
+      }));
+      options.onStatus?.(logEvent('restore.restoringFiles', 'Restoring files'));
+      this.logger(logEvent('backup.restoring', `[backup] restoring ${plan.length} files into ${dataDestination}`, { count: plan.length, path: dataDestination }));
+      await this.timed(logEvent('backup.phaseWroteFiles', `wrote ${plan.length} files`, { count: plan.length }), () => write(stagedPlan));
+      throwIfStopped(options.signal);
+      await prepared.markReady();
+
+      const exchange = async (): Promise<void> => {
+        if (exchanged) return;
+        throwIfStopped(options.signal);
+        try {
+          await prepared.exchange();
+          exchanged = true;
+        } catch (error: unknown) {
+          if (error instanceof BackupError && error.code === 'exchange_stuck') stuck = true;
+          throw error;
+        }
+      };
+
+      await options.swap!(exchange);
+      if (!exchanged) {
+        throw new BackupError('swap_not_run', 'Restore swap callback returned without exchanging data');
+      }
+    } catch (error: unknown) {
+      if (!exchanged && !stuck) {
+        await prepared.discard().catch(() => undefined);
+      }
+      throw error;
+    }
+
+    options.onStatus?.(logEvent('restore.finalizing', 'Finalizing restored data'));
+    const targetLabel = relative(dataPath, dataDestination).replaceAll('\\', '/') || '.';
     this.logger(logEvent('backup.restored', `[backup] restored ${plan.length} files to ${profile.name}/${targetLabel} (${options.mode})`, { count: plan.length, profile: profile.name, target: targetLabel, mode: options.mode }));
     return preview;
   }
@@ -2045,6 +2153,33 @@ function leftOutFolder(name: string): string | null {
   const other = parseOtherUserName(name);
   const folder = /^(?:backups|vectors)(?=\/)/u.exec(other ? other.inner : name)?.[0];
   return folder ? `${other?.handle ?? ''}/${folder}` : null;
+}
+
+function computeLeaveFolders<T extends EntryInfo>(
+  everything: readonly PlannedEntry<T>[],
+  roots: readonly string[],
+  dataDestination: string,
+  dataPath: string,
+  configPath: string,
+): string[] {
+  const carried = new Set(everything.map((item) => leftOutFolder(backupRelativeName(dataDestination, dataPath, configPath, item.target))));
+  const leave: string[] = [];
+  for (let index = 0; index < roots.length; index += 1) {
+    const root = roots[index]!;
+    if (index > 0 && root === ACCOUNTS_HANDLE) continue;
+    const handleKey = index === 0 ? '' : root;
+    for (const folder of ['backups', 'vectors'] as const) {
+      if (!carried.has(`${handleKey}/${folder}`)) {
+        leave.push(root ? `${root}/${folder}` : folder);
+      }
+    }
+  }
+  return leave;
+}
+
+function unitPathForTarget(target: string, dataPath: string, configPath: string): string {
+  if (resolve(target) === configPath) return 'config.yaml';
+  return `data/${relative(dataPath, resolve(target)).replaceAll('\\', '/')}`;
 }
 
 /** Every byte under `root`, less what a replace leaves alone. */

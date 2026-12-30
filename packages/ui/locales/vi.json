@@ -1167,6 +1167,8 @@
       "phaseListedObsolete": "Đã liệt kê các tệp không có trong bản sao lưu trong {seconds}s",
       "phaseWroteFiles": "Đã ghi {count} tệp trong {seconds}s",
       "phaseRemovedObsolete": "Đã xoá {count} tệp không có trong bản sao lưu trong {seconds}s",
+      "swapJournalInvalid": "Đã bỏ qua nhật ký tráo bị hỏng tại {path}: {reason}",
+      "swapLinkRestoreFailed": "Không đưa được đường dẫn liên kết {path} về chỗ cũ sau khi khôi phục: {reason}",
       "unknownArchive": "Tệp lưu trữ này không có thư mục nào mà một hồ sơ SillyTavern thường có."
     },
     "cloudflared": {
