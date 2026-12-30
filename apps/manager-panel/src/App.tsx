@@ -5240,7 +5240,7 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
         failed(fail.body(payload, t('console.keptUndoFailed')));
         return;
       }
-      setRunningJobId(payload.jobId);
+      // No Stop button: it is over in seconds, and pressing again takes it back.
       await waitForOperation(payload.jobId, (job) => setOperationProgress({ percent: job.progress, step: jobStep(job) }));
       const nextKept = await refresh();
       if (usingAgain) announceRestoreDone(nextKept); else done(t('console.keptUndoDone'));

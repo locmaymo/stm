@@ -290,7 +290,7 @@ async function startTestServer(t: test.TestContext, options: {
     listInstallations: async () => options.withInstallation === false ? [] : [installation],
     getActiveInstallation: async () => options.withInstallation === false ? null : installation,
     getInstallation: async (id: string) => options.withInstallation !== false && id === installation.id ? installation : null,
-    activateInstallation: async () => installation,
+    activateInstallation: async () => { throw new Error('the version in use needs no trial run'); },
   } as unknown as RuntimeManager;
 
   const logs: LogLine[] = [];

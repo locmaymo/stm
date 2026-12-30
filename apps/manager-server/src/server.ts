@@ -2847,7 +2847,9 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
     if (!installation || installation.status !== 'ready') { sendError(response, 409, 'installation_required', 'The profile installation is not ready'); return; }
     const pause = await supervisor.pause('profileSwitch');
     try {
-      await runtime.activateInstallation(installation.id);
+      // Activating tries the version out on its own first, which takes as long
+      // as starting SillyTavern twice; the one in use has nothing to prove.
+      if ((await runtime.getActiveInstallation())?.id !== installation.id) await runtime.activateInstallation(installation.id);
       const activated = await profiles.activate(profile.id);
       const process = await pause.resume({ evenAfterCrash: true });
       sendJson(response, 200, { profile: activated, process, safetySnapshot: null });
