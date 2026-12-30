@@ -63,6 +63,9 @@ public class MainActivity extends Activity implements SillyTavernHost.Host {
     private boolean resumed;
     private ValueCallback<Uri[]> pendingUpload;
     private boolean polling;
+    /** The manager port and app token currently loaded into {@link #web}. */
+    private int consolePort;
+    private String consoleToken = "";
     /** The permissions screen, while it is up; nothing starts until it is done. */
     private PermissionsScreen permissions;
     /** While the app is in front: notice the manager stopping under the console. */
@@ -70,7 +73,7 @@ public class MainActivity extends Activity implements SillyTavernHost.Host {
         @Override
         public void run() {
             if (!resumed) return;
-            if (web != null && managerDown()) {
+            if (web != null && (managerDown() || consoleStale())) {
                 dropConsole();
                 poll();
             }
@@ -116,8 +119,12 @@ public class MainActivity extends Activity implements SillyTavernHost.Host {
     }
 
     /** Back to the console, from a link in SillyTavern that points at it. */
-    static void showConsole() {
-        if (current != null) current.closeSillyTavern();
+    static void showConsole(Context context) {
+        if (current != null) {
+            current.closeSillyTavern();
+            return;
+        }
+        context.startActivity(new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
 
     @Override
@@ -182,6 +189,19 @@ public class MainActivity extends Activity implements SillyTavernHost.Host {
         return !ManagerService.running || ManagerService.stopped;
     }
 
+    /** Whether the running manager restarted on a new port or with a new app token. */
+    private boolean consoleStale() {
+        if (!ManagerService.started) return true;
+        if (consolePort != ManagerService.port) return true;
+        String currentToken = ManagerService.appToken;
+        return !consoleToken.equals(currentToken == null ? "" : currentToken);
+    }
+
+    private static String consoleUrl(int port, String token) {
+        String base = "http://127.0.0.1:" + port + "/";
+        return token == null || token.isEmpty() ? base : base + "#app=" + token;
+    }
+
     /**
      * The manager is gone, so the pages it served are too: the console, and
      * SillyTavern, which it ran. Both are made again once it is back.
@@ -192,6 +212,8 @@ public class MainActivity extends Activity implements SillyTavernHost.Host {
             web.destroy();
             web = null;
         }
+        consolePort = 0;
+        consoleToken = "";
         if (showingSillyTavern) closeSillyTavern();
         SillyTavernHost.reset();
         splash.setVisibility(View.VISIBLE);
@@ -243,6 +265,9 @@ public class MainActivity extends Activity implements SillyTavernHost.Host {
         } else if (ManagerService.stopped || ManagerService.failed || (web != null && !ManagerService.running)) {
             dropConsole();
             startManager();
+        } else if (web != null && consoleStale()) {
+            dropConsole();
+            poll();
         } else if (web == null) {
             poll();
         }
@@ -295,6 +320,7 @@ public class MainActivity extends Activity implements SillyTavernHost.Host {
         sillyTavern.setVisibility(View.GONE);
         SillyTavernHost.detach(this);
         updateWatching();
+        if (web == null && resumed) poll();
     }
 
     @Override
@@ -318,10 +344,13 @@ public class MainActivity extends Activity implements SillyTavernHost.Host {
         polling = true;
         new Thread(() -> {
             while (polling) {
+                // Read started first so port and appToken belong to the started process.
+                boolean ready = ManagerService.running && ManagerService.started && !ManagerService.stopped;
                 int port = ManagerService.port;
+                String token = ManagerService.appToken;
                 // One that was stopped can still answer while it shuts down.
-                if (ManagerService.running && !ManagerService.stopped && ManagerService.answers(port)) {
-                    handler.post(() -> { polling = false; showConsole(port); });
+                if (ready && ManagerService.answers(port) && ManagerService.running && ManagerService.started && !ManagerService.stopped) {
+                    handler.post(() -> { polling = false; showConsole(port, token); });
                     return;
                 }
                 boolean updating = AppUpdate.installing;
@@ -339,8 +368,10 @@ public class MainActivity extends Activity implements SillyTavernHost.Host {
         }, "stm-poll").start();
     }
 
-    private void showConsole(int port) {
+    private void showConsole(int port, String token) {
         if (web != null) return;
+        consolePort = port;
+        consoleToken = token == null ? "" : token;
         web = new WebView(this);
         Browser.configure(web);
         // The console asks for chat bubbles and for SillyTavern through this; see ChatBridge.
@@ -366,6 +397,8 @@ public class MainActivity extends Activity implements SillyTavernHost.Host {
                     root.removeView(web);
                     web.destroy();
                     web = null;
+                    consolePort = 0;
+                    consoleToken = "";
                     splash.setVisibility(View.VISIBLE);
                     if (resumed) poll();
                 }
@@ -405,7 +438,7 @@ public class MainActivity extends Activity implements SillyTavernHost.Host {
         // Under SillyTavern's layer, which may already be showing.
         root.addView(web, 1, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         splash.setVisibility(View.GONE);
-        web.loadUrl("http://127.0.0.1:" + port + "/");
+        web.loadUrl(consoleUrl(port, consoleToken));
     }
 
     @Override

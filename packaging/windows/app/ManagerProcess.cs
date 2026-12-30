@@ -35,7 +35,11 @@ internal sealed class ManagerProcess : IDisposable
     public string DataDirectory { get; }
     public int ManagerPort { get; private set; } = DefaultPort;
     public string ManagerUrl => $"http://127.0.0.1:{ManagerPort}";
+    public string ConsoleUrl => string.IsNullOrEmpty(AppToken)
+        ? $"{ManagerUrl}/"
+        : $"{ManagerUrl}/#app={AppToken}";
     public string ShutdownToken { get; }
+    public string AppToken { get; private set; } = string.Empty;
     public bool IsRunning => _process is { HasExited: false };
 
     public event Action<string, string>? NotificationReceived;
@@ -75,6 +79,7 @@ internal sealed class ManagerProcess : IDisposable
     public async Task<(bool Ok, string? Error)> StartAsync(CancellationToken cancellationToken)
     {
         _stopping = false;
+        AppToken = string.Empty;
         lock (_gate)
         {
             _recentLines.Clear();
@@ -132,12 +137,16 @@ internal sealed class ManagerProcess : IDisposable
             StandardErrorEncoding = Encoding.UTF8,
         };
 
+        // Fresh per-run token kept in memory only so the app's WebView opens signed in.
+        string appToken = GenerateHexToken(32);
+
         PrependBundledToolsToPath(psi);
         psi.EnvironmentVariables["STM_WINDOWS_LAUNCHER"] = "1";
         psi.EnvironmentVariables["STM_DESKTOP_APP"] = "1";
         psi.EnvironmentVariables["STM_APP_ROOT"] = ApplicationRoot;
         psi.EnvironmentVariables["STM_STATIC_ROOT"] = StaticRoot;
         psi.EnvironmentVariables["STM_SHUTDOWN_TOKEN"] = ShutdownToken;
+        psi.EnvironmentVariables["STM_APP_TOKEN"] = appToken;
         psi.EnvironmentVariables["STM_OPEN_BROWSER"] = "0";
         psi.EnvironmentVariables["STM_PORT"] = ManagerPort.ToString();
 
@@ -170,6 +179,7 @@ internal sealed class ManagerProcess : IDisposable
             }
 
             _process = proc;
+            AppToken = appToken;
             proc.BeginOutputReadLine();
             proc.BeginErrorReadLine();
         }
@@ -181,6 +191,7 @@ internal sealed class ManagerProcess : IDisposable
         bool ready = await WaitForReadyAsync(cancellationToken);
         if (!ready)
         {
+            AppToken = string.Empty;
             string details = GetRecentOutput();
             return (false, string.IsNullOrWhiteSpace(details)
                 ? (Program.IsVietnamese ? "Trình quản lý dừng trước khi sẵn sàng." : "The manager exited before becoming ready.")
@@ -345,6 +356,7 @@ internal sealed class ManagerProcess : IDisposable
     public async Task StopAsync()
     {
         _stopping = true;
+        AppToken = string.Empty;
         var proc = _process;
         if (proc == null) return;
 
@@ -442,11 +454,27 @@ internal sealed class ManagerProcess : IDisposable
         return null;
     }
 
+    private static string GenerateHexToken(int byteCount)
+    {
+        byte[] bytes = new byte[byteCount];
+        using (var rng = RandomNumberGenerator.Create())
+        {
+            rng.GetBytes(bytes);
+        }
+        var sb = new StringBuilder(bytes.Length * 2);
+        foreach (byte b in bytes)
+        {
+            sb.Append(b.ToString("x2"));
+        }
+        return sb.ToString();
+    }
+
     public void Dispose()
     {
         try
         {
             _stopping = true;
+            AppToken = string.Empty;
             if (_process is { HasExited: false } proc)
             {
                 KillProcessTree(proc);

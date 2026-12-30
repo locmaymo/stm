@@ -88,6 +88,8 @@ internal sealed class MainWindow : Form
     private bool _replyNotificationsEnabled = true;
     private bool _lastNotificationWasReply;
     private bool _startMinimized;
+    private int _loadedManagerPort;
+    private string _loadedAppToken = string.Empty;
 
     public MainWindow(bool startMinimized, EventWaitHandle activateEvent, EventWaitHandle shutdownEvent)
     {
@@ -334,8 +336,20 @@ internal sealed class MainWindow : Form
         core.WebMessageReceived += OnWebMessageReceived;
         core.NavigationStarting += OnMainNavigationStarting;
         core.NewWindowRequested += OnNewWindowRequested;
+        core.ProcessFailed += OnMainProcessFailed;
 
         _webViewReady = true;
+    }
+
+    private void OnMainProcessFailed(object? sender, CoreWebView2ProcessFailedEventArgs e)
+    {
+        if (e.ProcessFailedKind != CoreWebView2ProcessFailedKind.RenderProcessExited) return;
+        _loadedManagerPort = 0;
+        _loadedAppToken = string.Empty;
+        if (!_quitting && !IsDisposed && IsHandleCreated && _manager.IsRunning)
+        {
+            BeginInvoke(new Action(NavigateToManager));
+        }
     }
 
     private const string BridgeScript = @"
@@ -521,12 +535,21 @@ internal sealed class MainWindow : Form
     {
         string targetUri = e.Uri ?? string.Empty;
         if (Uri.TryCreate(targetUri, UriKind.Absolute, out var parsed)
-            && (parsed.Scheme == Uri.UriSchemeHttp || parsed.Scheme == Uri.UriSchemeHttps)
-            && !IsLoopbackHost(parsed.Host))
+            && (parsed.Scheme == Uri.UriSchemeHttp || parsed.Scheme == Uri.UriSchemeHttps))
         {
-            e.Handled = true;
-            OpenExternalUrl(targetUri);
-            return;
+            if (!IsLoopbackHost(parsed.Host))
+            {
+                e.Handled = true;
+                OpenExternalUrl(targetUri);
+                return;
+            }
+            if (IsManagerConsoleUri(parsed, _manager.ManagerPort))
+            {
+                e.Handled = true;
+                RestoreAndActivate();
+                NavigateToManager();
+                return;
+            }
         }
 
         var deferral = e.GetDeferral();
@@ -756,14 +779,23 @@ internal sealed class MainWindow : Form
             core.NavigationStarting += (_, navArgs) =>
             {
                 if (Uri.TryCreate(navArgs.Uri, UriKind.Absolute, out var uri)
-                    && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
-                    && !IsLoopbackHost(uri.Host))
+                    && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
                 {
-                    navArgs.Cancel = true;
-                    OpenExternalUrl(navArgs.Uri);
-                    if (string.IsNullOrEmpty(core.Source) || core.Source == "about:blank")
+                    if (!IsLoopbackHost(uri.Host))
                     {
-                        stForm.Close();
+                        navArgs.Cancel = true;
+                        OpenExternalUrl(navArgs.Uri);
+                        if (string.IsNullOrEmpty(core.Source) || core.Source == "about:blank")
+                        {
+                            stForm.Close();
+                        }
+                        return;
+                    }
+                    if (IsManagerConsoleUri(uri, _manager.ManagerPort))
+                    {
+                        navArgs.Cancel = true;
+                        RestoreAndActivate();
+                        NavigateToManager();
                     }
                 }
             };
@@ -803,12 +835,23 @@ internal sealed class MainWindow : Form
     private void NavigateToManager()
     {
         if (!_webViewReady || _webView.CoreWebView2 == null) return;
-        _webView.CoreWebView2.Navigate(_manager.ManagerUrl);
+        var core = _webView.CoreWebView2;
+        if (_loadedManagerPort == _manager.ManagerPort
+            && string.Equals(_loadedAppToken, _manager.AppToken, StringComparison.Ordinal)
+            && IsManagerPage(core.Source, _manager.ManagerPort))
+        {
+            return;
+        }
+        _loadedManagerPort = _manager.ManagerPort;
+        _loadedAppToken = _manager.AppToken;
+        core.Navigate(_manager.ConsoleUrl);
     }
 
     private void ShowLoadingSplash()
     {
         if (!_webViewReady || _webView.CoreWebView2 == null) return;
+        _loadedManagerPort = 0;
+        _loadedAppToken = string.Empty;
         string subtitle = Program.IsVietnamese
             ? "Đang khởi động trình quản lý…"
             : "Starting the manager…";
@@ -849,6 +892,8 @@ internal sealed class MainWindow : Form
     private void ShowErrorPage(string reason, string details)
     {
         if (!_webViewReady || _webView.CoreWebView2 == null) return;
+        _loadedManagerPort = 0;
+        _loadedAppToken = string.Empty;
         RestoreAndActivate();
 
         string restartLabel = Program.IsVietnamese ? "Khởi động lại Manager" : "Restart Manager";
@@ -1278,6 +1323,20 @@ internal sealed class MainWindow : Form
             }
         }
         return false;
+    }
+
+    private static bool IsManagerConsoleUri(Uri uri, int port)
+    {
+        return uri.Scheme == Uri.UriSchemeHttp
+            && IsLoopbackHost(uri.Host)
+            && uri.Port == port
+            && !uri.AbsolutePath.StartsWith("/api/", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsManagerPage(string? source, int port)
+    {
+        if (source is null || source.Length == 0) return false;
+        return Uri.TryCreate(source, UriKind.Absolute, out var uri) && IsManagerConsoleUri(uri, port);
     }
 
     private static bool IsLoopbackHost(string host)

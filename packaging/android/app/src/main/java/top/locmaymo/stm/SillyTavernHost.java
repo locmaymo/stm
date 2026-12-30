@@ -244,7 +244,7 @@ final class SillyTavernHost {
                 if (Browser.isLocal(uri)) {
                     // The console, reached from SillyTavern: that is the app's own screen.
                     if (uri.getPort() == ManagerService.port) {
-                        MainActivity.showConsole();
+                        MainActivity.showConsole(view.getContext());
                         return true;
                     }
                     return false;
