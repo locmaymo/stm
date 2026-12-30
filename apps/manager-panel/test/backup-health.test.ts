@@ -25,7 +25,6 @@ const enFail = failures('en');
 const noopHandlers: BackupHealthHandlers = {
   onReconnect: () => undefined,
   onOpenLogs: () => undefined,
-  onChoose: () => undefined,
   onConnect: () => undefined,
   onView: () => undefined,
 };
@@ -224,17 +223,6 @@ test('selectBackupHealthView maps every trouble code to the right tone, sentence
     { t: en, locale: 'en', fail: enFail },
   );
   assert.equal(failingTranslatedEn?.message, `Backups are failing. ${enFail.of('r2_storage_ceiling', null, '')}`);
-
-  const waiting = selectBackupHealthView(
-    makeHealth({ trouble: { code: 'waiting_for_answer', since: null, detail: null } }),
-    { t: vi, locale: 'vi', fail: viFail },
-  );
-  assert.deepEqual(waiting, {
-    tone: 'attention',
-    message: 'Đám mây đang giữ dữ liệu của máy khác. Bạn cần chọn.',
-    action: 'choose',
-    actionLabel: 'Chọn',
-  });
 
   const nowhere = selectBackupHealthView(
     makeHealth({ trouble: { code: 'nowhere', since: null, detail: null } }),

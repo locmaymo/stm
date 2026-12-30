@@ -511,7 +511,6 @@ export type BackupTroubleCode =
   /** The last backups failed. */
   | 'failing'
   /** The cloud holds another machine's setup and the owner has not said what to do with it. */
-  | 'waiting_for_answer'
   /** Local backups are off and there is no cloud either. */
   | 'nowhere'
   /** The newest backup is missing files. */

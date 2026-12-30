@@ -89,7 +89,7 @@ function makeR2Config(overrides: Partial<R2Config> = {}): R2Config {
   };
 }
 
-const CLEAN_SCHEDULER: SchedulerHealth = { failing: null, waiting: null };
+const CLEAN_SCHEDULER: SchedulerHealth = { failing: null };
 
 function deps(overrides: Partial<BackupHealthDeps> = {}): BackupHealthDeps {
   return {
@@ -175,10 +175,9 @@ test('reconnect_required is detected from connection state even when config.conf
   assert.equal(disabledHealth.trouble, null);
 });
 
-test('trouble priority is reconnect_required > waiting_for_answer > failing > nowhere > incomplete', async () => {
+test('trouble priority is reconnect_required > failing > nowhere > incomplete', async () => {
   const incompleteManifest = makeManifest({ createdAt: '2026-09-28T09:00:00.000Z', contents: makeContents(3) });
   const troubledScheduler: SchedulerHealth = {
-    waiting: { since: '2026-09-28T09:10:00.000Z', label: 'laptop' },
     failing: { since: '2026-09-28T09:20:00.000Z', reason: 'disk full' },
   };
 
@@ -195,21 +194,7 @@ test('trouble priority is reconnect_required > waiting_for_answer > failing > no
   }));
   assert.equal(first.trouble?.code, 'reconnect_required');
 
-  // 2. waiting_for_answer wins over failing and incomplete.
-  const second = await backupHealth(deps({
-    backups: async () => [incompleteManifest],
-    cloud: async () => makeR2Config({
-      mode: 'google',
-      enabled: true,
-      configured: true,
-      lastUploadAt: null,
-      google: { state: 'connected', email: 'user@example.com', name: null, connectedAt: null, lastError: null, storage: null },
-    }),
-    scheduler: () => troubledScheduler,
-  }));
-  assert.deepEqual(second.trouble, { code: 'waiting_for_answer', since: '2026-09-28T09:10:00.000Z', detail: 'laptop' });
-
-  // 3. failing wins over incomplete once handover is no longer pending.
+  // 2. failing wins over incomplete.
   const third = await backupHealth(deps({
     backups: async () => [incompleteManifest],
     cloud: async () => makeR2Config({
@@ -223,7 +208,7 @@ test('trouble priority is reconnect_required > waiting_for_answer > failing > no
   }));
   assert.deepEqual(third.trouble, { code: 'failing', since: '2026-09-28T09:20:00.000Z', detail: 'disk full' });
 
-  // 4. nowhere wins over incomplete when both local and cloud are off.
+  // 3. nowhere wins over incomplete when both local and cloud are off.
   const fourth = await backupHealth(deps({
     backups: async () => [incompleteManifest],
     saving: () => true,
@@ -232,7 +217,7 @@ test('trouble priority is reconnect_required > waiting_for_answer > failing > no
   }));
   assert.deepEqual(fourth.trouble, { code: 'nowhere', since: null, detail: null });
 
-  // 5. incomplete takes max(localMissing, cloudMissing) when nothing higher is active.
+  // 4. incomplete takes max(localMissing, cloudMissing) when nothing higher is active.
   const fifth = await backupHealth(deps({
     backups: async () => [incompleteManifest],
     cloud: async () => makeR2Config({ enabled: true, configured: true, lastUploadAt: '2026-09-28T09:30:00.000Z' }),

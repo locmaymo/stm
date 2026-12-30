@@ -20,7 +20,7 @@ export interface MissingFilesView {
 }
 
 export type BackupHealthTone = 'success' | 'attention' | 'destructive';
-export type BackupHealthAction = 'reconnect' | 'logs' | 'choose' | 'connect' | 'view';
+export type BackupHealthAction = 'reconnect' | 'logs' | 'connect' | 'view';
 
 export type BackupHealthView =
   | {
@@ -39,7 +39,6 @@ export type BackupHealthView =
 export interface BackupHealthHandlers {
   readonly onReconnect: () => void;
   readonly onOpenLogs: () => void;
-  readonly onChoose: () => void;
   readonly onConnect: () => void;
   readonly onView: () => void;
 }
@@ -47,7 +46,6 @@ export interface BackupHealthHandlers {
 const TROUBLE_CODES: ReadonlySet<string> = new Set<BackupTroubleCode>([
   'reconnect_required',
   'failing',
-  'waiting_for_answer',
   'nowhere',
   'incomplete',
 ]);
@@ -177,13 +175,6 @@ export function selectBackupHealthView(
         actionLabel: t('console.backupHealthFailingAction'),
       };
     }
-    case 'waiting_for_answer':
-      return {
-        tone: 'attention',
-        message: t('console.backupHealthWaiting'),
-        action: 'choose',
-        actionLabel: t('console.backupHealthWaitingAction'),
-      };
     case 'nowhere':
       return {
         tone: 'attention',
@@ -257,7 +248,6 @@ function actionHandler(handlers: BackupHealthHandlers, action: BackupHealthActio
   switch (action) {
     case 'reconnect': return handlers.onReconnect;
     case 'logs': return handlers.onOpenLogs;
-    case 'choose': return handlers.onChoose;
     case 'connect': return handlers.onConnect;
     case 'view': return handlers.onView;
   }

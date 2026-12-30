@@ -93,7 +93,6 @@ const HANDOVER_RECHECK_MS = 2 * 60 * 1000;
 /** Live state reported by the scheduler so health does not guess from logs. */
 export interface SchedulerHealth {
   readonly failing: { readonly since: string; readonly reason: string } | null;
-  readonly waiting: { readonly since: string; readonly label: string } | null;
 }
 
 /** Small, bounded scheduler. It only runs after the manager is ready and never blocks requests. */
@@ -116,7 +115,6 @@ export class BackupScheduler {
    */
   private failingState: { readonly since: string; readonly reason: string } | null = null;
   /** Standing handover wait, kept separate from failures so neither masks the other. */
-  private waitingState: { readonly since: string; readonly label: string } | null = null;
   /** When the frequent tier last went up, so its clock survives a tick that did nothing. */
   private lastHotUploadAt: number | null = null;
   /** The same, for the usage log, which now has a clock rather than a tier. */
@@ -212,7 +210,6 @@ export class BackupScheduler {
   public health(): SchedulerHealth {
     return {
       failing: this.failingState ? { ...this.failingState } : null,
-      waiting: this.waitingState ? { ...this.waitingState } : null,
     };
   }
 
@@ -251,7 +248,6 @@ export class BackupScheduler {
        * while the card offering another machine's settings is unanswered.
        */
       const waiting = remote ? await this.waitingOnHandover(config) : false;
-      if (!waiting) this.waitingState = null;
       if (remote && !waiting) await this.saveSettings();
       if (remote) await this.syncMetrics(config);
       const profile = await this.profiles.getActive();
@@ -304,11 +300,6 @@ export class BackupScheduler {
     }
     const label = this.handover.label;
     if (label === null) return false;
-    const previous = this.waitingState;
-    this.waitingState = { since: previous?.since ?? this.now().toISOString(), label };
-    if (previous?.label !== label) {
-      this.logger(logEvent('backup.awaitingHandover', `[backup] nothing is being sent to this account yet: it holds the setup of ${label}, and this machine is waiting to be told whether to bring it back`, { label }));
-    }
     return true;
   }
 

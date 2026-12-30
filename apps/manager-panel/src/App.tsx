@@ -2258,24 +2258,9 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
   // kept, hidden, when the reader goes elsewhere. See `DataActivity`.
   const [dataActivity, setDataActivity] = useState<DataActivity | null>(null);
   const openConnect = () => { setDataIntent({ kind: 'connect' }); navigate('data'); };
-  const openHandover = () => {
-    if (dismissedSettings !== null) setDismissedSettings(null);
-    void askAboutSettings();
-    const target = [...document.querySelectorAll<HTMLElement>('[data-target="handover"]')].find((candidate) => candidate.offsetParent !== null);
-    if (target) {
-      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      target.classList.remove('flash-target');
-      void target.offsetWidth;
-      target.classList.add('flash-target');
-      window.setTimeout(() => target.classList.remove('flash-target'), 1800);
-    } else {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
-  };
   const overviewHealthHandlers: BackupHealthHandlers = {
     onReconnect: openConnect,
     onOpenLogs: () => setLogsExpanded(true),
-    onChoose: openHandover,
     onConnect: openConnect,
     onView: () => navigate('data'),
   };
@@ -2552,7 +2537,7 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
                 page does not take the work's progress and its last question
                 with it; the strip above stands in for it meanwhile. */}
             {page === 'data' || dataActivity?.holding
-              ? <div className={page === 'data' ? 'contents' : 'hidden'}><DataPage t={t} locale={preferences.locale} fail={fail} catalog={catalog} csrfToken={csrfToken} profiles={profiles} activeProfileId={activeProfileId} backups={backups} devices={devices} onDevicesChange={setDevices} onProfilesChange={(next, active) => { setProfiles(next); setActiveProfileId(active); }} onBackupsChange={setBackups} intent={dataIntent} onIntentHandled={() => setDataIntent(null)} onActivity={setDataActivity} onTermuxMoved={() => setTermuxOfferAnswered(true)} active={page === 'data'} onOpenLogs={() => setLogsExpanded(true)} onChooseHandover={openHandover} /></div>
+              ? <div className={page === 'data' ? 'contents' : 'hidden'}><DataPage t={t} locale={preferences.locale} fail={fail} catalog={catalog} csrfToken={csrfToken} profiles={profiles} activeProfileId={activeProfileId} backups={backups} devices={devices} onDevicesChange={setDevices} onProfilesChange={(next, active) => { setProfiles(next); setActiveProfileId(active); }} onBackupsChange={setBackups} intent={dataIntent} onIntentHandled={() => setDataIntent(null)} onActivity={setDataActivity} onTermuxMoved={() => setTermuxOfferAnswered(true)} active={page === 'data'} onOpenLogs={() => setLogsExpanded(true)} /></div>
               : null}
           </PageContainer>
           <MobileNav
@@ -4853,7 +4838,7 @@ interface DataActivity {
   readonly holding: boolean;
 }
 
-function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfileId, backups, devices, onDevicesChange, onProfilesChange, onBackupsChange, intent, onIntentHandled, onActivity, onTermuxMoved, active, onOpenLogs, onChooseHandover }: { t: Translate; locale: LocaleCode; fail: Fail; catalog: Record<string, unknown>; csrfToken: string; profiles: Profile[]; activeProfileId: string | null; backups: BackupManifest[]; devices: DevicesStatus | null; onDevicesChange: (devices: DevicesStatus | null) => void; onProfilesChange: (profiles: Profile[], activeProfileId: string | null) => void; onBackupsChange: (backups: BackupManifest[]) => void; /** Something the overview sent the reader here to do. */ intent: DataIntent | null; onIntentHandled: () => void; /** Told whenever what the page has under way changes; see `DataActivity`. */ onActivity: (activity: DataActivity | null) => void; /** A SillyTavern came over from Termux, which answers the overview's offer. */ onTermuxMoved: () => void; active: boolean; onOpenLogs: () => void; onChooseHandover: () => void }) {
+function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfileId, backups, devices, onDevicesChange, onProfilesChange, onBackupsChange, intent, onIntentHandled, onActivity, onTermuxMoved, active, onOpenLogs }: { t: Translate; locale: LocaleCode; fail: Fail; catalog: Record<string, unknown>; csrfToken: string; profiles: Profile[]; activeProfileId: string | null; backups: BackupManifest[]; devices: DevicesStatus | null; onDevicesChange: (devices: DevicesStatus | null) => void; onProfilesChange: (profiles: Profile[], activeProfileId: string | null) => void; onBackupsChange: (backups: BackupManifest[]) => void; /** Something the overview sent the reader here to do. */ intent: DataIntent | null; onIntentHandled: () => void; /** Told whenever what the page has under way changes; see `DataActivity`. */ onActivity: (activity: DataActivity | null) => void; /** A SillyTavern came over from Termux, which answers the overview's offer. */ onTermuxMoved: () => void; active: boolean; onOpenLogs: () => void }) {
   const [busyAction, setBusyAction] = useState<string | null>(null);
   /*
    * The one thing on this page that is state rather than a result.
@@ -6234,7 +6219,6 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
       handlers={{
         onReconnect: () => setDestinationOpen(true),
         onOpenLogs,
-        onChoose: onChooseHandover,
         onConnect: () => setDestinationOpen(true),
         onView: scrollToIncompleteBackup,
       }}

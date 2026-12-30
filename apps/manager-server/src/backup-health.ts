@@ -26,10 +26,9 @@ export interface BackupHealthDeps {
  *
  * Priority of `trouble`:
  *   1. `reconnect_required` — the cloud account signed this manager out.
- *   2. `waiting_for_answer` — cloud holds another machine's setup awaiting a decision.
- *   3. `failing`            — scheduled backups are failing.
- *   4. `nowhere`            — local backups are off and no cloud backup is on (only once data exists).
- *   5. `incomplete`         — the newest local or cloud backup missed unreadable files.
+ *   2. `failing`            — scheduled backups are failing.
+ *   3. `nowhere`            — local backups are off and no cloud backup is on (only once data exists).
+ *   4. `incomplete`         — the newest local or cloud backup missed unreadable files.
  */
 export async function backupHealth(deps: BackupHealthDeps): Promise<BackupHealth> {
   const [profile, schedule, config, cloudMissing] = await Promise.all([
@@ -95,13 +94,6 @@ function pickTrouble(input: {
 }): { readonly code: BackupTroubleCode; readonly since: string | null; readonly detail: string | null } | null {
   if (input.reconnectProvider !== null) {
     return { code: 'reconnect_required', since: null, detail: input.reconnectProvider };
-  }
-  if (input.cloudOn && input.cloudConfigured && input.cloudLastAt === null && input.scheduler.waiting !== null) {
-    return {
-      code: 'waiting_for_answer',
-      since: input.scheduler.waiting.since,
-      detail: input.scheduler.waiting.label.trim() || null,
-    };
   }
   if ((input.localOn || input.cloudOn) && input.scheduler.failing !== null) {
     return {
