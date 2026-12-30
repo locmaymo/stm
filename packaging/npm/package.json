@@ -32,6 +32,7 @@
     "README.vi.md",
     "apps/manager-server/src/**/*.js",
     "packages/*/src/**/*.js",
+    "packages/*/locales/*.json",
     "packages/instrumentation/src/*.mjs",
     "panel/**"
   ],

@@ -1,5 +1,5 @@
-import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -28,7 +28,26 @@ const packageManifest = JSON.parse(await readFile(join(repositoryRoot, 'packagin
 packageManifest.version = rootPackage.version;
 await writeFile(join(packageRoot, 'package.json'), `${JSON.stringify(packageManifest, null, 2)}\n`, 'utf8');
 run('npm', ['install', '--omit=dev', '--ignore-scripts', '--no-package-lock'], packageRoot);
+await assertEverythingIsPacked();
 run('npm', ['pack', '--pack-destination', buildRoot], packageRoot);
+
+/**
+ * The manifest names what npm packs, and a file built here that it does not
+ * name is left out without a word: the package installs, and then stops at the
+ * first import of it.
+ */
+async function assertEverythingIsPacked() {
+  const windows = process.platform === 'win32';
+  const listing = spawnSync(windows ? 'npm.cmd' : 'npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: packageRoot, encoding: 'utf8', shell: windows });
+  if (listing.status !== 0) throw new Error(`npm pack --dry-run failed: ${listing.stderr}`);
+  const packed = new Set(JSON.parse(listing.stdout)[0].files.map((file) => file.path));
+  const built = (await readdir(packageRoot, { recursive: true, withFileTypes: true }))
+    .filter((entry) => entry.isFile())
+    .map((entry) => relative(packageRoot, join(entry.parentPath, entry.name)).split(sep).join('/'))
+    .filter((name) => !name.startsWith('node_modules/'));
+  const left = built.filter((name) => !packed.has(name));
+  if (left.length > 0) throw new Error(`The npm package would be missing ${left.length} file(s), starting with ${left[0]}; name them under "files" in packaging/npm/package.json`);
+}
 
 function run(command, args, cwd = repositoryRoot) {
   const executableName = process.platform === 'win32' && command === 'npm' ? 'npm.cmd' : command;
