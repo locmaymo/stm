@@ -820,9 +820,6 @@
       "cloudflareConnectFailed": "Connecting to Cloudflare failed: {reason}",
       "googleConnectFailed": "Connecting Google Drive failed: {reason}",
       "cloudSignedOut": "{provider} sign-in expired or was revoked; reconnect to keep backing up",
-      "metricsRecoveryFailed": "The usage history could not be brought back: {reason}",
-      "metricsRestored": "Brought back {size} of usage history",
-      "metricsSynced": "Sent {chunks} chunk(s) of the usage log, now {size}",
       "recovered": "The recovery point from {createdAt} is back in this profile",
       "recovering": "This profile is empty and the bucket holds a recovery point from {createdAt}; bringing it back",
       "recoveryFailed": "No recovery point in the bucket could be brought back: {reason}",
@@ -837,8 +834,6 @@
       "targetChanged": "Backups now go to a different bucket, which already holds {chunks} chunk(s); only what it is missing is sent",
       "uploadNowSettings": "The manager’s own settings are up to date in the bucket",
       "uploadNowSettingsSame": "The bucket already holds these manager settings",
-      "uploadNowMetrics": "The usage history is up to date in the bucket ({chunks} chunk(s) sent)",
-      "uploadNowMetricsSame": "The bucket already holds this usage history",
       "usageRecordSkipped": "The bucket’s own count of charged operations could not be updated: {reason}",
       "deviceCardSkipped": "The device card could not be updated in storage; the backup succeeded and the card will be written next time: {reason}",
       "deviceIdRotated": "Another device is using the same device ID on this storage, so this device took a new ID"

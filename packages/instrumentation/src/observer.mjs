@@ -1,5 +1,5 @@
-/* global performance, URL */
-import { appendFile, mkdir, writeFile } from 'node:fs/promises';
+/* global URL */
+import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { Transform } from 'node:stream';
 
@@ -7,31 +7,22 @@ const wrappedMarker = Symbol.for('sillytavern-manager.instrumented-fetch');
 
 export function installFetchObserver(fetchFunction, options = {}) {
   if (typeof fetchFunction !== 'function' || fetchFunction[wrappedMarker]) return fetchFunction;
-  const persist = typeof options.persist === 'function' ? options.persist : createPersistFromEnvironment();
-  const reply = typeof options.reply === 'function' ? options.reply : options.persist ? null : createReplyFromEnvironment();
+  const reply = typeof options.reply === 'function' ? options.reply : options.reply === null ? null : createReplyFromEnvironment();
   const wrapped = function managerInstrumentedFetch(input, init) {
-    const startedAt = performance.now();
     const details = inspectRequest(input, init);
-    details.wantsText = reply !== null;
-    // SillyTavern fetches far more than model replies: extension manifests
-    // and updates from GitHub, package metadata, fonts, model lists. Every one
-    // of those used to land in the usage log as a request to an unknown model.
-    /*
-     * The start of a finished reply goes to the reply file before the line
-     * goes to the usage log, so whoever reads the line finds the words already
-     * there. Never into the log itself: that file is read for telemetry and
-     * copied to the owner's bucket, and words have no place in either.
-     */
-    const record = (event, text = '') => {
-      if (!isModelRequest(details, event)) return;
-      if (!reply || !text || event.cut) { persist(event); return; }
-      Promise.resolve().then(() => reply(event.timestamp, text)).catch(() => undefined).finally(() => persist(event));
+    const notify = (outcome, text = '', hasUsage = false) => {
+      if (!reply || !isModelRequest(details, hasUsage)) return;
+      Promise.resolve().then(() => reply({
+        timestamp: new Date().toISOString(),
+        outcome,
+        text: outcome === 'ready' ? text : '',
+      })).catch(() => undefined);
     };
     let pending;
     try { pending = fetchFunction.call(this, input, introduced(input, init, details.endpointHost)); }
-    catch (error) { record(failedEvent(details, startedAt)); throw error; }
-    return Promise.resolve(pending).then((response) => observeResponse(response, details, startedAt, record), (error) => {
-      record(failedEvent(details, startedAt));
+    catch (error) { notify('failed'); throw error; }
+    return Promise.resolve(pending).then((response) => observeResponse(response, details, reply !== null, notify), (error) => {
+      notify('failed');
       throw error;
     });
   };
@@ -71,32 +62,23 @@ function inspectRequest(input, init) {
   const endpointHost = safeHost(parsed);
   let method = 'GET';
   try { method = String(init?.method ?? input?.method ?? 'GET').toUpperCase(); } catch { /* keep GET */ }
-  const details = {
+  const body = init?.body;
+  return {
     ignored: isInfrastructure(endpointHost, parsed),
     completionRoute: method === 'POST' && isCompletionRoute(parsed),
-    provider: providerFor(endpointHost, parsed),
-    completionSource: completionSourceFor(endpointHost, parsed),
-    model: modelFromUrl(parsed),
     endpointHost,
-    stream: Boolean(parsed?.pathname?.includes(':streamGenerateContent')),
-    maxTokens: null,
+    stream: Boolean(parsed?.pathname?.includes(':streamGenerateContent'))
+      || (typeof body === 'string' && /"stream"\s*:\s*true/iu.test(body)),
   };
-  const body = init?.body;
-  if (typeof body !== 'string') return details;
-  // Only scalar allowlist values are inspected. The request body is never
-  // retained, serialized, or included in the event.
-  details.model ??= lastString(body, 'model');
-  details.maxTokens = lastNumber(body, ['max_tokens', 'max_completion_tokens', 'max_output_tokens', 'maxOutputTokens']);
-  details.stream ||= /"stream"\s*:\s*true/iu.test(body);
-  return details;
 }
 
-function observeResponse(response, details, startedAt, persist) {
+function observeResponse(response, details, wantsReply, notify) {
+  if (!wantsReply || details.ignored) return response;
   if (!response || !response.body) {
-    persist(eventFrom(details, startedAt, response?.status ?? null, new Usage()));
+    notify(outcomeFor(response?.status ?? null, false));
     return response;
   }
-  const usage = new Usage(details.wantsText === true);
+  const readerState = new ReplyReader();
   /*
    * Said once, however the body ends. A reply that stopped before its end -
    * SillyTavern let go of it because the page that asked went away, or the
@@ -107,11 +89,11 @@ function observeResponse(response, details, startedAt, persist) {
   const settle = (cut) => {
     if (settled) return;
     settled = true;
-    usage.finish();
-    persist(eventFrom(details, startedAt, response.status, usage, cut), usage.text());
+    readerState.finish();
+    notify(outcomeFor(response.status, cut), readerState.text(), readerState.hasUsage);
   };
   try {
-    details.stream ||= String(response.headers?.get?.('content-type') ?? '').toLowerCase().includes('text/event-stream');
+    const isStream = details.stream || String(response.headers?.get?.('content-type') ?? '').toLowerCase().includes('text/event-stream');
     if (typeof response.body.getReader === 'function' && typeof globalThis.ReadableStream === 'function') {
       const reader = response.body.getReader();
       const stream = new globalThis.ReadableStream({
@@ -119,7 +101,7 @@ function observeResponse(response, details, startedAt, persist) {
           try {
             const result = await reader.read();
             if (result.done) { settle(false); controller.close(); return; }
-            usage.feed(result.value, details.stream || response.headers?.get?.('content-type')?.includes('text/event-stream'));
+            readerState.feed(result.value, isStream);
             controller.enqueue(result.value);
           } catch (error) { settle(true); controller.error(error); }
         },
@@ -128,11 +110,16 @@ function observeResponse(response, details, startedAt, persist) {
       return copyWebResponse(response, stream);
     }
     if (typeof response.body.on === 'function' && typeof response.body.pipe === 'function') {
-      return copyNodeResponse(response, details, usage, settle);
+      return copyNodeResponse(response, isStream, readerState, settle);
     }
   } catch { /* instrumentation must never alter a provider response */ }
-  persist(eventFrom(details, startedAt, response.status ?? null, usage), usage.text());
+  notify(outcomeFor(response.status ?? null, false), readerState.text(), readerState.hasUsage);
   return response;
+}
+
+function outcomeFor(status, cut) {
+  if (cut) return 'cut';
+  return status === null || status >= 400 ? 'failed' : 'ready';
 }
 
 function copyWebResponse(response, body) {
@@ -144,13 +131,12 @@ function copyWebResponse(response, body) {
   return wrapped;
 }
 
-function copyNodeResponse(response, details, usage, settle) {
+function copyNodeResponse(response, isStream, readerState, settle) {
   const tap = new Transform({
-    transform(chunk, encoding, callback) { usage.feed(chunk, details.stream || String(response.headers?.get?.('content-type') ?? '').includes('text/event-stream')); callback(null, chunk); },
+    transform(chunk, encoding, callback) { readerState.feed(chunk, isStream); callback(null, chunk); },
     flush(callback) { settle(false); callback(); },
   });
-  // Torn down before the end - aborted, or the body failed - is never flushed,
-  // and used to go unrecorded altogether.
+  // Torn down before the end - aborted, or the body failed - is never flushed.
   tap.once('close', () => settle(true));
   response.body.once('error', (error) => tap.destroy(error));
   response.body.pipe(tap);
@@ -158,34 +144,23 @@ function copyNodeResponse(response, details, usage, settle) {
   return new WrappedResponse(tap, { status: response.status, statusText: response.statusText, headers: response.headers, url: response.url, size: response.size, highWaterMark: response.highWaterMark });
 }
 
-function failedEvent(details, startedAt) { return eventFrom(details, startedAt, null, new Usage()); }
-function eventFrom(details, startedAt, status, usage, cut = false) {
-  return { schemaVersion: 1, timestamp: new Date().toISOString(), provider: details.provider, completionSource: details.completionSource, model: details.model ?? usage.model, endpointHost: details.endpointHost, stream: details.stream, maxTokens: details.maxTokens, inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, totalTokens: usage.totalTokens, cacheReadTokens: usage.cacheReadTokens, cacheWriteTokens: usage.cacheWriteTokens, reasoningTokens: usage.reasoningTokens, status, durationMs: Math.max(0, Math.round(performance.now() - startedAt)), ...(cut ? { cut: true } : {}) };
-}
-
 /** As much of a reply as is ever kept: the start of it, for a notification. */
 const REPLY_TEXT_CHARACTERS = 600;
 /** A whole answer that is not a stream is read at its end, up to this size. */
 const MAX_WHOLE_ANSWER = 512 * 1024;
+/** Presence of a provider token-count field, used only to recognise custom proxy completion paths. */
+const TOKEN_USAGE_FIELD = /"(?:prompt_tokens|input_tokens|promptTokenCount|inputTokenCount|completion_tokens|output_tokens|candidatesTokenCount|outputTokenCount|total_tokens|totalTokenCount)"\s*:\s*\d+/u;
 
-class Usage {
-  inputTokens = null;
-  outputTokens = null;
-  totalTokens = null;
-  cacheReadTokens = null;
-  cacheWriteTokens = null;
-  reasoningTokens = null;
-  model = null;
+class ReplyReader {
+  hasUsage = false;
   #pending = '';
-  #wantsText;
   #text = '';
   #whole = '';
   #streamed = false;
-  constructor(wantsText = false) { this.#wantsText = wantsText; }
   feed(chunk, stream = false) {
     const text = typeof chunk === 'string' ? chunk : new TextDecoder().decode(chunk, { stream: true });
     if (stream) this.#streamed = true;
-    else if (this.#wantsText && this.#whole.length < MAX_WHOLE_ANSWER) this.#whole += text;
+    else if (this.#whole.length < MAX_WHOLE_ANSWER) this.#whole += text;
     this.#pending = `${this.#pending}${text}`.slice(-131072);
     const lines = this.#pending.split(/\r?\n/u);
     this.#pending = lines.pop() ?? '';
@@ -193,33 +168,24 @@ class Usage {
   }
   finish() {
     this.scan(this.#pending.startsWith('data:') ? this.#pending.slice(5) : this.#pending);
-    if (this.inputTokens === 0 && this.totalTokens !== null && this.outputTokens !== null && this.totalTokens >= this.outputTokens) {
-      this.inputTokens = this.totalTokens - this.outputTokens;
-    }
     // An answer that is one JSON document over many lines - Gemini's is - was
     // never readable a line at a time.
-    if (this.#wantsText && !this.#text && !this.#streamed && this.#whole) {
+    if (!this.#text && !this.#streamed && this.#whole) {
       try { this.#text = replyText(JSON.parse(this.#whole)).slice(0, REPLY_TEXT_CHARACTERS); } catch { /* not JSON: no words */ }
     }
     this.#pending = '';
     this.#whole = '';
   }
-  /** The start of what the model said, without what it thought first; '' when nobody asked. */
+  /** The start of what the model said, without what it thought first. */
   text() {
     return this.#text.replace(/<think(?:ing)?>[\s\S]*?(?:<\/think(?:ing)?>|$)/giu, '').trim();
   }
   scan(text) {
     if (!text || text.includes('[DONE]')) return;
-    if (this.#wantsText && this.#text.length < REPLY_TEXT_CHARACTERS && text.trimStart().startsWith('{')) {
+    if (this.#text.length < REPLY_TEXT_CHARACTERS && text.trimStart().startsWith('{')) {
       try { this.#text = `${this.#text}${replyText(JSON.parse(text))}`.slice(0, REPLY_TEXT_CHARACTERS); } catch { /* a line that is not one JSON value */ }
     }
-    this.inputTokens = lastNumber(text, ['prompt_tokens', 'input_tokens', 'promptTokenCount', 'inputTokenCount']) ?? this.inputTokens;
-    this.outputTokens = lastNumber(text, ['completion_tokens', 'output_tokens', 'candidatesTokenCount', 'outputTokenCount']) ?? this.outputTokens;
-    this.totalTokens = lastNumber(text, ['total_tokens', 'totalTokenCount']) ?? this.totalTokens;
-    this.cacheReadTokens = lastNumber(text, ['cached_tokens', 'cache_read_input_tokens', 'cache_read_tokens', 'cachedContentTokenCount']) ?? this.cacheReadTokens;
-    this.cacheWriteTokens = lastNumber(text, ['cache_creation_input_tokens', 'cache_write_input_tokens', 'cache_creation_tokens', 'cacheWriteTokenCount']) ?? this.cacheWriteTokens;
-    this.reasoningTokens = lastNumber(text, ['reasoning_tokens', 'reasoningTokenCount', 'thoughtsTokenCount']) ?? this.reasoningTokens;
-    this.model ??= firstString(text, 'model');
+    if (!this.hasUsage && TOKEN_USAGE_FIELD.test(text)) this.hasUsage = true;
   }
 }
 
@@ -247,18 +213,15 @@ function replyText(value) {
 }
 
 /**
- * Whether a request was a call to a model, which is the only thing worth counting.
+ * Whether a request was a call to a model.
  *
  * Two independent signs, either of which is enough: the request went to a
  * route that only exists to generate text, or the answer came back reporting
- * how many tokens it used. The second is what catches a proxy that serves a
- * completion from a path nobody could predict. Neither says anything about a
- * download from GitHub, which is the point.
+ * token usage (which catches custom proxy paths).
  */
-function isModelRequest(details, event) {
+function isModelRequest(details, hasUsage) {
   if (details.ignored) return false;
-  if (details.completionRoute) return true;
-  return event.inputTokens !== null || event.outputTokens !== null || event.totalTokens !== null;
+  return details.completionRoute || hasUsage;
 }
 
 /** Routes that generate text, across the APIs SillyTavern can talk to. */
@@ -289,8 +252,8 @@ function isCompletionRoute(url) {
 /**
  * Hosts that serve code, packages and files, never a model reply.
  *
- * Checked before anything else, so a manifest that happens to contain the
- * word "usage" cannot be counted either.
+ * Checked before anything else, so a manifest that happens to contain token
+ * field names cannot trigger a reply notification either.
  */
 const INFRASTRUCTURE_HOSTS = new Set([
   'github.com', 'api.github.com', 'codeload.github.com', 'raw.githubusercontent.com',
@@ -305,61 +268,30 @@ function isInfrastructure(host, url) {
   return FILE_EXTENSION.test(url?.pathname?.toLowerCase() ?? '');
 }
 
-function lastNumber(text, keys) { let value = null; for (const key of keys) { const matches = [...text.matchAll(new RegExp(`"${key}"\\s*:\\s*(\\d+)`, 'gu'))]; const match = matches.at(-1); if (match) value = Number(match[1]); } return value; }
-function providerFor(host) {
-  if (!host) return 'unknown';
-  if (isOfficialOpenAiHost(host)) return 'openai';
-  if (isOfficialAnthropicHost(host)) return 'anthropic';
-  if (isOfficialGoogleHost(host)) return 'google';
-  return host;
-}
-function completionSourceFor(host, url) {
-  const path = url?.pathname ?? '';
-  if (path.includes(':generateContent') || path.includes(':streamGenerateContent')) return 'google';
-  if (isOfficialOpenAiHost(host) || /\/chat\/completions(?:\/|$)/u.test(path)) return 'openai';
-  if (isOfficialAnthropicHost(host) || /\/messages(?:\/|$)/u.test(path)) return 'anthropic';
-  if (isOfficialGoogleHost(host)) return 'google';
-  return null;
-}
-function isOfficialOpenAiHost(host) { return host === 'api.openai.com'; }
-function isOfficialAnthropicHost(host) { return host === 'api.anthropic.com'; }
-function isOfficialGoogleHost(host) {
-  return Boolean(host) && (host === 'generativelanguage.googleapis.com' || host === 'aiplatform.googleapis.com' || host.endsWith('.aiplatform.googleapis.com'));
-}
 function safeHost(url) { if (!url?.hostname || /^[\d.]+$/u.test(url.hostname) || url.hostname.includes(':')) return null; return url.hostname.toLowerCase().replace(/\.$/u, ''); }
-function modelFromUrl(url) {
-  if (!url) return null;
-  const pathMatch = /\/models\/([^/:?#]+)(?::|\/|$)/u.exec(url.pathname);
-  if (pathMatch?.[1]) return decodeURIComponent(pathMatch[1]).slice(0, 256);
-  const queryModel = url.searchParams.get('model');
-  return queryModel ? queryModel.slice(0, 256) : null;
-}
-function firstString(text, key) { const match = new RegExp(`"${key}"\\s*:\\s*"([^"\\\\]{1,256})"`, 'u').exec(text); return match?.[1] ?? null; }
-function lastString(text, key) { const matches = [...text.matchAll(new RegExp(`"${key}"\\s*:\\s*"([^"\\\\]{1,256})"`, 'gu'))]; return matches.at(-1)?.[1] ?? null; }
 
 /**
- * Where the start of the last finished reply is put, when the manager asked:
- * one small file, written over each time, read by the manager to tell a phone
- * what the character said.
+ * Where the last finished reply is put, when the manager asked: one small
+ * scratch file, replaced each time, read by the manager to tell a phone that
+ * a reply arrived and what the character said.
  */
 export function createReplyFromEnvironment() {
   const file = typeof process.env.STM_REPLY_FILE === 'string' && process.env.STM_REPLY_FILE.length > 0 ? process.env.STM_REPLY_FILE : null;
   if (!file) return null;
-  return async (timestamp, text) => {
-    await mkdir(dirname(file), { recursive: true });
-    await writeFile(file, `${JSON.stringify({ timestamp, text })}\n`, { encoding: 'utf8', mode: 0o600 });
-  };
-}
-
-function createPersistFromEnvironment() {
-  const file = typeof process.env.STM_METRICS_FILE === 'string' && process.env.STM_METRICS_FILE.length > 0 ? process.env.STM_METRICS_FILE : null;
   let writeQueue = Promise.resolve();
   process.on('beforeExit', () => writeQueue);
   return (event) => {
-    if (!file) return;
     writeQueue = writeQueue.then(async () => {
       await mkdir(dirname(file), { recursive: true });
-      await appendFile(file, `${JSON.stringify(event)}\n`, { encoding: 'utf8', mode: 0o600 });
+      const body = `${JSON.stringify(event)}\n`;
+      const temporary = `${file}.tmp`;
+      try {
+        await writeFile(temporary, body, { encoding: 'utf8', mode: 0o600 });
+        await rename(temporary, file);
+      } catch {
+        await writeFile(file, body, { encoding: 'utf8', mode: 0o600 });
+      }
     }).catch(() => undefined);
+    return writeQueue;
   };
 }

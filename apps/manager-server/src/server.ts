@@ -15,7 +15,6 @@ import { HandoffStore } from './cloudflare-handoff.js';
 import { StateStore } from './state.js';
 import { LOG_LIMITS, LogBuffer } from './log-buffer.js';
 import { eraseManagerData } from './reset.js';
-import { SystemStore } from './system.js';
 import { easesPolling, withholdsAddress, WorkerBudget } from './worker-budget.js';
 import { panelStaticRoot } from './bootstrap.js';
 import { ProcessSupervisor, runOf, type Pause } from './supervisor.js';
@@ -36,7 +35,6 @@ import { backupHealth } from './backup-health.js';
 import { DataSummaryCache } from './data-summary.js';
 import { fetchSnapshotToLibrary, filterDeviceFiles, findDeviceForSnapshot, isProfileEmpty, recoverProfileFromR2, restoreSnapshotInPlace } from './r2-restore.js';
 import { TransferMeter } from './progress.js';
-import { MetricsStore } from './metrics.js';
 import { ActivityMeter } from './activity.js';
 import { ReleaseWatch } from './manager-release.js';
 import { APP_EVENT_PREFIX, APP_NOTIFICATION_PREFIX, NotificationCenter, NotificationRules, renderNotification, type NotificationLocale } from './notifications.js';
@@ -45,7 +43,7 @@ import { validSubscription, WebPush } from './web-push.js';
 import { AnnouncementFeed, DEFAULT_ANNOUNCEMENTS_URL } from './announcements.js';
 import { OnlineKeeper } from './online.js';
 import { formatGibibytes, SaverMode } from './saver.js';
-import { capacityFor, checkFits, decideTrim, diskSpace, memoryGuard, roomBeside, roomCheck, roomForBesideInstall, type RestoreSource } from './headroom.js';
+import { capacityFor, checkFits, decideTrim, diskCapacity, diskSpace, memoryGuard, roomBeside, roomCheck, roomForBesideInstall, type RestoreSource } from './headroom.js';
 import { applyManagerSettings, foreignManagerSettings, managerSettingsOffer, restoreFromBucketIfBlank, saveManagerSettings, SettingsOfferWatch, settingsOfferKey, type ManagerSettingsDeps } from './manager-settings.js';
 import { isLocalHostname, machineName } from '../../../packages/contracts/src/index.js';
 import type { AccessLinkKind, AccessLinkPreference, AccessLinkTarget, ManagerSettingsOffer, ManagerSettingsRecord, OwnLinkState, ProcessState } from '../../../packages/contracts/src/index.js';
@@ -135,9 +133,6 @@ const PROTECTED_PATHS = new Set([
   '/api/v1/preview',
   '/api/v1/preview/image',
   '/api/v1/auth/password',
-  '/api/v1/metrics',
-  '/api/v1/system',
-  '/api/v1/system/measure',
   '/api/v1/startup',
   '/api/v1/checklist',
   '/api/v1/saver',
@@ -209,7 +204,6 @@ export interface ManagerServerOptions {
    * fixed address should not have to hold an OAuth grant to say so.
    */
   readonly proxy?: ProxyWorkerManager | null;
-  readonly metrics?: MetricsStore;
   readonly config?: ConfigStore;
   readonly telemetry?: TelemetryTransport;
   /**
@@ -277,7 +271,6 @@ export interface ManagerServer {
   readonly profiles: ProfileStore;
   readonly backups: BackupStore;
   readonly r2: R2Manager;
-  readonly metrics: MetricsStore;
   readonly config: ConfigStore;
   readonly telemetry: TelemetryTransport;
   readonly releases: ReleaseWatch;
@@ -453,7 +446,6 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
   // What was deployed the last time this manager ran, so its own address is
   // known before the tunnel has come back and asked for a redeploy.
   void proxy?.urlFor('manager').then((url) => { managerProxyOrigin = url; }).catch(() => undefined);
-  const metrics = options.metrics ?? new MetricsStore(paths);
   // OAuth connect flows that happened in a window of their own, waiting to be
   // collected by the console that started them; see cloudflare-handoff.ts.
   const handoffs = new HandoffStore();
@@ -536,7 +528,7 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
           const started = await startLocalBackup({ profiles, backups, jobs }, { kind: 'scheduled' });
           return 'error' in started ? started : 'unchanged' in started ? { unchanged: true } : { jobId: started.jobId };
         }
-        const started = await startCloudBackup({ profiles, backups, r2, jobs, metrics, sillyTavernVersion: () => currentSillyTavernVersion(runtime), saveSettings: () => saveManagerSettings({ store, backups, r2, runtime, tunnel, managerTunnel, gateway, logger }, { force: true }) });
+        const started = await startCloudBackup({ profiles, backups, r2, jobs, sillyTavernVersion: () => currentSillyTavernVersion(runtime), saveSettings: () => saveManagerSettings({ store, backups, r2, runtime, tunnel, managerTunnel, gateway, logger }, { force: true }) });
         return 'error' in started ? started : { jobId: started.jobId };
       },
       job: (id) => jobs.get(id),
@@ -634,7 +626,6 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
       legacyHeapMb: (profile) => profiles.recommendedLegacyHeapMb(profile),
     },
     instrumentationPath: instrumentationLoaderPath,
-    metricsFile: metrics.filePath,
     replyFile: replyFile(paths),
     // More memory for SillyTavern in the Android app, where Node's default ran
     // out within a minute on a phone; see heap.ts.
@@ -723,7 +714,6 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
     backups, profiles, r2,
     logger: (line) => { jobs.append('backup', line); baseLogger(line); },
     saveSettings: () => saveManagerSettings({ store, backups, r2, runtime, tunnel, managerTunnel, gateway, logger: baseLogger }),
-    metricsFile: metrics.filePath,
     sillyTavernVersion: () => currentSillyTavernVersion(runtime),
     // Whether this bucket is still holding out a setup nobody here has
     // answered; only delays saving this machine's manager settings.
@@ -808,14 +798,6 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
    * otherwise put every test into saver mode.
    */
   const medium = process.env.NODE_TEST_CONTEXT !== undefined ? { inMemory: false, signal: null } : storageMedium(paths.root, env);
-  const system = new SystemStore({
-    paths,
-    inMemory: medium.inMemory,
-    dataRoot: async () => {
-      const profile = await profiles.getActive();
-      return profile ? profile.dataPath : null;
-    },
-  });
   /*
    * Whether the manager itself has been superseded.
    *
@@ -987,14 +969,13 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
       if (!config.enabled || !config.configured) return 'off';
       return config.mode === 'cloudflare' || config.mode === 'google' ? config.mode : 'keys';
     },
-    // Figures the manager already holds: the last measurement of the profile,
-    // the archives' own sizes, and its count of what went to the bucket.
+    // Figures the manager already holds: the archives' own sizes, and its
+    // count of what went to the bucket.
     sizes: async () => {
-      const snapshot = await system.snapshot();
       const archives = await backups.list().catch(() => null);
       const config = await r2.getConfig().catch(() => null);
       return {
-        dataBytes: snapshot.storage.dataBytes,
+        dataBytes: null,
         backupBytes: archives ? archives.reduce((sum, archive) => sum + archive.sizeBytes, 0) : null,
         cloudBytes: config && config.configured ? config.usage.storageBytes : null,
       };
@@ -1025,10 +1006,7 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
       const state = tunnel.getState();
       return state.mode !== 'off' && state.status !== 'running';
     },
-    freeBytes: async () => {
-      const storage = (await system.snapshot()).storage;
-      return storage.inMemory || storage.totalBytes === null || storage.freeBytes === null ? null : { free: storage.freeBytes, total: storage.totalBytes };
-    },
+    freeBytes: () => (medium.inMemory ? Promise.resolve(null) : diskCapacity(paths.root)),
     cloudUse: async () => {
       const config = await r2.getConfig();
       if (!config.enabled || !config.configured) return null;
@@ -1058,7 +1036,7 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
   notifications.subscribe((notification) => { void push.deliver(notification); });
   // Replies are not in the bell - there would be one for every message - and
   // go only to browsers that subscribed from SillyTavern's page.
-  const replyNotifier = new ReplyNotifier({ metricsFile: metrics.filePath, replyFile: replyFile(paths), deliver: (message) => push.deliverReply(message) });
+  const replyNotifier = new ReplyNotifier({ replyFile: replyFile(paths), deliver: (message) => push.deliverReply(message) });
   // Inside the Android or desktop app, the app shows them: one line of output
   // each, which it reads instead of printing. See ManagerService.
   if (env.STM_ANDROID_APP === '1' || env.STM_DESKTOP_APP === '1') {
@@ -1090,7 +1068,7 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
   announcements?.start();
   const telemetry = options.telemetry ?? new TelemetryTransport({
     paths,
-    metricsFile: metrics.filePath,
+    metricsFile: join(paths.metrics, 'usage-events.jsonl'),
     usageFile: activity.logPath,
     installId: persisted.installId,
     appVersion: persisted.managerVersion,
@@ -1236,10 +1214,8 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
       r2,
       cloudflare,
       google,
-      metrics,
       activity,
       config,
-      system,
       releases,
       online,
       notifications,
@@ -1381,7 +1357,7 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
       // comes back is what gets configured and started rather than something
       // laid over a profile already in use.
       if (activeProfile) {
-        await recoverEmptyProfile(() => Promise.resolve(activeProfile), r2, backups, jobs, metrics.filePath);
+        await recoverEmptyProfile(() => Promise.resolve(activeProfile), r2, backups, jobs);
         dataSummary.invalidate();
       }
       // Reading it first turns a missing config into the handled error below
@@ -1428,7 +1404,6 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
     profiles,
     backups,
     r2,
-    metrics,
     config,
     telemetry,
     releases,
@@ -1477,11 +1452,9 @@ async function handleRequest(options: {
   readonly r2: R2Manager;
   readonly cloudflare: CloudflareConnection | null;
   readonly google: GoogleConnection | null;
-  readonly metrics: MetricsStore;
   /** How much the manager itself is used; see `activity.ts`. */
   readonly activity: ActivityMeter;
   readonly config: ConfigStore;
-  readonly system: SystemStore;
   /** Whether a newer manager has been published; see `manager-release.ts`. */
   readonly releases: ReleaseWatch;
   /** What keeps this manager online; see `online.ts`. */
@@ -1515,7 +1488,7 @@ async function handleRequest(options: {
   readonly onShutdownRequest: (() => void) | undefined;
   readonly onPushRequest: () => void;
 }): Promise<void> {
-  const { request, response, store, sessions, rateLimiter, handoffs, appToken, isManagerExposed, startedAt, publicOrigins, proxiedOrigin, ports, staticRoot, platform, logger, runtime, jobs, supervisor, tunnel, managerTunnel, earlyLink, gateway, profiles, backups, r2, cloudflare, google, metrics, activity, config, system, releases, online, notifications, push, proxy, publishProxies, budget, saver, diskSpace: measureDisk, readBackupHealth, dataSummary, decorateConfig, decorateSecurity, refreshTailscale, shutdownToken, autoInstall, onShutdownRequest, onPushRequest } = options;
+  const { request, response, store, sessions, rateLimiter, handoffs, appToken, isManagerExposed, startedAt, publicOrigins, proxiedOrigin, ports, staticRoot, platform, logger, runtime, jobs, supervisor, tunnel, managerTunnel, earlyLink, gateway, profiles, backups, r2, cloudflare, google, activity, config, releases, online, notifications, push, proxy, publishProxies, budget, saver, diskSpace: measureDisk, readBackupHealth, dataSummary, decorateConfig, decorateSecurity, refreshTailscale, shutdownToken, autoInstall, onShutdownRequest, onPushRequest } = options;
   // Whether the browser's side of this connection is HTTPS, which is not the
   // same question as whether ours is: a hosted console is reached over HTTPS
   // that a proxy terminates before us, and only the proxy's own header says so.
@@ -1561,7 +1534,7 @@ async function handleRequest(options: {
     // The release this machine was running, where the bucket remembers one.
     const selector = releaseToInstall(wanted);
     try {
-      await beginInstallation({ runtime, jobs, supervisor, profiles, backups, r2, system, metrics, paths: store.paths, logger, ...(measureDisk ? { diskSpace: measureDisk } : {}) }, selector);
+      await beginInstallation({ runtime, jobs, supervisor, profiles, backups, r2, paths: store.paths, logger, ...(measureDisk ? { diskSpace: measureDisk } : {}) }, selector);
       logger(selector === 'latest'
         ? logEvent('installer.firstRun', '[installer] installing SillyTavern, because this manager has just been set up and has none')
         : logEvent('installer.firstRunPinned', `[installer] installing SillyTavern ${selector}, the release this machine was running before it was lost`, { version: selector }));
@@ -1818,7 +1791,7 @@ async function handleRequest(options: {
     if (method !== 'GET' && !requireCsrf(context, session.csrfToken)) {
       return;
     }
-    await handleRuntimeRequest(context, session, appToken !== null, isManagerExposed, store, runtime, jobs, supervisor, tunnel, managerTunnel, gateway, profiles, backups, r2, cloudflare, metrics, activity, config, system, online, proxy, publishProxies, budget, logger, handoffs, saver, sessions, notifications, push, google, readBackupHealth, dataSummary, decorateConfig, decorateSecurity, refreshTailscale, measureDisk);
+    await handleRuntimeRequest(context, session, appToken !== null, isManagerExposed, store, runtime, jobs, supervisor, tunnel, managerTunnel, gateway, profiles, backups, r2, cloudflare, activity, config, online, proxy, publishProxies, budget, logger, handoffs, saver, sessions, notifications, push, google, readBackupHealth, dataSummary, decorateConfig, decorateSecurity, refreshTailscale, measureDisk);
     return;
   }
 
@@ -1940,11 +1913,10 @@ async function startCloudBackup(deps: {
   readonly backups: BackupStore;
   readonly r2: R2Manager;
   readonly jobs: JobStore;
-  readonly metrics: MetricsStore;
   readonly sillyTavernVersion: () => Promise<string | null>;
   readonly saveSettings: () => Promise<boolean>;
 }): Promise<StartRefusal | { readonly jobId: string; readonly job: Job }> {
-  const { profiles, backups, r2, jobs, metrics } = deps;
+  const { profiles, backups, r2, jobs } = deps;
   const profile = await profiles.getActive();
   if (!profile) return { error: { status: 409, code: 'profile_required', message: 'Create or activate a profile before uploading to R2' } };
   // An empty profile sent to the bucket would be its newest recovery point.
@@ -1958,12 +1930,6 @@ async function startCloudBackup(deps: {
     jobs.append('backup', settingsSent
       ? logEvent('r2.uploadNowSettings', '[r2] the manager’s own settings are up to date in the bucket')
       : logEvent('r2.uploadNowSettingsSame', '[r2] the bucket already holds these manager settings'));
-    // Its own catch: the usage log is the one part nobody restores by hand,
-    // but it is also the one nobody would want to lose a backup over.
-    const metricsSent = await r2.syncMetricsFile(metrics.filePath, { force: true }).catch(() => null);
-    jobs.append('backup', metricsSent
-      ? logEvent('r2.uploadNowMetrics', `[r2] the usage history is up to date in the bucket (${String(metricsSent.uploadedChunks)} chunk(s) sent)`, { chunks: metricsSent.uploadedChunks })
-      : logEvent('r2.uploadNowMetricsSame', '[r2] the bucket already holds this usage history'));
     const sillyTavernVersion = await deps.sillyTavernVersion().catch(() => null);
     await syncProfileToR2({
       profile, backups, r2, tier: await r2.coldDue() ? 'cold' : 'hot', sillyTavernVersion, signal,
@@ -2157,7 +2123,7 @@ async function adoptRestoredPort(deps: PortAdoptionDeps, port: number): Promise<
   }
 }
 
-async function handleRuntimeRequest(context: RequestContext, session: AdminSession, isApp: boolean, isManagerExposed: () => boolean, store: StateStore, runtime: RuntimeManager, jobs: JobStore, supervisor: ProcessSupervisor, tunnel: TunnelManager, managerTunnel: TunnelManager, gateway: AccessGateway, profiles: ProfileStore, backups: BackupStore, r2: R2Manager, cloudflare: CloudflareConnection | null, metrics: MetricsStore, activity: ActivityMeter, config: ConfigStore, system: SystemStore, online: OnlineKeeper, proxy: ProxyWorkerManager | null, publishProxies: () => void, budget: WorkerBudget, logger: LogSink, handoffs: HandoffStore, saver: SaverMode, sessions: SessionStore, notifications: NotificationCenter, push: WebPush, google: GoogleConnection | null, readBackupHealth: () => Promise<BackupHealth>, dataSummary: DataSummaryCache, decorateConfig: (document: Awaited<ReturnType<ConfigStore['read']>>) => Promise<Awaited<ReturnType<ConfigStore['read']>>>, decorateSecurity: (state: AccessGatewayState, refresh?: boolean) => Promise<AccessGatewayState>, refreshTailscale: (force?: boolean) => Promise<string | null>, measureDisk?: (path: string) => Promise<number | null>): Promise<void> {
+async function handleRuntimeRequest(context: RequestContext, session: AdminSession, isApp: boolean, isManagerExposed: () => boolean, store: StateStore, runtime: RuntimeManager, jobs: JobStore, supervisor: ProcessSupervisor, tunnel: TunnelManager, managerTunnel: TunnelManager, gateway: AccessGateway, profiles: ProfileStore, backups: BackupStore, r2: R2Manager, cloudflare: CloudflareConnection | null, activity: ActivityMeter, config: ConfigStore, online: OnlineKeeper, proxy: ProxyWorkerManager | null, publishProxies: () => void, budget: WorkerBudget, logger: LogSink, handoffs: HandoffStore, saver: SaverMode, sessions: SessionStore, notifications: NotificationCenter, push: WebPush, google: GoogleConnection | null, readBackupHealth: () => Promise<BackupHealth>, dataSummary: DataSummaryCache, decorateConfig: (document: Awaited<ReturnType<ConfigStore['read']>>) => Promise<Awaited<ReturnType<ConfigStore['read']>>>, decorateSecurity: (state: AccessGatewayState, refresh?: boolean) => Promise<AccessGatewayState>, refreshTailscale: (force?: boolean) => Promise<string | null>, measureDisk?: (path: string) => Promise<number | null>): Promise<void> {
   const { pathname, ports, request, response, searchParams } = context;
   const method = request.method ?? 'GET';
   const adoptSillyTavernPort = (port: number): Promise<void> =>
@@ -2441,10 +2407,6 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
     sendJson(response, 200, { config: updated });
     return;
   }
-  if (pathname === '/api/v1/r2/usage' && method === 'GET') {
-    sendJson(response, 200, await r2.cloudflareUsage({ refresh: searchParams.get('refresh') === '1' }));
-    return;
-  }
   if (pathname.startsWith('/api/v1/r2/cloudflare')) {
     await handleCloudflareRequest(context, store, cloudflare, r2, proxy, publishProxies, logger, handoffs);
     return;
@@ -2491,10 +2453,10 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
   }
   if (pathname === '/api/v1/r2/restore' && method === 'POST') {
     const installRelease = async (wanted?: string | null): Promise<void> => {
-      await beginInstallation({ runtime, jobs, supervisor, profiles, backups, r2, system, metrics, paths: store.paths, logger, ...(measureDisk ? { diskSpace: measureDisk } : {}) }, releaseToInstall(wanted));
+      await beginInstallation({ runtime, jobs, supervisor, profiles, backups, r2, paths: store.paths, logger, ...(measureDisk ? { diskSpace: measureDisk } : {}) }, releaseToInstall(wanted));
     };
     void restoreAfterSignIn({
-      store, backups, r2, runtime, jobs, profiles, gateway, metrics, supervisor,
+      store, backups, r2, runtime, jobs, profiles, gateway, supervisor,
       tunnel, managerTunnel, ports, firstInstall: installRelease, adoptSillyTavernPort, adoptKeepOnline, logger, force: true, isApp,
     }).catch((error: unknown) => {
       logger(logEvent('r2.settingsRestoreFailed', `[r2] this machine could not be brought back from the bucket: ${error instanceof Error ? error.message : 'unknown error'}`, { reason: error instanceof Error ? error.message : 'unknown error' }));
@@ -2732,7 +2694,7 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
   // rather than the frequent subset, because someone asking for it by hand is
   // asking for a complete recovery point.
   if ((pathname === '/api/v1/r2/upload' || pathname === '/api/v1/r2/sync') && method === 'POST') {
-    const started = await startCloudBackup({ profiles, backups, r2, jobs, metrics, sillyTavernVersion: () => currentSillyTavernVersion(runtime), saveSettings: () => saveManagerSettings({ store, backups, r2, runtime, tunnel, managerTunnel, gateway, logger }, { force: true }) });
+    const started = await startCloudBackup({ profiles, backups, r2, jobs, sillyTavernVersion: () => currentSillyTavernVersion(runtime), saveSettings: () => saveManagerSettings({ store, backups, r2, runtime, tunnel, managerTunnel, gateway, logger }, { force: true }) });
     if ('error' in started) { sendError(response, started.error.status, started.error.code, started.error.message); return; }
     sendJson(response, 202, started);
     return;
@@ -2755,18 +2717,6 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
       return;
     }
     sendJson(response, 200, jobs.logs(afterValue, source));
-    return;
-  }
-  if (pathname === '/api/v1/metrics' && method === 'GET') {
-    const requestedDays = Number(searchParams.get('days') ?? 30);
-    if (!Number.isInteger(requestedDays) || requestedDays < 1 || requestedDays > 90) {
-      sendError(response, 400, 'invalid_metrics_range', 'Metrics range must be between 1 and 90 days');
-      return;
-    }
-    // How much the manager was used rides along with how much was asked of
-    // the providers, because the two are read together: hours that produced
-    // no requests are as much a part of the picture as requests are.
-    sendJson(response, 200, { ...(await metrics.snapshot(new Date(), requestedDays)), appUsage: await activity.summary(requestedDays) });
     return;
   }
   if (pathname === '/api/v1/versions' && method === 'GET') {
@@ -2804,7 +2754,7 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
       return;
     }
     try {
-      const started = await beginInstallation({ runtime, jobs, supervisor, profiles, backups, r2, system, metrics, paths: store.paths, logger, ...(measureDisk ? { diskSpace: measureDisk } : {}) }, selector as VersionSelector);
+      const started = await beginInstallation({ runtime, jobs, supervisor, profiles, backups, r2, paths: store.paths, logger, ...(measureDisk ? { diskSpace: measureDisk } : {}) }, selector as VersionSelector);
       sendJson(response, 202, { installationId: started.installationId, job: started.job });
     } catch (error: unknown) {
       if (error instanceof RuntimeError) { sendError(response, 409, error.code, error.message); return; }
@@ -2827,7 +2777,7 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
     const selector = moving ? current.selector : current.resolvedRef;
     if (!isVersionSelector(selector)) { sendError(response, 409, 'invalid_version', 'The installed version cannot be installed again'); return; }
     try {
-      const started = await beginInstallation({ runtime, jobs, supervisor, profiles, backups, r2, system, metrics, paths: store.paths, logger, ...(measureDisk ? { diskSpace: measureDisk } : {}) }, selector as VersionSelector, { fresh: true });
+      const started = await beginInstallation({ runtime, jobs, supervisor, profiles, backups, r2, paths: store.paths, logger, ...(measureDisk ? { diskSpace: measureDisk } : {}) }, selector as VersionSelector, { fresh: true });
       sendJson(response, 202, { installationId: started.installationId, job: started.job });
     } catch (error: unknown) {
       if (error instanceof RuntimeError) { sendError(response, 409, error.code, error.message); return; }
@@ -3410,15 +3360,6 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
     sendJson(response, 200, { saver: saver.state() });
     return;
   }
-  if (pathname === '/api/v1/system' && method === 'GET') {
-    sendJson(response, 200, await system.snapshot());
-    return;
-  }
-  if (pathname === '/api/v1/system/measure' && method === 'POST') {
-    system.remeasure();
-    sendJson(response, 202, await system.snapshot());
-    return;
-  }
   /*
    * Everything the console watches on its clock, in one answer.
    *
@@ -3572,7 +3513,6 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
       ...(easesPolling(budget.level()) ? { easePolling: true } : {}),
       notifications: notifications.summary(),
       // Asked for by name above; absent when the console is not showing them.
-      ...(sections.has('system') ? { system: await system.snapshot() } : {}),
       ...(logs ? { logs } : {}),
       ...(backupsTag === undefined ? {} : { backupsTag }),
       ...(backupList ? { backups: backupList } : {}),
@@ -3736,14 +3676,11 @@ async function withFixedAddress(state: TunnelState, proxy: ProxyWorkerManager | 
 /** What starting an installation needs, whoever asked for it. */
 interface InstallationDeps {
   readonly runtime: RuntimeManager;
-  /** Where the usage log is, so a recovered machine gets its history back too. */
-  readonly metrics: MetricsStore;
   readonly jobs: JobStore;
   readonly supervisor: ProcessSupervisor;
   readonly profiles: ProfileStore;
   readonly backups: BackupStore;
   readonly r2: R2Manager;
-  readonly system: SystemStore;
   readonly paths: PlatformPaths;
   readonly logger: LogSink;
   readonly diskSpace?: (path: string) => Promise<number | null>;
@@ -3795,7 +3732,7 @@ function installationWithJob(installation: Installation, job: Job | null): Insta
  * decides what that means for its own answer.
  */
 async function beginInstallation(deps: InstallationDeps, selector: VersionSelector, options: { readonly fresh?: boolean } = {}): Promise<{ installationId: string; job: Job }> {
-  const { runtime, jobs, supervisor, profiles, backups, r2, system, paths, logger } = deps;
+  const { runtime, jobs, supervisor, profiles, backups, r2, paths, logger } = deps;
   const previousInstallation = await runtime.getActiveInstallation();
   let queuedId = '';
   let installedBeside = false;
@@ -3896,7 +3833,7 @@ async function beginInstallation(deps: InstallationDeps, selector: VersionSelect
       // before SillyTavern is started on an empty profile.
       // The profile is made inside, so the slot is held before it exists
       // and the scheduler cannot find it half-restored.
-      await recoverEmptyProfile(() => profiles.ensureDefault({ installationId: installation.id, runtimePath: installation.runtimePath }), r2, backups, jobs, deps.metrics.filePath);
+      await recoverEmptyProfile(() => profiles.ensureDefault({ installationId: installation.id, runtimePath: installation.runtimePath }), r2, backups, jobs);
       activeProfile = await profiles.getActive();
     }
     if (activeProfile) {
@@ -3945,10 +3882,6 @@ async function beginInstallation(deps: InstallationDeps, selector: VersionSelect
       });
     }
     await runtime.cleanupLegacyRuntimeCopies?.(installation.id);
-    // There is a profile now where a moment ago there was none, and on the
-    // overview its size is the line somebody who has just installed is
-    // watching. Walked now rather than on whatever poll next falls due.
-    system.remeasure();
     jobs.finish(queued.id, 'succeeded', null);
   }).catch(async (error: unknown) => {
     // Putting SillyTavern back is best effort: this path only runs because
@@ -4626,7 +4559,6 @@ interface RestoreAfterSignInDeps {
   readonly jobs: JobStore;
   readonly profiles: ProfileStore;
   readonly gateway: AccessGateway;
-  readonly metrics: MetricsStore;
   readonly tunnel: TunnelManager;
   readonly managerTunnel: TunnelManager;
   readonly ports: ServerPorts;
@@ -4700,29 +4632,12 @@ async function bringThisMachineBack(
   settings: ManagerSettingsDeps,
   running: { readonly job: Job; readonly signal: AbortSignal },
 ): Promise<void> {
-  const { r2, backups, jobs, profiles, metrics, logger } = deps;
+  const { r2, backups, jobs, profiles, logger } = deps;
   const restored = await restoreSettings(deps, settings).catch((error: unknown) => {
     logger(logEvent('r2.settingsRestoreFailed', `[r2] the settings in the bucket could not be applied: ${error instanceof Error ? error.message : 'unknown error'}`, { reason: error instanceof Error ? error.message : 'unknown error' }));
     return null;
   });
   if (restored) {
-    /*
-     * The usage history, which is not part of a recovery point and so comes
-     * back on its own.
-     *
-     * Only onto a machine whose own log is still empty - the log is
-     * append-only and this writes the bucket's copy over it - and here rather
-     * than only with the profile below, because on a machine with nothing
-     * installed there is no profile to recover into and that step never runs.
-     * A machine put back together with months of chats and a metrics page
-     * reading zero looks like a restore that half worked.
-     */
-    if (deps.force || await metricsFileIsEmpty(metrics.filePath)) {
-      await r2.restoreMetricsFile(metrics.filePath).catch((error: unknown) => {
-        logger(logEvent('r2.metricsRecoveryFailed', `[r2] the usage history could not be brought back: ${error instanceof Error ? error.message : 'unknown error'}`, { reason: error instanceof Error ? error.message : 'unknown error' }));
-        return null;
-      });
-    }
     // Now that the bucket is this machine's, the record in it can be. The
     // attempt inside the restore itself came before the takeover and will have
     // been refused; this is the one that lands, and it is what stops the
@@ -4767,7 +4682,7 @@ async function bringThisMachineBack(
     await refillProfile(deps, profile, running);
     return;
   }
-  await recoverEmptyProfile(() => Promise.resolve(profile), r2, backups, jobs, metrics.filePath, running, deps.supervisor);
+  await recoverEmptyProfile(() => Promise.resolve(profile), r2, backups, jobs, running, deps.supervisor);
 }
 
 /**
@@ -4854,21 +4769,6 @@ async function refillProfile(
     logger(logEvent('r2.recovered', `[r2] the recovery point from ${newest.createdAt} is back in this profile`, { createdAt: newest.createdAt }));
   } finally {
     release();
-  }
-}
-
-/**
- * Whether this machine's usage log has nothing in it yet.
- *
- * Asked before the bucket's copy is written over it: the log is append-only,
- * and a restore onto one that has been added to since would throw away
- * whatever was added. A missing file is as empty as a file gets.
- */
-async function metricsFileIsEmpty(path: string): Promise<boolean> {
-  try {
-    return (await stat(path)).size === 0;
-  } catch {
-    return true;
   }
 }
 
@@ -5778,7 +5678,7 @@ async function announceRecoverable(r2: R2Manager, logger: LogSink): Promise<void
   }
 }
 
-async function recoverEmptyProfile(settle: () => Promise<Profile>, r2: R2Manager, backups: BackupStore, jobs: JobStore, metricsFile: string, running?: { readonly job: Job; readonly signal: AbortSignal }, supervisor?: ProcessSupervisor): Promise<void> {
+async function recoverEmptyProfile(settle: () => Promise<Profile>, r2: R2Manager, backups: BackupStore, jobs: JobStore, running?: { readonly job: Job; readonly signal: AbortSignal }, supervisor?: ProcessSupervisor): Promise<void> {
   /*
    * The backup slot is held from before the profile exists.
    *
@@ -5858,7 +5758,6 @@ async function recoverEmptyProfile(settle: () => Promise<Profile>, r2: R2Manager
       // Nobody is here to be asked, and the profile this writes into is empty,
       // so there is nothing an odd-looking recovery point could destroy.
       restore: async (archivePath) => { await backups.restore(profile, archivePath, { mode: 'replace', force: true }); },
-      metricsFile,
     }).then(
       // A job handed in from outside is finished by whoever opened it, which
       // is what keeps a sign-in one job from beginning to end.

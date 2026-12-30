@@ -1,10 +1,10 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { hostname, type as systemType } from 'node:os';
 import { mkdir, open, readFile, rename, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
-import { formatBytes, logEvent, logLineText, type BackupContents, type DevicesStatus, type LogSink, type ManagerSettingsRecord, type OtherDevice, type Profile, type R2CheckResult, type R2CloudflareUsage, type R2Config, type R2ConnectionMode, type R2EnvironmentField, type R2Object, type R2SnapshotSummary, type R2Transfer, type R2Usage, type R2UsageResponse, type R2UsageWarning, type TransferProgress } from '../../contracts/src/index.js';
+import { join } from 'node:path';
+import { formatBytes, logEvent, logLineText, type BackupContents, type DevicesStatus, type LogSink, type ManagerSettingsRecord, type OtherDevice, type Profile, type R2CheckResult, type R2Config, type R2ConnectionMode, type R2EnvironmentField, type R2Object, type R2SnapshotSummary, type R2Transfer, type R2Usage, type TransferProgress } from '../../contracts/src/index.js';
 import { describeContents } from '../../backup/src/contents.js';
-import { parseS3Endpoint, R2_FREE_TIER, readR2Usage } from '../../cloudflare/src/index.js';
+import { parseS3Endpoint, readR2Usage } from '../../cloudflare/src/index.js';
 import { ioConcurrency, runPooled } from '../../platform/src/index.js';
 import type { PlatformPaths } from '../../platform/src/index.js';
 import type { CloudflareConnection, KnownBucket } from './cloudflare-connection.js';
@@ -42,7 +42,6 @@ import { S3ObjectStore, type R2Credentials } from './s3.js';
 import { R2Error, R2HttpError, type Billing, type ObjectRecord, type ObjectStore } from './store.js';
 import { addOperations, monthKey, readUsage, writeUsage, USAGE_FLUSH_MS, USAGE_OBJECT } from './usage-record.js';
 import { readManagerSettings, settingsUnchanged, writeManagerSettings, MANAGER_SETTINGS_MIN_INTERVAL_MS, MANAGER_SETTINGS_OBJECT, MANAGER_SETTINGS_PREFIX } from './manager-settings.js';
-import { readMetricsArchive, writeMetricsArchive, METRICS_OBJECT, METRICS_PREFIX } from './metrics-archive.js';
 import {
   blobKey,
   decodeBlob,
@@ -50,7 +49,6 @@ import {
   encodeBlob,
   encodeSnapshot,
   hashFile,
-  looksUnchanged,
   referencedHashes,
   shouldCompress,
   snapshotKey,
@@ -84,7 +82,6 @@ const BLOB_PREFIX = `${OBJECT_PREFIX}blobs/`;
 const SNAPSHOT_PREFIX = `${OBJECT_PREFIX}snapshots/`;
 const DEVICES_FULL_PREFIX = `${OBJECT_PREFIX}${DEVICES_PREFIX}`;
 const SETTINGS_FULL_PREFIX = `${OBJECT_PREFIX}${MANAGER_SETTINGS_PREFIX}`;
-const METRICS_FULL_PREFIX = `${OBJECT_PREFIX}${METRICS_PREFIX}`;
 const SYNC_PREFIX = `${OBJECT_PREFIX}sync/`;
 const SWEEP_KEY = `${OBJECT_PREFIX}${SWEEP_OBJECT}`;
 const LEGACY_LINE_KEY = `${OBJECT_PREFIX}${LEGACY_LINE_OBJECT}`;
@@ -92,13 +89,10 @@ const LEGACY_CLAIM_KEY = `${OBJECT_PREFIX}owner.json`;
 const USAGE_KEY = `${OBJECT_PREFIX}${USAGE_OBJECT}`;
 const MANAGER_SETTINGS_KEY = `${OBJECT_PREFIX}${MANAGER_SETTINGS_OBJECT}`;
 const LEGACY_SETTINGS_PREVIOUS_KEY = `${OBJECT_PREFIX}manager-previous.json`;
-const METRICS_KEY = `${OBJECT_PREFIX}${METRICS_OBJECT}`;
 /** How long Cloudflare's usage figures are reused before asking again. */
 const CLOUD_USAGE_TTL_MS = 15 * 60 * 1000;
 /** How old those figures may be and still count towards the ceilings before a backup. */
 const CLOUD_USAGE_GUARD_MAX_AGE_MS = 60 * 60 * 1000;
-/** A figure this close to its limit is worth saying something about. */
-const WARNING_RATIO = 0.8;
 /** How old an unreferenced chunk must be (by storage time) before a sweep removes it. */
 const SWEEP_GRACE_MS = 24 * 60 * 60 * 1000;
 /** One listing page. R2 caps it here too, so asking for more changes nothing. */
@@ -219,11 +213,6 @@ interface StoredR2Config {
   readonly lastSnapshot: { readonly profileId: string; readonly id: string } | null;
   /** What the manager restored by itself on the way up; see R2Config.lastRecovery. */
   readonly lastRecovery: { readonly at: string; readonly createdAt: string; readonly fileCount: number; readonly sizeBytes?: number } | null;
-  /**
-   * The usage log as it was when it last went up, so a run that has nothing to
-   * add costs one stat rather than a read of the whole file.
-   */
-  readonly lastMetrics: HashedFile | null;
   /**
    * The setup another machine left here that the reader has already answered.
    *
@@ -375,7 +364,7 @@ export class R2Manager {
    * to the manager, because the manager is what outlives a request.
    */
   private charges = { write: 0, read: 0 };
-  private cloudUsage: { readonly at: number; readonly usage: R2CloudflareUsage } | null = null;
+  private cloudUsage: { readonly at: number; readonly fetchedAt: string; readonly storageBytes: number | null; readonly classA: number } | null = null;
   private chargesWrittenAt = 0;
   /** Held while the bucket's own count is being updated, which is itself charged. */
   private usageFlushing = false;
@@ -609,9 +598,9 @@ export class R2Manager {
       // what tidying has just cleared is taken off one read before that.
       const cloud = config.mode === 'cloudflare' ? await this.recentCloudUsage() : null;
       const cleared = cloud && Date.parse(cloud.fetchedAt) <= this.lastFreedAt ? this.lastFreedBytes : 0;
-      const cloudStorage = Math.max(0, (cloud?.bucket.storageBytes ?? 0) - cleared);
+      const cloudStorage = Math.max(0, (cloud?.storageBytes ?? 0) - cleared);
       const storageUsed = Math.max(usage.storageBytes, cloudStorage);
-      const writesUsed = Math.max(usage.writeOperations, cloud?.bucket.operations.classA ?? 0);
+      const writesUsed = Math.max(usage.writeOperations, cloud?.classA ?? 0);
       if (storageUsed >= config.maxStorageBytes) {
         throw new R2Error('r2_storage_ceiling', `The bucket is holding ${formatBytes(storageUsed)}, at or above the ${formatBytes(config.maxStorageBytes)} ceiling. Lower retention or raise the ceiling.`);
       }
@@ -1082,7 +1071,7 @@ export class R2Manager {
       const target = await this.storageTarget(config);
       const client = this.client(config);
       const objects = await this.listAll(config, OBJECT_PREFIX, client);
-      const { blobs, snapshotKeys, metricsKeys, legacyObjectCount, legacyBytes } = summarizeObjects(objects);
+      const { blobs, snapshotKeys, legacyObjectCount, legacyBytes } = summarizeObjects(objects);
       /*
        * A listing without the recovery point this machine wrote last is not
        * the whole bucket, whatever it says.
@@ -1104,14 +1093,6 @@ export class R2Manager {
         }
       }
       const wanted = referencedHashes(snapshots);
-      /*
-       * Keep chunks referenced by every metrics archive (each device's
-       * `metrics/<deviceId>.json` and the legacy `metrics.json`).
-       */
-      for (const key of metricsKeys) {
-        const archive = await readMetricsArchive(client, key);
-        for (const chunk of archive?.chunks ?? []) wanted.add(chunk.hash);
-      }
 
       // Measure "now" by storage's own clock (max lastModified in the listing),
       // falling back to local clock only when no object carries a timestamp.
@@ -1259,44 +1240,29 @@ export class R2Manager {
   }
 
   /**
-   * What Cloudflare's analytics say the signed-in bucket and its account used
-   * this month, with warnings for anything close to a limit.
-   *
-   * Asked for at most every fifteen minutes unless `refresh` says otherwise: the
-   * analytics API has a limit of its own, and the figures lag anyway. A query
-   * that fails still returns the last figures, with the error beside them.
+   * Cloudflare's bucket usage if it is recent enough to hold the backup
+   * ceilings against, fetched at most every fifteen minutes when not.
    */
-  public async cloudflareUsage(options: { readonly refresh?: boolean } = {}): Promise<R2UsageResponse> {
-    const config = await this.load();
-    if (config.mode !== 'cloudflare' || !this.cloudflare) return { usage: null, unavailable: 'keys_mode', error: null };
-    const status = await this.cloudflare.status();
-    if (status.state !== 'connected') return { usage: null, unavailable: 'not_connected', error: null };
-    if (!status.analyticsGranted) return { usage: null, unavailable: 'analytics_not_granted', error: null };
+  private async recentCloudUsage(): Promise<{ readonly fetchedAt: string; readonly storageBytes: number | null; readonly classA: number } | null> {
     const cached = this.cloudUsage;
-    if (cached && !options.refresh && this.now().getTime() - cached.at < CLOUD_USAGE_TTL_MS) return { usage: cached.usage, unavailable: null, error: null };
+    if (cached && this.now().getTime() - cached.at < CLOUD_USAGE_TTL_MS) return cached;
+    if (!this.cloudflare) return null;
     try {
+      const status = await this.cloudflare.status();
+      if (status.state !== 'connected' || !status.analyticsGranted) return null;
       const target = await this.cloudflare.target();
-      if (!target) return { usage: null, unavailable: 'not_connected', error: null };
+      if (!target) return null;
       const now = this.now();
       // Analytics name a bucket bound to a jurisdiction with the jurisdiction in front.
       const bucketName = target.jurisdiction === 'default' ? target.bucket : `${target.jurisdiction}_${target.bucket}`;
       const report = await readR2Usage(this.cloudflare.cloudflareApi(), target.account.id, bucketName, now);
-      const usage: R2CloudflareUsage = { ...report, fetchedAt: now.toISOString(), freeTier: { ...R2_FREE_TIER }, warnings: usageWarnings(report, config) };
-      this.cloudUsage = { at: now.getTime(), usage };
-      return { usage, unavailable: null, error: null };
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : 'The usage figures could not be read';
-      return { usage: cached?.usage ?? null, unavailable: cached ? null : 'query_failed', error: message };
+      const fresh = { at: now.getTime(), fetchedAt: now.toISOString(), storageBytes: report.bucket.storageBytes, classA: report.bucket.operations.classA };
+      this.cloudUsage = fresh;
+      return fresh;
+    } catch {
+      // A backup never waits on, or fails because of, the analytics being down.
+      return cached && this.now().getTime() - cached.at < CLOUD_USAGE_GUARD_MAX_AGE_MS ? cached : null;
     }
-  }
-
-  /** Cloudflare's figures if they are recent enough to hold a ceiling against, fetched if not. */
-  private async recentCloudUsage(): Promise<R2CloudflareUsage | null> {
-    const cached = this.cloudUsage;
-    if (cached && this.now().getTime() - cached.at < CLOUD_USAGE_GUARD_MAX_AGE_MS) return cached.usage;
-    // A backup never waits on, or fails because of, the analytics being down.
-    const fetched = await this.cloudflareUsage().catch(() => null);
-    return fetched?.usage && this.now().getTime() - Date.parse(fetched.usage.fetchedAt) < CLOUD_USAGE_GUARD_MAX_AGE_MS ? fetched.usage : null;
   }
 
   /**
@@ -2201,70 +2167,6 @@ export class R2Manager {
   }
 
   /**
-   * Send whatever of this device's usage log (`metrics/<deviceId>.json`) the
-   * bucket does not already hold.
-   */
-  public async syncMetricsFile(path: string, options: { readonly force?: boolean } = {}): Promise<{ readonly uploadedChunks: number; readonly sizeBytes: number } | null> {
-    const config = await this.load();
-    if (!config.enabled) return null;
-    const file = await hashFile(METRICS_OBJECT, path);
-    if (!file || file.chunks.length === 0) return null;
-    if (!options.force && looksUnchanged(config.lastMetrics ?? undefined, file.sizeBytes, file.mtimeMs)) return null;
-    return await this.exclusive(async () => {
-      const targetSync = await this.syncTarget(await this.requireUsable());
-      const usable = targetSync.config;
-      const client = this.client(usable);
-      await this.trustLedger(usable, targetSync.target, client);
-      const state = await this.devicesStore.forTarget(targetSync.target, this.installId);
-      await this.ledger.load();
-      const missing = file.chunks.filter((chunk) => !this.ledger.has(chunk.hash));
-      const sent = missing.length === 0
-        ? { hashes: [], bytes: 0 }
-        : await this.uploadChunks(client, { source: { file, path }, chunks: missing });
-      // Appended to past a chunk boundary mid-read, or briefly locked; the next run sends it.
-      if (sent === 'gone' || sent === 'changed' || sent === 'unreadable') return null;
-      await client.flush?.();
-      await this.ledger.add(sent.hashes);
-      const key = `${METRICS_FULL_PREFIX}${state.deviceId}.json`;
-      await writeMetricsArchive(client, key, { schemaVersion: 1, updatedAt: this.now().toISOString(), sizeBytes: file.sizeBytes, chunks: file.chunks });
-      await this.save({ ...(await this.load()), lastMetrics: file });
-      await this.recordCharges();
-      this.logger(logEvent('r2.metricsSynced', `[r2] sent ${sent.hashes.length} chunk(s) of the usage log, now ${formatBytes(file.sizeBytes)}`, { chunks: sent.hashes.length, size: formatBytes(file.sizeBytes) }));
-      return { uploadedChunks: sent.hashes.length, sizeBytes: file.sizeBytes };
-    });
-  }
-
-  /**
-   * Put the usage log back, reading this device's own archive first and then
-   * falling back to the legacy `metrics.json`.
-   */
-  public async restoreMetricsFile(path: string): Promise<{ readonly sizeBytes: number } | null> {
-    const config = await this.requireUsable();
-    const target = await this.storageTarget(config);
-    const state = await this.devicesStore.forTarget(target, this.installId);
-    const client = this.client(config);
-    try {
-      const own = await readMetricsArchive(client, `${METRICS_FULL_PREFIX}${state.deviceId}.json`);
-      const archive = own && own.chunks.length > 0 ? own : await readMetricsArchive(client, METRICS_KEY);
-      if (!archive || archive.chunks.length === 0) return null;
-      await mkdir(dirname(path), { recursive: true });
-      const handle = await open(path, 'w');
-      try {
-        for (const chunk of archive.chunks) {
-          const body = await decodeBlob(await client.getObject(blobKey(OBJECT_PREFIX, chunk.hash)));
-          await handle.write(body, 0, body.byteLength, chunk.offset);
-        }
-      } finally {
-        await handle.close().catch(() => undefined);
-      }
-      this.logger(logEvent('r2.metricsRestored', `[r2] brought back ${formatBytes(archive.sizeBytes)} of usage history`, { size: formatBytes(archive.sizeBytes) }));
-      return { sizeBytes: archive.sizeBytes };
-    } finally {
-      await this.recordCharges().catch(() => undefined);
-    }
-  }
-
-  /**
    * The newest manager settings written by another device (including the legacy
    * `manager.json` when it does not belong to this device).
    */
@@ -2449,20 +2351,6 @@ export class R2Manager {
     this.writeQueue = previous.then(operation, operation);
     await this.writeQueue;
   }
-}
-
-function usageWarnings(report: Pick<R2CloudflareUsage, 'bucket' | 'account'>, config: StoredR2Config): R2UsageWarning[] {
-  const warnings: R2UsageWarning[] = [];
-  const check = (scope: R2UsageWarning['scope'], metric: R2UsageWarning['metric'], used: number | null, limit: number): void => {
-    if (used !== null && limit > 0 && used >= limit * WARNING_RATIO) warnings.push({ scope, metric, used, limit });
-  };
-  check('account', 'storage', report.account.storageBytes, R2_FREE_TIER.storageBytes);
-  check('account', 'classA', report.account.operations.classA, R2_FREE_TIER.classA);
-  check('account', 'classB', report.account.operations.classB, R2_FREE_TIER.classB);
-  check('bucket', 'storage', report.bucket.storageBytes, config.maxStorageBytes);
-  check('bucket', 'classA', report.bucket.operations.classA, config.maxWriteOperations);
-  check('bucket', 'classB', report.bucket.operations.classB, config.maxReadOperations);
-  return warnings;
 }
 
 interface PlannedFile {
@@ -2688,20 +2576,17 @@ function isLegacyObjectKey(key: string): boolean {
     && !key.startsWith(SNAPSHOT_PREFIX)
     && !key.startsWith(DEVICES_FULL_PREFIX)
     && !key.startsWith(SETTINGS_FULL_PREFIX)
-    && !key.startsWith(METRICS_FULL_PREFIX)
     && !key.startsWith(SYNC_PREFIX)
     && key !== LEGACY_CLAIM_KEY
     && key !== USAGE_KEY
     && key !== MANAGER_SETTINGS_KEY
-    && key !== LEGACY_SETTINGS_PREVIOUS_KEY
-    && key !== METRICS_KEY;
+    && key !== LEGACY_SETTINGS_PREVIOUS_KEY;
 }
 
 /** What a listing of the manager's prefix holds, sorted by kind. */
-function summarizeObjects(objects: readonly ObjectRecord[]): { blobs: Map<string, ObjectRecord>; snapshotKeys: string[]; metricsKeys: string[]; legacyObjectCount: number; legacyBytes: number; totalBytes: number } {
+function summarizeObjects(objects: readonly ObjectRecord[]): { blobs: Map<string, ObjectRecord>; snapshotKeys: string[]; legacyObjectCount: number; legacyBytes: number; totalBytes: number } {
   const blobs = new Map<string, ObjectRecord>();
   const snapshotKeys: string[] = [];
-  const metricsKeys: string[] = [];
   let legacyObjectCount = 0;
   let legacyBytes = 0;
   let totalBytes = 0;
@@ -2713,17 +2598,12 @@ function summarizeObjects(objects: readonly ObjectRecord[]): { blobs: Map<string
       continue;
     }
     if (object.key.startsWith(SNAPSHOT_PREFIX)) { snapshotKeys.push(object.key); continue; }
-    if (object.key === METRICS_KEY || parsePrefixedJsonId(object.key, METRICS_FULL_PREFIX) !== null) {
-      metricsKeys.push(object.key);
-      continue;
-    }
     if (!isLegacyObjectKey(object.key)) continue;
-    // Whole-ZIP archives from the version before this one. They are not
-    // read and not deleted behind the operator's back; the panel offers it.
+    // Legacy objects from older releases (whole-ZIP archives, old metrics archives).
     legacyObjectCount += 1;
     legacyBytes += object.sizeBytes;
   }
-  return { blobs, snapshotKeys, metricsKeys, legacyObjectCount, legacyBytes, totalBytes };
+  return { blobs, snapshotKeys, legacyObjectCount, legacyBytes, totalBytes };
 }
 
 /**
@@ -2785,6 +2665,8 @@ function parseStoredConfig(value: unknown): StoredR2Config {
   delete current.localIntervalMinutes;
   // Bucket ownership claims were replaced by per-device cards.
   delete current.claim;
+  // Usage metrics archives are no longer uploaded.
+  delete current.lastMetrics;
   const config: StoredR2Config = {
     ...defaults,
     ...current,
@@ -2811,7 +2693,6 @@ function defaultStoredConfig(now: Date): StoredR2Config {
     lastFingerprint: null,
     lastSnapshot: null,
     lastRecovery: null,
-    lastMetrics: null,
     settingsOfferAnswered: null,
     usage: {
       storageBytes: 0,

@@ -820,9 +820,6 @@
       "cloudflareConnectFailed": "Kết nối tới Cloudflare thất bại: {reason}",
       "googleConnectFailed": "Kết nối Google Drive thất bại: {reason}",
       "cloudSignedOut": "{provider} đã hết hạn hoặc bị thu hồi đăng nhập; kết nối lại để sao lưu tiếp",
-      "metricsRecoveryFailed": "Không lấy lại được lịch sử sử dụng: {reason}",
-      "metricsRestored": "Đã lấy lại {size} lịch sử sử dụng",
-      "metricsSynced": "Đã gửi {chunks} mảnh của nhật ký sử dụng, hiện là {size}",
       "recovered": "Điểm khôi phục từ {createdAt} đã trở lại hồ sơ này",
       "recovering": "Hồ sơ này đang trống và kho lưu trữ có một điểm khôi phục từ {createdAt}; đang lấy về",
       "recoveryFailed": "Không lấy lại được điểm khôi phục nào trong kho lưu trữ: {reason}",
@@ -837,8 +834,6 @@
       "targetChanged": "Bản sao lưu giờ đi tới một kho lưu trữ khác, nơi đã có sẵn {chunks} mảnh; chỉ gửi phần còn thiếu",
       "uploadNowSettings": "Thiết lập của trình quản lý đã được cập nhật trong kho lưu trữ",
       "uploadNowSettingsSame": "Kho lưu trữ đã có sẵn thiết lập này của trình quản lý",
-      "uploadNowMetrics": "Lịch sử sử dụng đã được cập nhật trong kho lưu trữ (đã gửi {chunks} mảnh)",
-      "uploadNowMetricsSame": "Kho lưu trữ đã có sẵn lịch sử sử dụng này",
       "usageRecordSkipped": "Không cập nhật được số thao tác tính phí mà kho lưu trữ tự ghi: {reason}",
       "deviceCardSkipped": "Không cập nhật được thẻ máy trên kho lưu trữ; bản sao lưu vẫn thành công và thẻ sẽ được ghi lại lần sau: {reason}",
       "deviceIdRotated": "Có một thiết bị khác đang dùng cùng mã thiết bị trên kho này, nên máy này đã lấy mã mới"

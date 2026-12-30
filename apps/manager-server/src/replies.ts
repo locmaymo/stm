@@ -1,8 +1,8 @@
-import { open, readFile, stat, unlink } from 'node:fs/promises';
+import { readFile, unlink } from 'node:fs/promises';
 import en from '../../../packages/ui/locales/en.json' with { type: 'json' };
 import vi from '../../../packages/ui/locales/vi.json' with { type: 'json' };
-import { interpolate, type UsageEvent } from '../../../packages/contracts/src/index.js';
-import { isUsageEvent } from '../../../packages/instrumentation/src/index.js';
+import { interpolate } from '../../../packages/contracts/src/index.js';
+import { isReplyEvent, type ReplyEvent, type ReplyOutcome } from '../../../packages/instrumentation/src/index.js';
 import type { NotificationLocale } from './notifications.js';
 import type { PushMessage } from './web-push.js';
 
@@ -15,40 +15,37 @@ import type { PushMessage } from './web-push.js';
  * said, which chat. But only while it runs, and a phone stops a page it is not
  * showing within seconds of the reader leaving it - an iPhone almost at once.
  *
- * SillyTavern's server says it every time: the fetch observer writes a line to
- * the usage log the moment a model's answer ends, whatever the page is doing.
- * But it knows nothing about who or what, and it cannot tell a reply somebody
- * waits for from a request nobody is watching.
+ * SillyTavern's server says it every time: the fetch observer writes the last
+ * finished reply to a scratch file the moment a model's answer ends, whatever
+ * the page is doing. But it knows nothing about who or what, and it cannot
+ * tell a reply somebody waits for from a request nobody is watching.
  *
  * So the page tells this when it is looked at and when it is left, and when
  * it saw a reply arrive while nobody looked. A reply from the page is told at
- * once, in full. An answer in the usage log is told only when every page that
+ * once, in full. A reply from the observer is told only when every page that
  * spoke last said it was being left, and the page has not told it already
- * within a few seconds - in a few plain words, because that is all there is.
- * Nobody looking, and no page that ever said otherwise - SillyTavern opened on
- * its own port, past the door - is told nothing: there is no way to know
- * whether somebody is looking at it.
+ * within a few seconds. Nobody looking, and no page that ever said otherwise -
+ * SillyTavern opened on its own port, past the door - is told nothing: there
+ * is no way to know whether somebody is looking at it.
  *
  * On an iPhone the page is stopped before the reply ends nearly every time,
- * so the usage log is what speaks, and plain words were too little. Two
- * things make it say more. The page says who it is waiting for when the
- * message is sent - it is still being looked at then - and the fetch observer
- * puts the start of the finished reply in a file of its own beside the log
- * line, with the same timestamp. Together they are the same notification the
- * page would have sent.
+ * so the observer is what speaks. The page says who it is waiting for when the
+ * message is sent - it is still being looked at then - and the observer writes
+ * the outcome and the start of the finished reply to `replyFile`. Together they
+ * are the same notification the page would have sent.
  */
 
 /** How long a page that said it is looked at is believed without hearing from it again. */
 const LOOKED_AT_MS = 70_000;
 /** How long a page that said it was left still counts as somebody waiting for a reply. */
 const AWAY_MS = 60 * 60 * 1000;
-/** How long the page is given to say a reply itself, before the usage log says it. */
+/** How long the page is given to say a reply itself, before the observer says it. */
 const GRACE_MS = 4_000;
-/** A reply the page told covers an answer in the log this close to it. */
+/** A reply the page told covers an answer from the observer this close to it. */
 const COVERED_MS = 10_000;
-/** The plain words are said at most this often: one reply can be several requests. */
+/** The fallback words are said at most this often: one reply can be several requests. */
 const PLAIN_COOLDOWN_MS = 30_000;
-/** How often the usage log is read while somebody is away. */
+/** How often the reply file is read while somebody is away. */
 const POLL_MS = 1_000;
 /** As much of a reply as a lock screen is shown. */
 const PREVIEW_CHARACTERS = 120;
@@ -75,10 +72,8 @@ export interface ReplyReport {
 }
 
 export interface ReplyNotifierOptions {
-  /** The usage log SillyTavern's fetch observer writes. */
-  readonly metricsFile: string;
-  /** Where the observer puts the start of the last finished reply; see observer.mjs. */
-  readonly replyFile?: string;
+  /** Where SillyTavern's fetch observer writes the last finished reply; see observer.mjs. */
+  readonly replyFile: string;
   /** Hand a message to every subscribed browser; `preview` is whether that one is shown what was said. */
   readonly deliver: (message: (locale: NotificationLocale, preview: boolean) => PushMessage) => Promise<unknown>;
   readonly now?: () => number;
@@ -91,13 +86,10 @@ interface Page {
   readonly at: number;
 }
 
-type Outcome = 'ready' | 'cut' | 'failed';
-
 const CATALOGS: Readonly<Record<NotificationLocale, unknown>> = { en, vi };
 
 export class ReplyNotifier {
-  private readonly metricsFile: string;
-  private readonly replyFile: string | null;
+  private readonly replyFile: string;
   private readonly deliver: ReplyNotifierOptions['deliver'];
   private readonly now: () => number;
   private readonly graceMs: number;
@@ -105,21 +97,20 @@ export class ReplyNotifier {
   private readonly pages = new Map<string, Page>();
   private pending: NodeJS.Timeout | null = null;
   private poller: NodeJS.Timeout | null = null;
-  /** Where the usage log was read up to; null while nobody is away and it is not read. */
-  private offset: number | null = null;
-  private remainder = '';
+  /** Timestamp already on disk when the reader left; null while nobody is away. */
+  private baselineTimestamp: string | null = null;
+  private lastSeenTimestamp: string | null = null;
   private reading = false;
   private toldAt = Number.NEGATIVE_INFINITY;
   private plainAt = Number.NEGATIVE_INFINITY;
   /** Who a page said it is waiting for, and when. */
   private expected: { readonly report: ReplyReport; readonly at: number } | null = null;
-  /** The last look at where the usage log ends, begun when a page last spoke. */
+  /** The last snapshot of the reply file taken when a page last spoke. */
   private following: Promise<void> = Promise.resolve();
   private closed = false;
 
   public constructor(options: ReplyNotifierOptions) {
-    this.metricsFile = options.metricsFile;
-    this.replyFile = options.replyFile ?? null;
+    this.replyFile = options.replyFile;
     this.deliver = options.deliver;
     this.now = options.now ?? Date.now;
     this.graceMs = options.graceMs ?? GRACE_MS;
@@ -136,12 +127,12 @@ export class ReplyNotifier {
       // The oldest go first; a page that never said goodbye is not kept for ever.
       while (this.pages.size > MAX_PAGES) this.pages.delete(this.pages.keys().next().value as string);
     }
-    // Somebody is looking again: whatever the log was about to say, they can see.
+    // Somebody is looking again: whatever the observer was about to say, they can see.
     if (this.lookedAt() && this.pending) { clearTimeout(this.pending); this.pending = null; }
     this.following = this.follow();
   }
 
-  /** Resolves once the usage log is read from where it ended when a page last spoke. */
+  /** Resolves once the reply file baseline has been recorded after a page spoke. */
   public async settled(): Promise<void> {
     await this.following;
   }
@@ -158,57 +149,39 @@ export class ReplyNotifier {
 
   /**
    * A message was sent, and this is who the page is waiting for a reply from.
-   * Kept for the usage log to name, should the page be stopped before it can.
+   * Kept for the observer to name, should the page be stopped before it can.
    */
   public expect(report: ReplyReport): void {
     if (this.closed) return;
     this.expected = { report, at: this.now() };
   }
 
-  /** One answer from the usage log. Public so a test can hand one over. */
-  public answer(event: UsageEvent): void {
+  /** One answer from the fetch observer. Public so a test can hand one over. */
+  public answer(event: ReplyEvent): void {
     if (this.closed || !this.away()) return;
     if (this.now() - this.toldAt < COVERED_MS) return;
-    const outcome: Outcome = event.cut === true ? 'cut' : event.status === null || event.status >= 400 ? 'failed' : 'ready';
     if (this.pending) clearTimeout(this.pending);
     this.pending = setTimeout(() => {
       this.pending = null;
-      void this.tellFromLog(event, outcome).catch(() => undefined);
+      void this.tellFromObserver(event).catch(() => undefined);
     }, this.graceMs);
     this.pending.unref?.();
   }
 
-  private async tellFromLog(event: UsageEvent, outcome: Outcome): Promise<void> {
+  private async tellFromObserver(event: ReplyEvent): Promise<void> {
     if (this.lookedAt() || this.now() - this.toldAt < COVERED_MS) return;
     if (this.now() - this.plainAt < PLAIN_COOLDOWN_MS) return;
     this.plainAt = this.now();
     const expected = this.expected && this.now() - this.expected.at < AWAY_MS ? this.expected.report : null;
-    const said = outcome === 'ready' ? await this.readReply(event.timestamp) : '';
-    if (expected) { await this.deliver(about(expected, outcome, preview(said))); return; }
+    const said = event.outcome === 'ready' ? event.text : '';
+    if (expected) { await this.deliver(about(expected, event.outcome, preview(said))); return; }
     await this.deliver((locale, shown) => ({
-      title: words(locale, `notify.reply.${outcome}.title`),
-      body: shown && said ? preview(said) : words(locale, `notify.reply.${outcome}.body`),
+      title: words(locale, `notify.reply.${event.outcome}.title`),
+      body: shown && said ? preview(said) : words(locale, `notify.reply.${event.outcome}.body`),
       url: '/',
       tag: 'reply',
-      level: outcome === 'ready' ? 'info' : 'warning',
+      level: event.outcome === 'ready' ? 'info' : 'warning',
     }));
-  }
-
-  /**
-   * The start of the reply the observer wrote for this answer, and only this
-   * one: the timestamp has to be the log line's own. Read once and removed,
-   * so the words are not left lying about longer than they are needed.
-   */
-  private async readReply(timestamp: string): Promise<string> {
-    if (!this.replyFile) return '';
-    try {
-      const parsed = JSON.parse(await readFile(this.replyFile, 'utf8')) as { timestamp?: unknown; text?: unknown };
-      if (parsed.timestamp !== timestamp || typeof parsed.text !== 'string') return '';
-      await unlink(this.replyFile).catch(() => undefined);
-      return parsed.text;
-    } catch {
-      return '';
-    }
   }
 
   public close(): void {
@@ -235,22 +208,21 @@ export class ReplyNotifier {
   }
 
   /**
-   * Read the usage log while somebody is away, and only then.
+   * Watch the reply file while somebody is away, and only then.
    *
-   * Reading starts from where the log ends at the moment they left: what was
-   * answered while they were looking, they saw.
+   * Anything already on disk when they left happened while they were looking,
+   * so its timestamp is remembered as the baseline and ignored.
    */
   private async follow(): Promise<void> {
     if (this.closed) return;
     if (!this.away()) {
       if (this.poller) { clearInterval(this.poller); this.poller = null; }
-      this.offset = null;
-      this.remainder = '';
+      this.baselineTimestamp = null;
       return;
     }
-    if (this.offset === null) {
-      this.offset = await fileSize(this.metricsFile);
-      this.remainder = '';
+    if (this.baselineTimestamp === null) {
+      const existing = await this.readEvent();
+      this.baselineTimestamp = existing?.timestamp ?? '';
     }
     if (!this.poller) {
       this.poller = setInterval(() => { void this.read(); }, this.pollMs);
@@ -263,35 +235,24 @@ export class ReplyNotifier {
     if (!this.away()) { void this.follow(); return; }
     this.reading = true;
     try {
-      const size = await fileSize(this.metricsFile);
-      const from = this.offset ?? size;
-      // Shorter than where it was read to: replaced or emptied. Start again from its end.
-      if (size < from) { this.offset = size; this.remainder = ''; return; }
-      if (size === from) return;
-      const handle = await open(this.metricsFile, 'r');
-      let text: string;
-      try {
-        const buffer = Buffer.alloc(Math.min(size - from, 1024 * 1024));
-        const { bytesRead } = await handle.read(buffer, 0, buffer.length, from);
-        this.offset = from + bytesRead;
-        text = buffer.subarray(0, bytesRead).toString('utf8');
-      } finally {
-        await handle.close();
-      }
-      const lines = `${this.remainder}${text}`.split('\n');
-      this.remainder = lines.pop() ?? '';
-      for (const line of lines) {
-        try {
-          const parsed: unknown = JSON.parse(line);
-          if (isUsageEvent(parsed)) this.answer(parsed);
-        } catch {
-          // A line cut short by a write still going on is read whole next time.
-        }
-      }
-    } catch {
-      // No log yet, or it went away for a moment: the next tick asks again.
+      const event = await this.readEvent();
+      if (!event) return;
+      if (event.timestamp === this.baselineTimestamp || event.timestamp === this.lastSeenTimestamp) return;
+      this.lastSeenTimestamp = event.timestamp;
+      // Remove once read so the reply text is not left sitting on disk.
+      await unlink(this.replyFile).catch(() => undefined);
+      this.answer(event);
     } finally {
       this.reading = false;
+    }
+  }
+
+  private async readEvent(): Promise<ReplyEvent | null> {
+    try {
+      const parsed: unknown = JSON.parse(await readFile(this.replyFile, 'utf8'));
+      return isReplyEvent(parsed) ? parsed : null;
+    } catch {
+      return null;
     }
   }
 }
@@ -323,7 +284,7 @@ export function parseReplyReport(value: unknown): ReplyReport | null {
  * A notification about one conversation: who, what - when this browser is
  * shown what was said and there are words to show - and the chat to open.
  */
-function about(report: ReplyReport, outcome: Outcome, text: string): (locale: NotificationLocale, shown: boolean) => PushMessage {
+function about(report: ReplyReport, outcome: ReplyOutcome, text: string): (locale: NotificationLocale, shown: boolean) => PushMessage {
   const url = `/#stm-open=${encodeURIComponent(report.key)}&chat=${encodeURIComponent(report.chat)}`;
   const icon = report.avatar ? `/thumbnail?type=avatar&file=${encodeURIComponent(report.avatar)}` : undefined;
   return (locale, shown) => {
@@ -353,8 +314,4 @@ function lookup(catalog: unknown, path: string): string | undefined {
     current = (current as Record<string, unknown>)[part];
   }
   return typeof current === 'string' ? current : undefined;
-}
-
-async function fileSize(path: string): Promise<number> {
-  try { return (await stat(path)).size; } catch { return 0; }
 }

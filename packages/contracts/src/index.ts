@@ -837,59 +837,6 @@ export interface DevicesStatus {
   readonly checkedAt: string | null;
 }
 
-export interface R2OperationCounts {
-  readonly classA: number;
-  readonly classB: number;
-  readonly free: number;
-  /** Action types Cloudflare's pricing page does not list. Shown, not guessed into a class. */
-  readonly unclassified: number;
-}
-
-export interface R2UsageScope {
-  /** Object data plus metadata at the latest sample; null when Cloudflare had none. */
-  readonly storageBytes: number | null;
-  readonly objectCount: number | null;
-  readonly measuredAt: string | null;
-  /** Month to date, from the start of the calendar month in UTC. */
-  readonly operations: R2OperationCounts;
-}
-
-export interface R2UsageWarning {
-  /**
-   * `account` is measured against Cloudflare's free tier, which the whole
-   * account shares; `bucket` against the ceilings set in the manager.
-   */
-  readonly scope: 'account' | 'bucket';
-  readonly metric: 'storage' | 'classA' | 'classB';
-  readonly used: number;
-  readonly limit: number;
-}
-
-/**
- * What Cloudflare's analytics say a signed-in bucket and its account used.
- *
- * Usage, not billing. There is no API for the bill or for what is left of the
- * free tier; a billing period need not start on the first of the month; storage
- * is billed as an average over the month while this is the size now; and the
- * figures lag by some minutes. Warnings are early signs, not a statement of cost.
- */
-export interface R2CloudflareUsage {
-  readonly fetchedAt: string;
-  readonly periodStart: string;
-  readonly periodEnd: string;
-  readonly bucket: R2UsageScope & { readonly name: string };
-  readonly account: R2UsageScope;
-  readonly freeTier: { readonly storageBytes: number; readonly classA: number; readonly classB: number };
-  readonly warnings: readonly R2UsageWarning[];
-}
-
-export interface R2UsageResponse {
-  readonly usage: R2CloudflareUsage | null;
-  /** Why there are no figures from Cloudflare, when there are none. */
-  readonly unavailable: 'keys_mode' | 'not_connected' | 'analytics_not_granted' | 'query_failed' | null;
-  readonly error: string | null;
-}
-
 export interface R2Usage {
   readonly storageBytes: number;
   readonly blobCount: number;
@@ -1777,14 +1724,6 @@ export interface ConsoleStatus {
    * every page, and should say so on every page.
    */
   readonly r2Problem: CloudflareAccountProblem | null;
-  /**
-   * What this machine is doing, when the caller says it is showing it.
-   *
-   * Left out otherwise. These are three live meters, and a meter nobody is
-   * looking at is worth nothing while still costing a reading of the clock,
-   * a `statfs` and its share of the answer.
-   */
-  readonly system?: SystemSnapshot;
   /** New log lines since `logsAfter`, when the caller asked to follow the log. */
   readonly logs?: LogPage;
   /**
@@ -1827,7 +1766,7 @@ export interface LogPage {
  * Asked for rather than always sent, because what is worth the cost depends on
  * what is on the reader's screen and only the console knows that.
  */
-export const CONSOLE_STATUS_SECTIONS = ['system', 'logs', 'backups'] as const;
+export const CONSOLE_STATUS_SECTIONS = ['logs', 'backups'] as const;
 export type ConsoleStatusSection = (typeof CONSOLE_STATUS_SECTIONS)[number];
 
 export function isConsoleStatusSection(value: string): value is ConsoleStatusSection {
@@ -1859,81 +1798,6 @@ export interface UsageEvent {
    * machine for telling the reader about a reply; never sent as telemetry.
    */
   readonly cut?: boolean;
-}
-
-export interface MetricsTotals {
-  readonly requests: number;
-  readonly inputTokens: number;
-  readonly outputTokens: number;
-  readonly totalTokens: number;
-  readonly cacheReadTokens: number;
-  readonly cacheWriteTokens: number;
-  readonly reasoningTokens: number;
-  /** Input tokens covered by a provider's cache accounting. */
-  readonly cacheEligibleInputTokens: number;
-  /** Requests that returned cache read/write metadata. */
-  readonly cacheObservedRequests: number;
-  /** cacheReadTokens / cacheEligibleInputTokens, or null when unavailable. */
-  readonly cacheHitRate: number | null;
-  readonly streamRequests: number;
-  readonly errors: number;
-  readonly errorRate: number;
-  readonly averageLatencyMs: number;
-}
-
-export interface MetricsBucket extends MetricsTotals {
-  readonly key: string;
-  readonly provider?: string;
-  readonly model?: string;
-  readonly completionSource?: string | null;
-}
-
-/** Host readings for the status panel. Null means the platform would not answer. */
-export interface SystemSnapshot {
-  readonly generatedAt: string;
-  readonly cpu: {
-    readonly cores: number;
-    /** Share of CPU time out of idle since the previous reading. */
-    readonly usagePercent: number | null;
-  };
-  readonly memory: {
-    readonly totalBytes: number;
-    readonly freeBytes: number;
-    readonly usedBytes: number;
-  };
-  readonly storage: {
-    readonly root: string;
-    /**
-     * Files here are held in the memory above, so there is no disk to report.
-     *
-     * A container like that is still asked about a disk by `statfs`, and
-     * answers with the host's: hundreds of gigabytes it cannot use. The two
-     * sizes below are null then rather than that.
-     */
-    readonly inMemory: boolean;
-    readonly totalBytes: number | null;
-    readonly freeBytes: number | null;
-    /** Everything the manager keeps, archives and profiles included. */
-    readonly managerBytes: number | null;
-    /** The active profile's user data, which is what SillyTavern reads. */
-    readonly dataBytes: number | null;
-    readonly dataFileCount: number | null;
-    /** When the directory sizes were last walked, or null before the first walk. */
-    readonly measuredAt: string | null;
-    /** True while a walk is in flight, so the panel can say so. */
-    readonly measuring: boolean;
-  };
-}
-
-export interface MetricsSnapshot {
-  readonly generatedAt: string;
-  readonly range: { readonly from: string; readonly to: string };
-  readonly totals: MetricsTotals;
-  readonly daily: readonly MetricsBucket[];
-  readonly providers: readonly MetricsBucket[];
-  readonly models: readonly MetricsBucket[];
-  /** How much the manager itself was used, which the counts above cannot say. */
-  readonly appUsage?: AppUsageSummary;
 }
 
 /**
