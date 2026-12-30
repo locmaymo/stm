@@ -268,42 +268,35 @@ test('a browser on a tunnel is reported as being on HTTPS', async (t) => {
   assert.equal(upstream.seen.at(-1)?.headers['x-forwarded-proto'], 'https');
 });
 
-test('a session ends when it is signed out, and when the password is changed', async (t) => {
+test('a session clears its cookie on sign-out, and changing the password rotates the key', async (t) => {
   const upstream = await startUpstream();
   const { gateway, base } = await startGateway(upstream);
   t.after(async () => { await gateway.close(); await upstream.close(); });
 
   const first = await signIn(base);
-  assert.equal(gateway.sessionCount(), 1);
   const signedOut = await fetch(`${base}/__stm/logout`, { headers: { cookie: first, accept: 'text/html' } });
   assert.equal(signedOut.status, 200);
-  assert.equal(gateway.sessionCount(), 0);
-  assert.equal((await fetch(`${base}/`, { headers: { cookie: first, accept: '*/*' } })).status, 401);
+  const cleared = (signedOut.headers.getSetCookie?.() ?? []).find((value) => value.startsWith(`${ACCESS_COOKIE_NAME}=`));
+  assert.ok(cleared && cleared.includes('Max-Age=0'), 'sign-out clears the browser cookie');
 
   const second = await signIn(base);
   assert.equal((await fetch(`${base}/`, { headers: { cookie: second, accept: '*/*' } })).status, 200);
-  // Changing the password has to lock out whoever was already inside, or the
-  // change does nothing for the case it is made for.
+  // Changing the password rotates the HMAC signing key so existing cookies stop working.
   gateway.setPassword(hashPassword('a different password'));
   assert.equal((await fetch(`${base}/`, { headers: { cookie: second, accept: '*/*' } })).status, 401);
 });
 
-test('signing every device out ends the sessions and leaves the passcode alone', async (t) => {
+test('signing every device out rotates the signing key and leaves the passcode alone', async (t) => {
   const upstream = await startUpstream();
   const { gateway, base } = await startGateway(upstream, { password: '417203', passcode: true });
   t.after(async () => { await gateway.close(); await upstream.close(); });
 
   const phone = await signIn(base, '417203');
   const laptop = await signIn(base, '417203');
-  assert.equal(gateway.getState().sessions, 2);
-
-  assert.equal(gateway.signOutEveryone(), 2);
-  assert.equal(gateway.getState().sessions, 0);
+  gateway.signOutEveryone();
   for (const cookie of [phone, laptop]) {
     assert.equal((await fetch(`${base}/`, { headers: { cookie, accept: '*/*' } })).status, 401);
   }
-  // The point of this over changing the passcode: the one everybody already
-  // has still works, so getting one device out is not a message to the rest.
   assert.ok(await signIn(base, '417203'));
 });
 
@@ -449,20 +442,31 @@ test('the gateway rebinds between this machine and the whole network', async (t)
   assert.equal((await gateway.setLan(false)).host, '127.0.0.1');
 });
 
-test('only a proxy on this machine may say who a request is from', () => {
-  const from = (remoteAddress: string, forwardedFor?: string) =>
-    clientAddress({ headers: forwardedFor === undefined ? {} : { 'x-forwarded-for': forwardedFor }, socket: { remoteAddress } });
+test('client address resolves loopback, private proxy with X-Forwarded-For, and public peers', () => {
+  const from = (remoteAddress: string, forwardedFor?: string, cfIp?: string) =>
+    clientAddress({
+      headers: {
+        ...(forwardedFor !== undefined ? { 'x-forwarded-for': forwardedFor } : {}),
+        ...(cfIp !== undefined ? { 'cf-connecting-ip': cfIp } : {}),
+      },
+      socket: { remoteAddress },
+    });
 
-  // cloudflared runs here and puts the real visitor in the header.
-  assert.equal(from('127.0.0.1', '203.0.113.9, 10.0.0.1'), '203.0.113.9');
+  // Loopback takes CF-Connecting-IP, else the last X-Forwarded-For entry, else peer.
+  assert.equal(from('127.0.0.1', '198.51.100.1, 203.0.113.9'), '203.0.113.9');
+  assert.equal(from('127.0.0.1', '198.51.100.1', '203.0.113.5'), '203.0.113.5');
   assert.equal(from('::ffff:127.0.0.1', '203.0.113.9'), '203.0.113.9');
   assert.equal(from('127.0.0.1'), '127.0.0.1');
 
-  // Anyone else is only ever themselves. Believing them would let one caller
-  // on the network put a new address in the header on every try and never run
-  // out of guesses at the password.
-  assert.equal(from('192.168.1.40', '203.0.113.9'), '192.168.1.40');
+  // Private addresses (10/8, 172.16/12, 192.168/16, fc00::/7) with XFF key by peer|lastXff.
+  assert.equal(from('10.0.0.2', '198.51.100.1, 203.0.113.9'), '10.0.0.2|203.0.113.9');
+  assert.equal(from('172.16.5.1', '203.0.113.9'), '172.16.5.1|203.0.113.9');
+  assert.equal(from('192.168.1.40', '203.0.113.9'), '192.168.1.40|203.0.113.9');
+  assert.equal(from('fd12::1', '203.0.113.9'), 'fd12::1|203.0.113.9');
   assert.equal(from('192.168.1.40'), '192.168.1.40');
+
+  // Public addresses ignore forwarding headers.
+  assert.equal(from('198.51.100.40', '203.0.113.9'), '198.51.100.40');
 });
 
 test('a large body arrives whole, in both directions', async (t) => {
@@ -620,30 +624,36 @@ test('a door set up before passcodes existed keeps its password field', async (t
   assert.equal(page.includes('data-key="7"'), false);
 });
 
-test('five wrong tries shut the door on everyone, not on one address', async (t) => {
+test('five wrong tries shut the door on that client only, leaving the owner free to sign in', async (t) => {
   const upstream = await startUpstream();
   const { gateway, base } = await startGateway(upstream, { password: '417203', passcode: true });
   t.after(async () => { await gateway.close(); await upstream.close(); });
 
-  /*
-   * Six digits is a million combinations. A phone is happy with that because a
-   * phone locks the device rather than the caller; a per-address limit alone
-   * gives an attacker with a hundred addresses a hundred times the attempts.
-   * Each wrong try here comes from a different address to prove the lock is
-   * not the per-address one.
-   */
+  const submitAs = async (ip: string, password: string): Promise<Response> => {
+    const form = await loginForm(base);
+    return fetch(`${base}/__stm/login`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: form.cookie, 'x-forwarded-for': ip },
+      body: new URLSearchParams({ password, token: form.token }).toString(),
+    });
+  };
+
   for (let attempt = 0; attempt < 5; attempt += 1) {
-    const response = await submitLogin(base, '000000');
+    const response = await submitAs('198.51.100.7', '000000');
     assert.equal(response.status, 401, `attempt ${attempt}`);
   }
-  const locked = await submitLogin(base, '417203');
-  assert.equal(locked.status, 429, 'the right passcode is refused while the door is shut');
+  const locked = await submitAs('198.51.100.7', '417203');
+  assert.equal(locked.status, 429, 'the address that failed five times is locked out');
   assert.ok(Number(locked.headers.get('Retry-After')) > 0);
 
-  // Setting the passcode again is the way back in, which is available on the
-  // machine itself and nowhere else.
+  // Another client (the owner) is NOT locked out and signs in immediately.
+  const owner = await submitAs('203.0.113.5', '417203');
+  assert.equal(owner.status, 303);
+
+  // Setting the passcode again clears existing per-key lockouts.
   gateway.setPassword(hashPassword('417203'), true);
-  const after = await submitLogin(base, '417203');
+  const after = await submitAs('198.51.100.7', '417203');
   assert.equal(after.status, 303);
 });
 

@@ -1,6 +1,8 @@
 import { Agent, createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { logEvent, logLineText, type AccessGatewayState, type Job, type LogPage, type LogSink } from '../../../packages/contracts/src/index.js';
 import { windowJob, windowLogs, windowPage, type WindowLocale } from './gateway-window.js';
@@ -11,7 +13,7 @@ import { isPageState, parseReplyReport } from './replies.js';
 import { validSubscription } from './web-push.js';
 import { verifyPassword } from './password.js';
 import { ACCESS_GATEWAY_PORT, SILLYTAVERN_PORT } from './ports.js';
-import { RateLimiter } from './rate-limit.js';
+import { RateLimiter, rateLimitTarget, type RequestLike } from './rate-limit.js';
 
 export const ACCESS_COOKIE_NAME = 'stm_access';
 /** Scoped to the sign-in path, so SillyTavern never receives it either. */
@@ -40,7 +42,10 @@ const TOOLS_HEADER = 'x-stm-tools';
 const LOGO_PATH = '/__stm/logo.png';
 const LOGO_TTL_MS = 60_000;
 const MAX_LOGO_BYTES = 512 * 1024;
-const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+/** Sliding lifetime of an HMAC-signed gateway session cookie. */
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+/** Re-sign the cookie once a day of use has passed to extend the sliding window. */
+const SESSION_RENEW_MS = 24 * 60 * 60 * 1000;
 const MAX_LOGIN_BODY_BYTES = 4 * 1024;
 /** What SillyTavern is asked about an extension carries at most an address and a name. */
 const MAX_EXTENSION_BODY_BYTES = 64 * 1024;
@@ -57,12 +62,13 @@ const SSE_KEEP_ALIVE_MS = 15_000;
 /** Standard empty SSE comment, ignored by EventSource and SillyTavern's stream parser. */
 const SSE_KEEP_ALIVE_FRAME = Buffer.from(':\n\n');
 const MAX_SSE_SNIFF_BYTES = 16;
-/**
- * How long the door stays shut after consecutive failures, whoever they came
- * from. Five wrong tries is a person who has forgotten it; twenty is not.
- */
+/** Per-key lockout after consecutive wrong PINs so one bad caller never locks out the owner. */
 const LOCKOUT_STEPS_MS = [30_000, 60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000];
 const LOCKOUT_AFTER = 5;
+/** Distributed brute-force ceiling across all keys: 200 wrong tries/hour pauses for 60s. */
+const GLOBAL_FAILURE_LIMIT = 200;
+const GLOBAL_FAILURE_WINDOW_MS = 60 * 60 * 1000;
+const GLOBAL_LOCKOUT_MS = 60_000;
 /**
  * Headers that describe one hop and must not be forwarded to the next one.
  *
@@ -161,6 +167,8 @@ export interface AccessGatewayOptions {
   readonly targetPort?: number;
   readonly now?: () => number;
   readonly sessionTtlMs?: number;
+  /** File storing the 32-byte HMAC key (mode 0600) so sessions outlive restarts. */
+  readonly keyFile?: string;
   /**
    * Interval between SSE keep-alive comments while a proxied stream is quiet.
    * Set to 0 to disable keep-alive comments.
@@ -251,7 +259,8 @@ export class AccessGateway {
   /** Whether the access link has ever been turned on; see `AccessGatewayState.opened`. */
   private opened = false;
   private readonly attempts: RateLimiter;
-  private readonly sessions = new Map<string, number>();
+  private readonly keyFile: string | null;
+  private sessionKey: Buffer;
   /**
    * The socket pairs taken over by a protocol upgrade.
    *
@@ -276,16 +285,11 @@ export class AccessGateway {
   private server: Server | null = null;
   private passwordHash: string | null = null;
   private passcode = false;
-  /**
-   * Consecutive failures, counted across every source rather than per address.
-   *
-   * Six digits is a million combinations, which a phone is happy with because
-   * a phone locks the whole device rather than one caller. A per-address limit
-   * alone does not do that: an attacker with a hundred addresses gets a
-   * hundred times the attempts. This is the lock the passcode is worth.
-   */
-  private failures = 0;
-  private lockedUntil = 0;
+  /** Per-key consecutive failures and cooldown, so one bad caller never locks out the owner. */
+  private readonly lockouts = new Map<string, { failures: number; lockedUntil: number }>();
+  /** Distributed failure timestamps across all keys for the 200/hour ceiling. */
+  private readonly globalFailures: number[] = [];
+  private globalLockedUntil = 0;
   private lan = false;
   /**
    * The logo, kept in memory and re-checked on a timer.
@@ -322,7 +326,9 @@ export class AccessGateway {
     this.framePolicy = `frame-ancestors 'self'${ancestors.length > 0 ? ` ${ancestors.join(' ')}` : ''}`;
     // Ten tries per quarter hour per address. The surface behind this is a
     // public tunnel, so the limit guards a password rather than a form.
-    this.attempts = options.rateLimiter ?? new RateLimiter({ limit: 10, windowMs: 15 * 60 * 1000 });
+    this.attempts = options.rateLimiter ?? new RateLimiter({ limit: 10, windowMs: 15 * 60 * 1000, now: this.now });
+    this.keyFile = options.keyFile ?? null;
+    this.sessionKey = this.loadOrCreateKey();
     this.state = { status: 'stopped', host: null, port: this.port, lan: false, passwordConfigured: false, passcode: false, error: null };
   }
 
@@ -346,18 +352,21 @@ export class AccessGateway {
 
   public getTargetPort(): number { return this.targetPort; }
 
-  /** Adopts a new password, and ends every session opened with the old one. */
+  /** Adopts a new password, and rotates the signing key when the credential actually changes. */
   public setPassword(passwordHash: string | null, passcode = false): void {
     // A PIN that changed - not the one read back at start, nor the same one
-    // restored - puts every device out, and their reply notifications with them.
-    if (this.passwordHash !== null && this.passwordHash !== passwordHash) this.replies?.revoked();
+    // restored - rotates the HMAC key so every signed-in device must re-enter it.
+    if (this.passwordHash !== null && this.passwordHash !== passwordHash) {
+      this.replies?.revoked();
+      this.rotateKey();
+    }
     this.passwordHash = passwordHash;
     this.passcode = passcode;
     // A credential that has just been changed is a fresh start for whoever is
     // allowed through it.
-    this.failures = 0;
-    this.lockedUntil = 0;
-    this.sessions.clear();
+    this.lockouts.clear();
+    this.globalFailures.length = 0;
+    this.globalLockedUntil = 0;
     this.state = { ...this.state, passwordConfigured: passwordHash !== null, passcode };
   }
 
@@ -425,39 +434,35 @@ export class AccessGateway {
   public async close(): Promise<void> { await this.stop(); }
 
   public sessionCount(): number {
-    this.pruneSessions();
-    return this.sessions.size;
+    // Sessions are stateless HMAC-signed cookies; no session list is kept.
+    return 0;
   }
 
   /**
-   * Ends every session at once, without changing the passcode.
-   *
-   * The passcode is shared with whoever is meant to have it, so changing it to
-   * get one forgotten phone out is a message to everybody else too. This is
-   * the smaller instrument: every device signs in again, with the passcode
-   * they already have.
+   * Ends every session at once by rotating the HMAC signing key, without
+   * changing the passcode.
    */
   public signOutEveryone(): number {
-    const count = this.sessionCount();
-    this.sessions.clear();
+    this.rotateKey();
     this.replies?.revoked();
-    if (count > 0) this.logger(logEvent('gateway.signedOutAll', `[gateway] signed every device out of SillyTavern (${count})`, { count }));
-    return count;
+    this.logger(logEvent('gateway.signedOutAll', '[gateway] signed every device out of SillyTavern (0)', { count: 0 }));
+    return 0;
   }
 
   private handle(request: IncomingMessage, response: ServerResponse): void {
     const pathname = requestPath(request);
     const text = TEXT[localeOf(request)];
     if (pathname === LOGOUT_PATH) {
-      this.revoke(cookieValue(request.headers.cookie, ACCESS_COOKIE_NAME));
       response.setHeader('Set-Cookie', this.cookie(request, '', 0));
       this.sendLogin(request, response, 200, text, text.signedOut);
       return;
     }
     if (pathname === LOGO_PATH) { this.sendLogo(response); return; }
     if (pathname === LOGIN_PATH && (request.method ?? 'GET') === 'POST') { void this.handleLogin(request, response, text); return; }
-    if (this.authenticated(request)) {
+    const session = this.verifySession(cookieValue(request.headers.cookie, ACCESS_COOKIE_NAME));
+    if (session) {
       if (pathname === LOGIN_PATH) { redirect(response, '/'); return; }
+      this.attachRenewedCookie(request, response, session);
       if (pathname === WINDOW_PATH) { this.sendWindow(request, response); return; }
       if (pathname.startsWith(TOOLS_PREFIX)) { void this.handleTools(request, response, pathname); return; }
       if (this.replies && (pathname === NOTIFY_SCRIPT_PATH || pathname === NOTIFY_WORKER_PATH || pathname.startsWith(NOTIFY_PREFIX))) { void this.handleNotify(request, response, pathname, this.replies); return; }
@@ -496,13 +501,20 @@ export class AccessGateway {
       this.sendLogin(request, response, 403, text, text.expired, form.get('next') ?? undefined);
       return;
     }
-    const locked = this.lockedFor();
+    const key = rateLimitTarget(request).key;
+    const globalLocked = this.globalLockedFor();
+    if (globalLocked > 0) {
+      response.setHeader('Retry-After', String(globalLocked));
+      this.sendLogin(request, response, 429, text, text.throttled.replace('{seconds}', String(globalLocked)), form.get('next') ?? undefined);
+      return;
+    }
+    const locked = this.lockedFor(key);
     if (locked > 0) {
       response.setHeader('Retry-After', String(locked));
       this.sendLogin(request, response, 429, text, text.throttled.replace('{seconds}', String(locked)), form.get('next') ?? undefined);
       return;
     }
-    const limit = this.attempts.check(clientAddress(request));
+    const limit = this.attempts.checkRequest(request);
     if (!limit.allowed) {
       response.setHeader('Retry-After', String(limit.retryAfterSeconds));
       this.sendLogin(request, response, 429, text, text.throttled.replace('{seconds}', String(limit.retryAfterSeconds)));
@@ -510,43 +522,67 @@ export class AccessGateway {
     }
     const password = form.get('password') ?? '';
     if (!password || !verifyPassword(password, this.passwordHash)) {
-      this.failures += 1;
-      const wait = this.lockedFor();
-      this.logger(logEvent('gateway.rejected', `[gateway] rejected a sign-in from ${clientAddress(request)}`, { address: clientAddress(request) }));
+      const wait = this.recordFailure(key);
+      this.logger(logEvent('gateway.rejected', `[gateway] rejected a sign-in from ${key}`, { address: key }));
       this.sendLogin(request, response, 401, text, wait > 0 ? text.throttled.replace('{seconds}', String(wait)) : this.wrongCredential(text), form.get('next') ?? undefined);
       return;
     }
-    this.attempts.clear(clientAddress(request));
-    this.failures = 0;
-    this.lockedUntil = 0;
-    const token = randomBytes(32).toString('base64url');
-    this.sessions.set(token, this.now() + this.sessionTtlMs);
+    this.attempts.clearRequest(request);
+    this.lockouts.delete(key);
+    const token = this.signSession();
     response.setHeader('Set-Cookie', this.cookie(request, token, Math.floor(this.sessionTtlMs / 1000)));
-    this.logger(logEvent('gateway.signedIn', `[gateway] signed in from ${clientAddress(request)}`, { address: clientAddress(request) }));
+    this.logger(logEvent('gateway.signedIn', `[gateway] signed in from ${key}`, { address: key }));
     redirect(response, safeNext(form.get('next')));
   }
 
-  /**
-   * Seconds the door is shut for, and zero when it is open.
-   *
-   * The wait is read off the failure count rather than stored, so it is the
-   * same after a restart as before one - a lockout that could be cleared by
-   * waiting for a crash is not a lockout.
-   */
   /** A passcode is not a password, and being told the wrong one is not is worse. */
   private wrongCredential(text: GatewayText): string {
     return this.passcode ? text.invalidPasscode : text.invalid;
   }
 
-  private lockedFor(): number {
-    if (this.failures < LOCKOUT_AFTER) return 0;
-    const step = Math.min(this.failures - LOCKOUT_AFTER, LOCKOUT_STEPS_MS.length - 1);
-    const wait = LOCKOUT_STEPS_MS[step] ?? 0;
-    const until = Math.max(this.lockedUntil, this.now() + wait);
-    // Each failure past the threshold pushes the door further out, so a script
-    // that keeps trying keeps it shut rather than getting one try per wait.
-    this.lockedUntil = until;
-    return Math.max(0, Math.ceil((until - this.now()) / 1000));
+  private lockedFor(key: string): number {
+    const entry = this.lockouts.get(key);
+    if (!entry) return 0;
+    const now = this.now();
+    if (entry.lockedUntil <= now) return 0;
+    return Math.max(1, Math.ceil((entry.lockedUntil - now) / 1000));
+  }
+
+  private globalLockedFor(): number {
+    const now = this.now();
+    if (this.globalLockedUntil <= now) return 0;
+    return Math.max(1, Math.ceil((this.globalLockedUntil - now) / 1000));
+  }
+
+  private recordFailure(key: string): number {
+    const now = this.now();
+    if (this.lockouts.size > 1000) {
+      for (const [candidate, state] of this.lockouts) {
+        if (state.lockedUntil <= now) this.lockouts.delete(candidate);
+      }
+    }
+    const entry = this.lockouts.get(key) ?? { failures: 0, lockedUntil: 0 };
+    entry.failures += 1;
+    let keyWait = 0;
+    if (entry.failures >= LOCKOUT_AFTER) {
+      const step = Math.min(entry.failures - LOCKOUT_AFTER, LOCKOUT_STEPS_MS.length - 1);
+      const waitMs = LOCKOUT_STEPS_MS[step] ?? 0;
+      entry.lockedUntil = Math.max(entry.lockedUntil, now + waitMs);
+      keyWait = Math.max(0, Math.ceil((entry.lockedUntil - now) / 1000));
+    }
+    this.lockouts.set(key, entry);
+
+    // Distributed brute-force ceiling across all addresses.
+    while (this.globalFailures[0] !== undefined && this.globalFailures[0] <= now - GLOBAL_FAILURE_WINDOW_MS) {
+      this.globalFailures.shift();
+    }
+    this.globalFailures.push(now);
+    let globalWait = 0;
+    if (this.globalFailures.length >= GLOBAL_FAILURE_LIMIT) {
+      this.globalLockedUntil = Math.max(this.globalLockedUntil, now + GLOBAL_LOCKOUT_MS);
+      globalWait = Math.max(0, Math.ceil((this.globalLockedUntil - now) / 1000));
+    }
+    return Math.max(keyWait, globalWait);
   }
 
   /**
@@ -644,7 +680,7 @@ export class AccessGateway {
       if (hold?.take(upstreamResponse)) return;
       if (page && (upstreamResponse.statusCode ?? 0) === 200 && isPlainHtml(upstreamResponse)) { this.injectNotify(upstreamResponse, response); return; }
       const candidate = this.sseKeepAliveMs > 0 ? sseCandidate(upstreamResponse) : 'no';
-      const responseHdrs = this.framed(responseHeaders(upstreamResponse));
+      const responseHdrs = mergeSetCookie(response, this.framed(responseHeaders(upstreamResponse)));
       if (candidate === 'confirmed' && !hasHeader(responseHdrs, 'x-accel-buffering')) {
         responseHdrs['x-accel-buffering'] = 'no';
       }
@@ -817,7 +853,7 @@ export class AccessGateway {
   private injectNotify(upstreamResponse: IncomingMessage, response: ServerResponse): void {
     const chunks: Buffer[] = [];
     let size = 0;
-    const headers = this.framed(responseHeaders(upstreamResponse));
+    const headers = mergeSetCookie(response, this.framed(responseHeaders(upstreamResponse)));
     const collect = (chunk: Buffer): void => {
       chunks.push(chunk);
       size += chunk.length;
@@ -1030,8 +1066,7 @@ export class AccessGateway {
    * this is the only other way one can be created.
    */
   public issueSession(): { token: string; maxAgeSeconds: number } {
-    const token = randomBytes(32).toString('base64url');
-    this.sessions.set(token, this.now() + this.sessionTtlMs);
+    const token = this.signSession();
     this.logger(logEvent('gateway.consoleSession', '[gateway] opened SillyTavern for the signed-in console', {}));
     return { token, maxAgeSeconds: Math.floor(this.sessionTtlMs / 1000) };
   }
@@ -1042,22 +1077,67 @@ export class AccessGateway {
   }
 
   private authenticated(request: IncomingMessage): boolean {
-    // A valid session is proof on its own. It is only ever handed out by a
-    // correct PIN or by the console, so requiring a PIN to exist as well would
-    // shut the console out of an installation that has not set one.
-    const token = cookieValue(request.headers.cookie, ACCESS_COOKIE_NAME);
-    if (!token) return false;
-    const expiresAt = this.sessions.get(token);
-    if (expiresAt === undefined) return false;
-    if (expiresAt <= this.now()) { this.sessions.delete(token); return false; }
-    return true;
+    return this.verifySession(cookieValue(request.headers.cookie, ACCESS_COOKIE_NAME)) !== null;
   }
 
-  private revoke(token: string | undefined): void { if (token) this.sessions.delete(token); }
+  private signSession(now = this.now()): string {
+    const expiresAt = now + this.sessionTtlMs;
+    const payload = `v1.${expiresAt.toString(10)}.${randomBytes(8).toString('base64url')}`;
+    const signature = createHmac('sha256', this.sessionKey).update(payload).digest('base64url');
+    return `${payload}.${signature}`;
+  }
 
-  private pruneSessions(): void {
-    const now = this.now();
-    for (const [token, expiresAt] of this.sessions) if (expiresAt <= now) this.sessions.delete(token);
+  private verifySession(token: string | undefined): { readonly expiresAt: number } | null {
+    if (!token) return null;
+    const parts = token.split('.');
+    if (parts.length !== 4 || parts[0] !== 'v1') return null;
+    const expiresAt = Number(parts[1]);
+    const id = parts[2];
+    const signature = parts[3];
+    if (!Number.isSafeInteger(expiresAt) || !id || !signature) return null;
+    if (expiresAt <= this.now()) return null;
+    const payload = `${parts[0]}.${parts[1]}.${id}`;
+    const expected = createHmac('sha256', this.sessionKey).update(payload).digest('base64url');
+    if (!matchingToken(signature, expected)) return null;
+    return { expiresAt };
+  }
+
+  private attachRenewedCookie(request: IncomingMessage, response: ServerResponse, session: { readonly expiresAt: number }): void {
+    const renewAfter = Math.min(SESSION_RENEW_MS, Math.floor(this.sessionTtlMs / 2));
+    if (this.sessionTtlMs - (session.expiresAt - this.now()) < renewAfter) return;
+    const fresh = this.signSession();
+    response.appendHeader('Set-Cookie', this.cookie(request, fresh, Math.floor(this.sessionTtlMs / 1000)));
+  }
+
+  private loadOrCreateKey(): Buffer {
+    if (this.keyFile) {
+      try {
+        const raw = readFileSync(this.keyFile, 'utf8').trim();
+        if (/^[0-9a-f]{64}$/iu.test(raw)) return Buffer.from(raw, 'hex');
+      } catch {
+        // Missing or unreadable key file: create a fresh key below.
+      }
+    }
+    const fresh = randomBytes(32);
+    this.saveKey(fresh);
+    return fresh;
+  }
+
+  private rotateKey(): void {
+    this.sessionKey = randomBytes(32);
+    this.saveKey(this.sessionKey);
+  }
+
+  private saveKey(key: Buffer): void {
+    if (!this.keyFile) return;
+    const temporary = `${this.keyFile}.${randomBytes(4).toString('hex')}.tmp`;
+    try {
+      mkdirSync(dirname(this.keyFile), { recursive: true });
+      writeFileSync(temporary, `${key.toString('hex')}\n`, { encoding: 'utf8', mode: 0o600 });
+      renameSync(temporary, this.keyFile);
+    } catch {
+      // Keep the key in memory for this process if disk is unavailable.
+    }
   }
 
   /**
@@ -1275,19 +1355,26 @@ function safeNext(value: string | null | undefined): string {
 
 /**
  * Who this request is from, for the log and for the attempt limit.
- *
- * Only a proxy on this machine may speak for someone else, because the only
- * one there legitimately is cloudflared. Believing the header from anyone
- * would let a caller on the network put a different address in it on every
- * try and have an unlimited number of guesses at the password.
+ * Shared with server.ts via rate-limit.ts.
  */
-export function clientAddress(request: Pick<IncomingMessage, 'headers'> & { socket: { remoteAddress?: string | undefined } }): string {
-  const peer = request.socket.remoteAddress ?? 'unknown';
-  if (peer === '127.0.0.1' || peer === '::1' || peer === '::ffff:127.0.0.1') {
-    const claimed = (request.headers['x-forwarded-for'] ?? '').toString().split(',')[0]?.trim();
-    if (claimed) return claimed;
+export function clientAddress(request: RequestLike): string {
+  return rateLimitTarget(request).key;
+}
+
+/** Preserve any sliding-renewal Set-Cookie already appended when proxying upstream headers. */
+function mergeSetCookie(response: ServerResponse, headers: Record<string, string | string[]>): Record<string, string | string[]> {
+  const existing = response.getHeader('set-cookie');
+  if (existing === undefined) return headers;
+  const own = Array.isArray(existing) ? existing.map(String) : [String(existing)];
+  const key = Object.keys(headers).find((name) => name.toLowerCase() === 'set-cookie');
+  if (!key) {
+    headers['set-cookie'] = own;
+    return headers;
   }
-  return peer;
+  const upstream = headers[key];
+  const combined = [...(Array.isArray(upstream) ? upstream : [upstream ?? '']), ...own].filter(Boolean);
+  headers[key] = combined;
+  return headers;
 }
 
 function cookieValue(header: string | undefined, name: string): string | undefined {

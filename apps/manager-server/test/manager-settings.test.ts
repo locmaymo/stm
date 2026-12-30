@@ -156,10 +156,10 @@ test('a machine that is gone leaves behind enough to be a machine again', async 
   const record = await desktop.r2.loadManagerSettings();
   assert.ok(record);
   const result = await applyManagerSettings(restoring, record, { passwords: true, schedules: true, ports: { manager: 7860, access: 8001 } });
-  assert.ok(result.applied.includes('managerPassword'));
+  assert.ok(result.skipped.includes('managerPassword'));
 
   const state = await desktop.store.getPersisted();
-  assert.ok(state.adminPasswordHash && verifyPassword('console password', state.adminPasswordHash), 'the password from the laptop opens this console');
+  assert.ok(state.adminPasswordHash && verifyPassword('a different password', state.adminPasswordHash), 'restoring cloud settings keeps the running machine password');
   assert.ok(state.accessPasswordHash && verifyPassword('123456', state.accessPasswordHash));
   assert.equal(state.accessPasscode, true);
   assert.equal(state.accessLanEnabled, true);
@@ -197,26 +197,37 @@ test('a machine that is gone leaves behind enough to be a machine again', async 
   assert.equal((await managerSettingsOffer(desktop)).available, false);
 });
 
-test('a password typed after signing in is not written over by the restore that sign-in started', async () => {
+test('cloud settings restore keeps an existing password, skips app installs, and adopts one only on a blank non-app machine', async () => {
   const bucket = sharedBucket();
   const laptop = await machine(bucket.fetchImpl, 'laptop');
   await laptop.store.saveAdminPassword(hashPassword('the old password'));
+  await laptop.store.setAccessPassword(hashPassword('417203'), true);
   await saveManagerSettings(laptop);
 
-  // A machine opened with an account, whose owner set a password in the
-  // console while the restore was still reading the bucket.
+  // Machine with its own password keeps it; PIN is still restored.
   const desktop = await machine(bucket.fetchImpl, 'desktop');
   const record = await desktop.r2.loadManagerSettings();
   assert.ok(record);
   await desktop.store.setAdminPassword(hashPassword('the one just typed'));
-  const result = await applyManagerSettings(desktop, record, { passwords: true, schedules: true, ports: { manager: 7860, access: 8001 }, keepManagerPassword: true });
+  const result = await applyManagerSettings(desktop, record, { passwords: true, schedules: true, ports: { manager: 7860, access: 8001 } });
   assert.ok(result.skipped.includes('managerPassword'));
+  assert.ok(result.applied.includes('accessPassword'));
   const state = await desktop.store.getPersisted();
   assert.ok(state.adminPasswordHash && verifyPassword('the one just typed', state.adminPasswordHash));
+  assert.ok(state.accessPasswordHash && verifyPassword('417203', state.accessPasswordHash));
 
-  // With none typed, the restore brings the old one back as before.
+  // App machine without a password stays passwordless; PIN is still restored.
+  const appMachine = await machine(bucket.fetchImpl, 'app');
+  const appResult = await applyManagerSettings(appMachine, record, { passwords: true, schedules: false, ports: { manager: 7860, access: 8001 }, isApp: true });
+  assert.ok(appResult.skipped.includes('managerPassword'));
+  assert.ok(appResult.applied.includes('accessPassword'));
+  const appState = await appMachine.store.getPersisted();
+  assert.equal(appState.adminPasswordHash, null);
+  assert.ok(appState.accessPasswordHash && verifyPassword('417203', appState.accessPasswordHash));
+
+  // Blank non-app machine adopts the cloud password and PIN.
   const blank = await machine(bucket.fetchImpl, 'blank');
-  const again = await applyManagerSettings(blank, record, { passwords: true, schedules: false, ports: { manager: 7860, access: 8001 }, keepManagerPassword: true });
+  const again = await applyManagerSettings(blank, record, { passwords: true, schedules: false, ports: { manager: 7860, access: 8001 } });
   assert.ok(again.applied.includes('managerPassword'));
   const restored = await blank.store.getPersisted();
   assert.ok(restored.adminPasswordHash && verifyPassword('the old password', restored.adminPasswordHash));
@@ -373,7 +384,7 @@ test('a new machine keeps its pending settings offer after uploading data, while
   assert.equal(record?.label, 'laptop');
   await applyManagerSettings(desktop, record!, { passwords: true, schedules: true, ports: { manager: 7860, access: 8001 } });
   const state = await desktop.store.getPersisted();
-  assert.ok(state.adminPasswordHash && verifyPassword('console password', state.adminPasswordHash));
+  assert.ok(state.adminPasswordHash && verifyPassword('a different password', state.adminPasswordHash));
   assert.equal((await desktop.backups.getSchedule()).intervalMinutes, 180);
   assert.equal((await managerSettingsOffer(desktop)).available, false);
 

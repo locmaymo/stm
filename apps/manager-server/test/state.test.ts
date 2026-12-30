@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getPlatformPaths } from '../../../packages/platform/src/index.js';
@@ -18,6 +18,7 @@ test('state survives a restart and keeps the identity it was created with', asyn
   assert.equal(reloaded.installId, created.installId);
   assert.equal(reloaded.createdAt, created.createdAt);
   assert.equal(reloaded.adminPasswordHash, null);
+  assert.equal(reloaded.needsReset, false);
 });
 
 test('manager password changes persist across a new state store', async () => {
@@ -37,69 +38,75 @@ test('manager password changes persist across a new state store', async () => {
   assert.equal(verifyPassword('123456', state.adminPasswordHash), false);
 });
 
-test('a Google account claims only a manager nobody has set up', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'stm-state-google-'));
+test('a legacy state file owned by a cloud account with no password requires reset', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'stm-state-legacy-owner-'));
   const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
+  await mkdir(paths.state, { recursive: true });
+  await writeFile(join(paths.state, 'manager-state.json'), JSON.stringify({
+    schemaVersion: 1,
+    managerVersion: '1.3.0',
+    installId: '8f2b6d60-0d0f-4a5a-9a9c-6f4a2f1c0b11',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    adminPasswordHash: null,
+    setupAcceptedAt: '2026-01-01T00:00:00.000Z',
+    termsVersion: '2026-01-01',
+    telemetryNoticeVersion: '2026-01-01',
+    ownerAccountId: 'cf-owner-id',
+    ownerAccountName: 'Personal',
+  }), 'utf8');
 
-  // A blank manager: the machine coming back after a wipe. The first account is its owner.
-  const blank = new StateStore({ paths });
-  await blank.load();
-  // Only the first of these is what made it the owner.
-  assert.deepEqual(await blank.claimGoogleOwner('perm-owner', 'owner@example.com'), { allowed: true, owner: 'owner@example.com', refusal: null, claimed: true });
-  assert.deepEqual(await blank.claimGoogleOwner('perm-owner', 'owner@example.com'), { allowed: true, owner: 'owner@example.com', refusal: null, claimed: false });
-  assert.deepEqual(await blank.claimGoogleOwner('perm-stranger', 'stranger@example.com'), { allowed: false, owner: 'owner@example.com', refusal: 'google_not_owner', claimed: false });
-  assert.deepEqual(await new StateStore({ paths }).googleOwner(), { id: 'perm-owner', email: 'owner@example.com' });
-  // Set up by that sign-in, with no password: not the next Cloudflare account's
-  // to claim, and its first-run password screen is closed.
-  assert.deepEqual(await blank.claimCloudflareOwner([{ id: 'cf-stranger', name: 'Somebody else' }], null), { account: null, owner: 'owner@example.com', refusal: 'cloudflare_google_first', claimed: false });
-  assert.equal(await blank.saveFirstAdminPassword(hashPassword('123456')), false);
-
-  // A manager with a password is not taken by whoever signs in first.
-  const otherRoot = await mkdtemp(join(tmpdir(), 'stm-state-google-pw-'));
-  const protectedPaths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: otherRoot } });
-  const configured = new StateStore({ paths: protectedPaths });
-  await configured.load();
-  assert.equal(await configured.saveAdminPassword(hashPassword('123456')), true);
-  assert.deepEqual(await configured.claimGoogleOwner('perm-stranger', 'stranger@example.com'), { allowed: false, owner: null, refusal: 'google_password_first', claimed: false });
-  assert.equal(await configured.googleOwner(), null);
-
-  // Its owner connects Google Drive from the console; that account may open it from then on.
-  await configured.recordGoogleOwner('perm-owner', 'owner@example.com');
-  assert.equal((await configured.claimGoogleOwner('perm-owner', 'owner@example.com')).allowed, true);
-  assert.equal((await configured.claimGoogleOwner('perm-stranger', 'stranger@example.com')).allowed, false);
-  await configured.releaseGoogleOwner();
-  assert.equal((await configured.claimGoogleOwner('perm-owner', 'owner@example.com')).allowed, false);
-});
-
-test('a Google sign-in on a manager Cloudflare opens says which door to use', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'stm-state-google-cf-'));
-  const store = new StateStore({ paths: getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } }) });
-  await store.load();
-  assert.equal((await store.claimCloudflareOwner([{ id: 'cf-owner', name: 'Personal' }], null)).claimed, true);
-  assert.deepEqual(await store.claimGoogleOwner('perm-owner', 'owner@example.com'), { allowed: false, owner: 'Personal', refusal: 'google_cloudflare_first', claimed: false });
-});
-
-test('a claim a failed sign-in made is given back, and nothing else is', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'stm-state-abandon-'));
-  const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
   const store = new StateStore({ paths });
-  await store.load();
+  const loaded = await store.load();
+  assert.equal(loaded.adminPasswordHash, null);
+  assert.equal(loaded.needsReset, true);
+  assert.equal(await store.saveFirstAdminPassword(hashPassword('stranger-pass')), false);
 
-  // The sign-in claimed a blank manager and then failed: blank again, so the
-  // first-run screen, a first password and the other provider are all open.
-  assert.equal((await store.claimCloudflareOwner([{ id: 'cf-owner', name: 'Personal' }], null)).claimed, true);
-  assert.equal(await store.abandonClaim('cloudflare', 'cf-owner'), true);
-  const blank = await store.getPersisted();
-  assert.equal(blank.ownerAccountId, null);
-  assert.equal(blank.setupAcceptedAt, null);
-  assert.equal((await store.claimGoogleOwner('perm-owner', 'owner@example.com')).allowed, true);
-  assert.equal(await store.abandonClaim('google', 'perm-owner'), true);
-  assert.equal(await store.saveFirstAdminPassword(hashPassword('123456')), true);
+  // Legacy owner keys are dropped when rewritten, while needsReset stays true.
+  const raw = await readFile(join(paths.state, 'manager-state.json'), 'utf8');
+  assert.equal(raw.includes('ownerAccountId'), false);
+  const reloaded = await new StateStore({ paths }).load();
+  assert.equal(reloaded.needsReset, true);
+});
 
-  // Somebody got in some other way in the meantime: their manager is left alone.
-  assert.equal(await store.abandonClaim('cloudflare', 'cf-owner'), false);
-  assert.equal(await store.abandonClaim('google', 'perm-owner'), false);
-  await store.recordGoogleOwner('perm-owner', 'owner@example.com');
-  assert.equal(await store.abandonClaim('google', 'perm-owner'), false, 'a manager with a password is never given back');
-  assert.deepEqual(await store.googleOwner(), { id: 'perm-owner', email: 'owner@example.com' });
+test('writes keep the previous good state in .bak and recover from a corrupt primary file', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'stm-state-bak-'));
+  const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
+  const first = new StateStore({ paths });
+  await first.load();
+  await first.setAdminPassword(hashPassword('secret-1'));
+  await first.setAutoStartSillyTavern(false);
+
+  // Corrupt the primary file; .bak still holds the valid state with the password.
+  const statePath = join(paths.state, 'manager-state.json');
+  await writeFile(statePath, '{not valid json', 'utf8');
+
+  const recovered = await new StateStore({ paths }).load();
+  assert.ok(recovered.adminPasswordHash && verifyPassword('secret-1', recovered.adminPasswordHash));
+  assert.equal(recovered.needsReset, false);
+
+  const files = await readdir(paths.state);
+  assert.ok(files.some((name) => name.startsWith('manager-state.json.corrupt-')), 'damaged file is moved aside');
+});
+
+test('when both state and backup are unreadable, fresh state requires reset unless app token is set', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'stm-state-both-corrupt-'));
+  const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
+  await mkdir(paths.state, { recursive: true });
+  await writeFile(join(paths.state, 'manager-state.json'), '{broken', 'utf8');
+  await writeFile(join(paths.state, 'manager-state.json.bak'), '{also-broken', 'utf8');
+
+  const noApp = await new StateStore({ paths }).load({ needsResetOnCorrupt: true });
+  assert.equal(noApp.adminPasswordHash, null);
+  assert.equal(noApp.needsReset, true);
+
+  const appRoot = await mkdtemp(join(tmpdir(), 'stm-state-both-corrupt-app-'));
+  const appPaths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: appRoot } });
+  await mkdir(appPaths.state, { recursive: true });
+  await writeFile(join(appPaths.state, 'manager-state.json'), '{broken', 'utf8');
+  await writeFile(join(appPaths.state, 'manager-state.json.bak'), '{also-broken', 'utf8');
+
+  const withApp = await new StateStore({ paths: appPaths }).load({ needsResetOnCorrupt: false });
+  assert.equal(withApp.adminPasswordHash, null);
+  assert.equal(withApp.needsReset, false);
 });

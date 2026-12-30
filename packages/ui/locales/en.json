@@ -979,6 +979,10 @@
     "profile_not_found": "That profile is not there any more.",
     "profile_required": "Create a profile first.",
     "manager_password_required": "Set the manager password before opening the console to the internet.",
+    "password_required": "Set the manager password before opening the manager to the network.",
+    "open_the_app": "Open the ST Manager app on this device to continue.",
+    "app_session_required": "Only the ST Manager app on this device can do that.",
+    "reset_required": "This manager already has data without a password. Set a new password with STM_RESET_PASSWORD or state/reset-password.txt.",
     "public_access_password_required": "Set a SillyTavern password before letting other devices in.",
     "r2_chunk_damaged": "A file in this recovery point was stored damaged, so it cannot be brought back. Choose another recovery point.",
     "r2_disabled": "Backing up to Cloudflare R2 is switched off.",
@@ -1035,7 +1039,14 @@
       "releaseCheckFailed": "The published manager versions could not be read: {reason}"
     },
     "setup": {
-      "passwordBootstrapped": "Admin password taken from STM_ADMIN_PASSWORD"
+      "passwordBootstrapped": "Admin password taken from STM_ADMIN_PASSWORD",
+      "passwordReset": "Manager password was reset from {source} and all sessions were ended",
+      "resetPasswordInvalid": "Ignored {source}: {reason}"
+    },
+    "state": {
+      "restoredFromBackup": "manager-state.json was unreadable and moved to {file}; restored from manager-state.json.bak",
+      "recreatedNeedsReset": "manager-state.json and its backup could not be read; started with fresh state and password reset required",
+      "recreatedFresh": "manager-state.json and its backup could not be read; started with fresh state"
     },
     "legal": {
       "acknowledged": "The terms in force since {revision} were acknowledged"

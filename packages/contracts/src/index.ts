@@ -65,6 +65,7 @@ export interface ManagerState {
 export interface AdminSession {
   readonly expiresAt: string;
   readonly csrfToken: string;
+  readonly fromApp: boolean;
 }
 
 export interface SetupStatus {
