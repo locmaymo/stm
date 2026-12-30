@@ -775,3 +775,25 @@ test('the local backup schedule can be turned off, and stays off', async () => {
   await reopened.adoptLegacySchedule(30);
   assert.equal((await reopened.getSchedule()).intervalMinutes, 0);
 });
+
+test('a replace leaves SillyTavern’s own copies and vector index alone when the backup has none, and replaces them when it has', async () => {
+  const fixture = await createFixture();
+  const store = new BackupStore({ paths: fixture.paths });
+  const without = await store.getArchivePath((await store.create(fixture.profile)).id);
+  assert.ok(without);
+  const copies = join(fixture.profile.dataPath, 'backups');
+  await mkdir(copies, { recursive: true });
+  await mkdir(join(fixture.profile.dataPath, 'vectors', 'chat'), { recursive: true });
+  await writeFile(join(copies, 'chat_ann.jsonl'), 'old', 'utf8');
+  await writeFile(join(fixture.profile.dataPath, 'vectors', 'chat', 'index.json'), '{}', 'utf8');
+
+  await store.restore(fixture.profile, without, { mode: 'replace' });
+  assert.equal(await readFile(join(copies, 'chat_ann.jsonl'), 'utf8'), 'old');
+  assert.equal(await readFile(join(fixture.profile.dataPath, 'vectors', 'chat', 'index.json'), 'utf8'), '{}');
+
+  const having = await store.getArchivePath((await store.create(fixture.profile)).id);
+  assert.ok(having);
+  await writeFile(join(copies, 'chat_later.jsonl'), 'later', 'utf8');
+  await store.restore(fixture.profile, having, { mode: 'replace' });
+  assert.deepEqual(await readdir(copies), ['chat_ann.jsonl']);
+});

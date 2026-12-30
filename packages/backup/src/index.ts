@@ -991,9 +991,15 @@ export class BackupStore {
     const otherHandles = otherHandlesInPlan(everything, dataDestination, dataPath, configPath);
     // Read the profile's current contents before writing, so a replace knows
     // which of its files the archive is not going to overwrite.
-    const obsolete = options.mode === 'replace'
+    const listed = options.mode === 'replace'
       ? await this.timed(logEvent('backup.phaseListedObsolete', 'listed files the backup does not contain'), () => collectAllObsolete(dataDestination, dataPath, otherHandles, keep))
       : [];
+    const nameOf = (target: string): string => backupRelativeName(dataDestination, dataPath, configPath, target);
+    const carried = new Set(everything.map((item) => leftOutFolder(nameOf(item.target))));
+    const obsolete = options.trim ? listed : listed.filter((target) => {
+      const folder = leftOutFolder(nameOf(target));
+      return folder === null || carried.has(folder);
+    });
     await mkdir(dataDestination, { recursive: true });
     // Staging directories from older versions are pure waste now; sweep any the
     // upgrade left behind rather than leaving them to confuse SillyTavern.
@@ -1997,6 +2003,21 @@ async function collectAllObsolete(dataDestination: string, dataPath: string, oth
     obsolete.push(...await collectObsolete(join(dataPath, handle), false, keep));
   }
   return obsolete;
+}
+
+/**
+ * The folder of this name's user that a cloud backup leaves out, or null.
+ *
+ * SillyTavern's own copies of chats and its vector index are not sent to the
+ * cloud. A backup with nothing in such a folder says nothing about it, so a
+ * replace from one leaves what is there: the copies are somebody's way back,
+ * and the index costs a provider's time to make again. Thumbnails are not
+ * here; one left behind would show the picture that was replaced.
+ */
+function leftOutFolder(name: string): string | null {
+  const other = parseOtherUserName(name);
+  const folder = /^(?:backups|vectors)(?=\/)/u.exec(other ? other.inner : name)?.[0];
+  return folder ? `${other?.handle ?? ''}/${folder}` : null;
 }
 
 /** Every byte under `root`, less what a replace leaves alone. */
