@@ -1102,7 +1102,9 @@
       "removed": "Đã gỡ SillyTavern; hồ sơ của bạn vẫn còn nguyên",
       "firstRun": "Đang cài SillyTavern, vì trình quản lý vừa được thiết lập và chưa có bản nào",
       "firstRunPinned": "Đang cài SillyTavern {version}, đúng phiên bản máy này chạy trước khi bị mất",
-      "firstRunFailed": "Không khởi động được lần cài đặt đầu tiên: {reason}"
+      "firstRunFailed": "Không khởi động được lần cài đặt đầu tiên: {reason}",
+      "besideNoRoom": "Ổ đĩa không đủ chỗ trống để dựng phiên bản mới bên cạnh bản đang dùng; sẽ dừng SillyTavern và cập nhật tại chỗ",
+      "tidyFailed": "Không dọn được các bản cài lúc khởi động: {reason}"
     },
     "install": {
       "waiting": "Đang chờ bắt đầu",
@@ -1118,7 +1120,8 @@
       "ready": "Bản cài đã sẵn sàng",
       "failed": "Cài đặt thất bại",
       "canceled": "Đã dừng cài đặt",
-      "safetyCopy": "Đang sao chép dữ liệu trước khi đổi phiên bản"
+      "safetyCopy": "Đang sao chép dữ liệu trước khi đổi phiên bản",
+      "wentBack": "{version} không mở được với dữ liệu của bạn, nên STM đã quay về {previous}"
     },
     "profiles": {
       "created": "Đã tạo {name} ({layout})",

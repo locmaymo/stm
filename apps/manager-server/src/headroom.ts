@@ -15,6 +15,8 @@ import { storageMedium } from '../../../packages/platform/src/index.js';
 export const RESTORE_RESERVE_BYTES = 512 * 1024 ** 2;
 /** Below this much room, a restore stops where it is rather than take the machine down. */
 export const RESTORE_FLOOR_BYTES = 192 * 1024 ** 2;
+/** Free disk needed beside SillyTavern to build a new version alongside it. */
+export const INSTALL_BESIDE_BYTES = 1.5 * 1024 ** 3;
 /** How often a running restore looks again; the look is a statfs and a counter. */
 const GUARD_INTERVAL_MS = 200;
 
@@ -195,6 +197,20 @@ export function roomCheck(path: string, measure: Measure = measureHeadroom, timi
 
 export function megabytes(bytes: number): string {
   return `${Math.round(bytes / 1_000_000)} MB`;
+}
+
+/**
+ * Whether the disk holding SillyTavern has room for a second copy beside it.
+ *
+ * Unknown disk space (null) is treated as enough rather than refusing the
+ * faster path on platforms whose filesystem will not report free bytes.
+ */
+export async function roomForBesideInstall(
+  runtimePath: string,
+  measure: (path: string) => Promise<number | null> = diskSpace,
+): Promise<boolean> {
+  const free = await measure(dirname(runtimePath));
+  return free === null || free >= INSTALL_BESIDE_BYTES;
 }
 
 /** Free space where `path` is, looking at the nearest directory that exists. */
