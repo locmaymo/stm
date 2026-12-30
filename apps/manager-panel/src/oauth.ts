@@ -102,7 +102,25 @@ export const PHONE_APP_RETURN = 'intent://cloudflare#Intent;scheme=top.locmaymo.
  */
 export function isReturnWindow(returned: CloudflareReturn | null, win: Pick<Window, 'opener'>): boolean {
   if (!returned) return false;
-  return returned.collected || (Boolean(win.opener) && win.opener !== win);
+  return returned.collected || returned.app || (Boolean(win.opener) && win.opener !== win);
+}
+
+export type ReturnWindowMode = 'androidApp' | 'desktopApp' | 'popup';
+
+/**
+ * How the OAuth return tab gets out of the way.
+ *
+ * On Android the phone's browser can bring the STM app back via `intent:`. On
+ * Windows (or any other desktop browser) that scheme does not exist and
+ * replacing the tab with the console would open a second one, so the tab stays
+ * quiet and tells the user to return to STM.
+ */
+export function returnWindowMode(
+  app: boolean,
+  userAgent: string = globalThis.navigator?.userAgent ?? '',
+): ReturnWindowMode {
+  if (!app) return 'popup';
+  return /\bAndroid\b/iu.test(userAgent) ? 'androidApp' : 'desktopApp';
 }
 
 /**
@@ -166,13 +184,17 @@ export function collectCloudflareResult(handoff: string, settle: (result: Collec
   return () => { stopped = true; };
 }
 
-/** A sign-in this console started and has not collected yet. */
+/** A connection or sign-in this console started and has not collected yet. */
 export interface WaitingSignIn {
   /** The name its answer is collected under. */
   readonly handoff: string;
   /** Whether it was started from the first-run screen. */
   readonly setup: boolean;
   readonly startedAt: number;
+  /** Which cloud provider this handoff belongs to, when started by a connect flow. */
+  readonly provider?: 'google' | 'cloudflare';
+  /** Whether this handoff connects cloud backups or fixed links. */
+  readonly purpose?: 'backup' | 'links';
 }
 
 export type SignInStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
@@ -228,7 +250,12 @@ function writeWaiting(waiting: readonly WaitingSignIn[], storage?: SignInStorage
 function isWaitingSignIn(value: unknown): value is WaitingSignIn {
   if (typeof value !== 'object' || value === null) return false;
   const item = value as Record<string, unknown>;
-  return typeof item.handoff === 'string' && item.handoff !== '' && typeof item.setup === 'boolean' && typeof item.startedAt === 'number';
+  if (typeof item.handoff !== 'string' || item.handoff === '' || typeof item.setup !== 'boolean' || typeof item.startedAt !== 'number') {
+    return false;
+  }
+  if (item.provider !== undefined && item.provider !== 'google' && item.provider !== 'cloudflare') return false;
+  if (item.purpose !== undefined && item.purpose !== 'backup' && item.purpose !== 'links') return false;
+  return true;
 }
 
 /** How often to look at the window, and how long to keep collecting after it goes. */

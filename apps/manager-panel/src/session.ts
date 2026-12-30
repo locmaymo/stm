@@ -19,6 +19,8 @@ export interface SessionWatch {
   readonly fetch: (input: string, init?: RequestInit) => Promise<Response>;
   /** Returns an unsubscribe, so an unmounted console stops hearing about it. */
   readonly subscribe: (listener: SessionListener) => () => void;
+  /** Told whenever a watched call succeeds, proving the session is alive. */
+  readonly subscribeActive: (listener: SessionListener) => () => void;
   /** Arms the watch again, after a fresh sign-in. */
   readonly reset: () => void;
   readonly expired: () => boolean;
@@ -73,6 +75,7 @@ export function sessionToken(): string | null {
 
 export function createSessionWatch(fetchImpl: (input: string, init?: RequestInit) => Promise<Response>, token: () => string | null = sessionToken): SessionWatch {
   const listeners = new Set<SessionListener>();
+  const activeListeners = new Set<SessionListener>();
   let expired = false;
 
   const notify = () => {
@@ -94,11 +97,16 @@ export function createSessionWatch(fetchImpl: (input: string, init?: RequestInit
       if (bearer && !headers.has('authorization')) headers.set('authorization', `Bearer ${bearer}`);
       const response = await fetchImpl(input, { credentials: 'same-origin', ...init, headers });
       if (isSessionRefusal(response.status)) notify();
+      else if (response.ok) for (const listener of [...activeListeners]) listener();
       return response;
     },
     subscribe: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
+    },
+    subscribeActive: (listener) => {
+      activeListeners.add(listener);
+      return () => activeListeners.delete(listener);
     },
     reset: () => { expired = false; },
     expired: () => expired,
@@ -110,4 +118,5 @@ const watch = createSessionWatch((input, init) => globalThis.fetch(input, init))
 /** Every manager call in the panel goes through this. */
 export const apiFetch = watch.fetch;
 export const onSessionExpired = watch.subscribe;
+export const onSessionActive = watch.subscribeActive;
 export const resetSessionWatch = watch.reset;
