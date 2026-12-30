@@ -49,3 +49,24 @@ export function describeContents(names: Iterable<string>, missing: readonly stri
     missing: { count: missing.length, names: missing.slice(0, MAX_MISSING_NAMES) },
   };
 }
+
+/**
+ * Split `_users/<handle>/<inner>` when valid, or return null when the handle or
+ * inner path is malformed or forbidden.
+ *
+ * A handle is one segment: non-empty, no `..`, and never starting with `.` or
+ * `_` except SillyTavern's `_storage` account directory.
+ */
+export function parseOtherUserName(name: string): { readonly handle: string; readonly inner: string } | null {
+  if (!name.startsWith(OTHER_USERS_PREFIX)) return null;
+  const after = name.slice(OTHER_USERS_PREFIX.length);
+  const slash = after.indexOf('/');
+  if (slash < 1) return null;
+  const handle = after.slice(0, slash);
+  const inner = after.slice(slash + 1);
+  if (handle.includes('\\') || handle.includes('\0') || /^[A-Za-z]:/u.test(handle)) return null;
+  if (handle.startsWith('.') || (handle.startsWith('_') && handle !== ACCOUNTS_HANDLE)) return null;
+  const innerSegments = inner.split('/').filter((piece) => piece.length > 0 && piece !== '.');
+  if (innerSegments.length === 0 || innerSegments.includes('..')) return null;
+  return { handle, inner };
+}

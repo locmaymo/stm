@@ -964,6 +964,8 @@
     "sillytavern_not_stopped": "SillyTavern did not stop. Press Stop again.",
     "sillytavern_not_running": "SillyTavern is not running.",
     "snapshot_failed": "The safety copy could not be written, so nothing was changed.",
+    "incomplete_backup": "Some files could not be read, so the safety copy was not kept and nothing was changed.",
+    "backup_verify_failed": "The backup file did not pass its final check, so it was discarded. Try again.",
     "unauthorized": "You are signed out. Sign in again.",
     "unrecognized_archive": "That ZIP does not hold a SillyTavern profile, so it was not restored.",
     "saver_mode": "Saver mode is on, so no backups are taken on this machine.",

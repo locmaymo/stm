@@ -964,6 +964,8 @@
     "sillytavern_not_stopped": "SillyTavern chưa dừng được. Bấm Dừng lần nữa.",
     "sillytavern_not_running": "SillyTavern chưa chạy.",
     "snapshot_failed": "Không ghi được bản sao an toàn, nên không có gì bị thay đổi.",
+    "incomplete_backup": "Có tệp không đọc được nên bản sao an toàn không được giữ lại và không có gì bị thay đổi.",
+    "backup_verify_failed": "Tệp sao lưu không qua được bước kiểm tra cuối nên đã bị bỏ đi. Bạn hãy thử lại.",
     "unauthorized": "Bạn đã đăng xuất. Hãy đăng nhập lại.",
     "unrecognized_archive": "ZIP đó không chứa hồ sơ SillyTavern, nên chưa khôi phục.",
     "saver_mode": "Đang bật chế độ tiết kiệm nên không sao lưu trên máy này.",

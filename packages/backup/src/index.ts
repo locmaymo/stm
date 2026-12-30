@@ -7,10 +7,13 @@ import { finished } from 'node:stream/promises';
 import { pipeline } from 'node:stream/promises';
 import { chmod, lstat, mkdir, open, readFile, readdir, rename, rm, rmdir, stat, truncate, writeFile } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
-import { join, relative, resolve } from 'node:path';
-import { BACKUP_KINDS, BACKUP_PURPOSES, backupKind, defaultBackupName, R2_CONNECTION_MODES, REMOTE_NAME_SLUG, type BackupPurpose, type R2ConnectionMode, logEvent, logLineText, type BackupFilePreview, type BackupKind, type BackupManifest, type BackupSource, type LogEvent, type LogSink, type Profile, type ProfileLayout, type RestoreLosses, type RestoreMode, type RestorePreview, type LocalBackupSchedule } from '../../contracts/src/index.js';
+import { isAbsolute, join, relative, resolve } from 'node:path';
+import { BACKUP_KINDS, BACKUP_PURPOSES, backupKind, defaultBackupName, R2_CONNECTION_MODES, REMOTE_NAME_SLUG, type BackupContents, type BackupPurpose, type R2ConnectionMode, logEvent, logLineText, type BackupFilePreview, type BackupKind, type BackupManifest, type BackupSource, type LogEvent, type LogSink, type Profile, type ProfileLayout, type RestoreLosses, type RestoreMode, type RestorePreview, type LocalBackupSchedule } from '../../contracts/src/index.js';
 import { createIoLimiter, ioConcurrency, runPooled } from '../../platform/src/index.js';
 import type { PlatformPaths } from '../../platform/src/index.js';
+import { ACCOUNTS_HANDLE, describeContents, OTHER_USERS_PREFIX, parseOtherUserName } from './contents.js';
+
+export { ACCOUNTS_HANDLE, describeContents, OTHER_USERS_PREFIX, parseOtherUserName } from './contents.js';
 
 const BACKUP_STATE_FILE = 'backups.json';
 const BACKUP_SCHEMA_VERSION = 1 as const;
@@ -76,6 +79,7 @@ const RECOGNIZED_DATA_NAMES = new Set([
  */
 const MAX_ARCHIVE_WRAPPER_DEPTH = 4;
 const OVERWRITE_ATTEMPTS = 4;
+const FILE_READ_RETRY_DELAYS_MS = [25, 50, 100];
 const READ_CHUNK_BYTES = 64 * 1024;
 const DEFAULT_LOCAL_RETENTION = 1;
 /**
@@ -195,7 +199,13 @@ const JUNK_DIRECTORIES = new Set(['.git', 'node_modules', '__pycache__', '.cache
  * `name` is relative to the user directory, with forward slashes.
  */
 export function isJunk(name: string): boolean {
-  const segments = name.split('/');
+  let inner = name;
+  if (inner.startsWith(OTHER_USERS_PREFIX)) {
+    const parsed = parseOtherUserName(inner);
+    if (!parsed || parsed.handle === ACCOUNTS_HANDLE) return false;
+    inner = parsed.inner;
+  }
+  const segments = inner.split('/');
   if (segments.length > 1 && JUNK_ROOT_DIRECTORIES.has(segments[0]!)) return true;
   return segments.slice(0, -1).some((segment) => JUNK_DIRECTORIES.has(segment));
 }
@@ -375,40 +385,70 @@ export class BackupStore {
 
   /** Return a cheap change fingerprint without reading user content into memory. */
   public async fingerprint(profile: Profile): Promise<string> {
+    const dataPath = resolve(profile.dataPath);
     const root = await resolveProfileDataRoot(profile);
     let fileCount = 0;
-    let totalBytes = 0;
-    let newestMtime = 0;
-    // The totals do not depend on visit order, so the stats run in parallel.
-    // This runs on every scheduler tick, and a hosted volume charges a network
-    // round trip for each one.
+    // Order-independent 256-bit accumulator of per-file (name, size, mtime)
+    // hashes, so editing an older file without changing total bytes still moves
+    // the fingerprint while stats remain parallel.
+    const acc = new Uint32Array(8);
     const limiter = createIoLimiter(ioConcurrency());
-    const visit = async (current: string): Promise<void> => {
+    const rootNames = new Set<string>();
+    const mix = (entry: string): void => { mixDigest(acc, entry); };
+    const visitTree = async (treeRoot: string, current: string, prefix: string): Promise<void> => {
+      const rel = current === treeRoot ? (prefix ? prefix.slice(0, -1) : DEFAULT_USER_HANDLE) : `${prefix}${relative(treeRoot, current).replaceAll('\\', '/')}`;
       let details;
       try {
         details = await limiter.run(() => lstat(current));
       } catch (error: unknown) {
-        if (isFileNotFound(error)) return;
+        if (isVanishedError(error)) return;
+        if (isFsError(error)) { mix(`M\0${rel}`); return; }
         throw error;
       }
-      if (details.isSymbolicLink()) throw new BackupError('linked_path', `Linked data path is not allowed: ${current}`);
-      newestMtime = Math.max(newestMtime, details.mtimeMs);
+      if (details.isSymbolicLink()) { mix(`M\0${rel}`); return; }
       if (!details.isDirectory()) {
+        if (!details.isFile()) { mix(`M\0${rel}`); return; }
+        if (prefix === '') rootNames.add(rel);
         fileCount += 1;
-        totalBytes += details.size;
+        mix(`F\0${rel}\0${details.size}\0${Math.floor(details.mtimeMs)}`);
         return;
       }
-      const children = await limiter.run(() => readdir(current));
-      await Promise.all(children.map((child) => visit(join(current, child))));
+      let children: string[];
+      try {
+        children = await limiter.run(() => readdir(current));
+      } catch (error: unknown) {
+        if (isVanishedError(error)) return;
+        if (isFsError(error)) { mix(`M\0${rel}`); return; }
+        throw error;
+      }
+      await Promise.all(children.map((child) => visitTree(treeRoot, join(current, child), prefix)));
     };
-    await visit(root);
-    if (await exists(profile.configPath)) {
-      const configDetails = await lstat(profile.configPath);
-      fileCount += 1;
-      totalBytes += configDetails.size;
-      newestMtime = Math.max(newestMtime, configDetails.mtimeMs);
+    await visitTree(root, root, '');
+    if (profile.layout === 'data' && root === join(dataPath, DEFAULT_USER_HANDLE)) {
+      const other = await listOtherUserRoots(dataPath, limiter);
+      for (const name of other.missing) mix(`M\0${name}`);
+      await Promise.all(other.roots.map(({ path, prefix }) => visitTree(path, path, prefix)));
     }
-    return createHash('sha256').update(`${fileCount}:${totalBytes}:${Math.floor(newestMtime)}`, 'utf8').digest('hex');
+    const configName = profile.configPath.toLowerCase().endsWith('.yml') ? 'config.yml' : 'config.yaml';
+    if (!rootNames.has(configName)) {
+      try {
+        const configDetails = await limiter.run(() => lstat(profile.configPath));
+        if (configDetails.isSymbolicLink() || !configDetails.isFile()) {
+          mix(`M\0${configName}`);
+        } else {
+          fileCount += 1;
+          mix(`F\0${configName}\0${configDetails.size}\0${Math.floor(configDetails.mtimeMs)}`);
+        }
+      } catch (error: unknown) {
+        if (!isVanishedError(error)) {
+          if (isFsError(error)) mix(`M\0${configName}`);
+          else throw error;
+        }
+      }
+    }
+    const digest = Buffer.alloc(32);
+    for (let index = 0; index < 8; index += 1) digest.writeUInt32LE(acc[index]!, index * 4);
+    return createHash('sha256').update(`v2:${fileCount}:`, 'utf8').update(digest).digest('hex');
   }
 
   /**
@@ -419,17 +459,22 @@ export class BackupStore {
    * between them is what is sent, not what is included.
    */
   public async sources(profile: Profile): Promise<ArchiveSource[]> {
-    return await collectSources(profile);
+    return (await this.inventory(profile)).sources;
   }
 
   /** `sources`, with the files that are there and cannot be put in a backup named beside them. */
   public async inventory(profile: Profile): Promise<{ readonly sources: ArchiveSource[]; readonly missing: string[] }> {
-    return { sources: await collectSources(profile), missing: [] };
+    const { sources, missing } = await collectInventory(profile);
+    return { sources, missing };
   }
 
   /** Where a name from a backup of this profile lives on this disk, another user's included. */
   public async pathOf(profile: Profile, name: string): Promise<string> {
-    return safePath(await resolveProfileDataRoot(profile), name);
+    validateArchiveEntryName(name);
+    const normalized = normalizeSeparators(name);
+    if (isConfigName(normalized)) return resolve(profile.configPath);
+    if (normalized.startsWith(OTHER_USERS_PREFIX)) return otherUserPath(resolve(profile.dataPath), normalized);
+    return safePath(await resolveProfileDataRoot(profile), normalized);
   }
 
   public async create(profile: Profile, options: CreateBackupOptions = {}): Promise<BackupManifest> {
@@ -499,19 +544,24 @@ export class BackupStore {
     try {
       const fingerprint = await this.fingerprint(profile);
       const candidate = (await this.load())
-        .filter((manifest) => manifest.profileId === profile.id && manifest.source === 'created' && manifest.fingerprint === fingerprint)
+        .filter((manifest) =>
+          manifest.profileId === profile.id &&
+          manifest.source === 'created' &&
+          manifest.fingerprint === fingerprint &&
+          (manifest.contents?.missing.count ?? 0) === 0,
+        )
         .sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
       if (candidate && await this.getArchivePath(candidate.id)) {
         this.logger(logEvent('backup.reusingSafetyCopy', `[backup] reusing ${candidate.name} as the safety copy; the profile has not changed since it was written`, { name: candidate.name }));
         return candidate;
       }
-      return await this.createUnlocked(profile, options);
+      return await this.createUnlocked(profile, options, true);
     } finally {
       release();
     }
   }
 
-  private async createUnlocked(profile: Profile, options: CreateBackupOptions = {}): Promise<BackupManifest> {
+  private async createUnlocked(profile: Profile, options: CreateBackupOptions = {}, requireComplete = false): Promise<BackupManifest> {
     const id = randomUUID();
     const createdAt = this.now().toISOString();
     const fingerprint = await this.fingerprint(profile);
@@ -524,19 +574,38 @@ export class BackupStore {
     await mkdir(this.paths.archives, { recursive: true });
     let writer: ZipWriter | null = null;
     try {
-      const sources = await collectSources(profile);
+      const { sources, missing, linked } = await collectInventory(profile);
+      // A link is left out and said to be, but a restore leaves it alone too,
+      // so it is no reason to refuse the copy that guards one.
+      const unreadable = missing.filter((name) => !linked.has(name));
+      if (requireComplete && unreadable.length > 0) {
+        throw new BackupError('incomplete_backup', `Safety copy could not read ${unreadable.length} file(s), starting with ${unreadable[0]}`);
+      }
       writer = new ZipWriter(temporary);
       let completed = 0;
-      const skipped: string[] = [];
+      const vanished: string[] = [];
+      const writtenNames: string[] = [];
       for (const source of sources) {
         throwIfStopped(options.signal);
-        if (!await writer.addFile(source.name, source.path)) skipped.push(source.name);
+        const outcome = await writer.addFile(source.name, source.path);
+        if (outcome === 'added') writtenNames.push(source.name);
+        else if (outcome === 'vanished') vanished.push(source.name);
+        else unreadable.push(source.name);
         completed += 1;
         options.onProgress?.({ completed, total: sources.length });
       }
-      if (skipped.length > 0) this.logger(logEvent('backup.skippedMissingFiles', `[backup] skipped ${skipped.length} file(s) removed while the backup was running, starting with ${skipped[0]}`, { count: skipped.length, first: skipped[0] ?? '' }));
+      if (requireComplete && unreadable.length > 0) {
+        throw new BackupError('incomplete_backup', `Safety copy could not read ${unreadable.length} file(s), starting with ${unreadable[0]}`);
+      }
+      if (vanished.length > 0) this.logger(logEvent('backup.skippedMissingFiles', `[backup] skipped ${vanished.length} file(s) removed while the backup was running, starting with ${vanished[0]}`, { count: vanished.length, first: vanished[0] ?? '' }));
       const archive = await writer.finish();
+      writer = null;
+      if (archive.entries.length !== writtenNames.length) {
+        throw new BackupError('backup_verify_failed', `Backup verification failed: expected ${writtenNames.length} entries, wrote ${archive.entries.length}`);
+      }
+      await verifyArchive(temporary, archive.entries);
       await rename(temporary, target);
+      const contents = describeContents(archive.entries.map((entry) => entry.name), [...linked, ...unreadable]);
       const manifest: BackupManifest = {
         schemaVersion: BACKUP_SCHEMA_VERSION,
         id,
@@ -547,12 +616,15 @@ export class BackupStore {
         layout: profile.layout,
         sizeBytes: archive.sizeBytes,
         checksumSha256: archive.checksumSha256,
-        fileCount: sources.length - skipped.length,
+        fileCount: archive.entries.length,
         kind: options.kind ?? 'manual',
         ...(options.name?.trim() ? {} : { autoNamed: true }),
         ...(normalizeBackupNote(options.note) ? { note: normalizeBackupNote(options.note) } : {}),
         source: 'created',
-        fingerprint,
+        // Left off when a file could not be read, so the next scheduled run
+        // tries again even if nothing changes.
+        ...(unreadable.length === 0 ? { fingerprint } : {}),
+        contents,
       };
       await this.save([...await this.load(), manifest]);
       this.logger(logEvent('backup.created', `[backup] created ${manifest.name} (${manifest.fileCount} files)`, { name: manifest.name, files: manifest.fileCount }));
@@ -598,7 +670,10 @@ export class BackupStore {
     });
     // Never the archive something is reading: a sweep that removes it turns
     // the restore that asked for it into a missing file.
-    const superseded = [...scheduled.slice(localRetention()), ...expired].filter((manifest) => !this.inUse.has(manifest.id));
+    // Nor the last one that has everything, while the ones after it are short.
+    const whole = (manifest: BackupManifest): boolean => (manifest.contents?.missing.count ?? 0) === 0;
+    const lastWhole = newestFirst.find(whole);
+    const superseded = [...scheduled.slice(localRetention()), ...expired].filter((manifest) => !this.inUse.has(manifest.id) && manifest !== lastWhole);
     if (superseded.length === 0) return 0;
     const removed = new Set(superseded.map((manifest) => manifest.id));
     // Leave the library first: an interrupted sweep should leave a stray file,
@@ -618,6 +693,13 @@ export class BackupStore {
     const target = join(this.paths.archives, `${id}.zip`);
     await mkdir(this.paths.archives, { recursive: true });
     await moveArchive(archivePath, target);
+    const contentNames: string[] = [];
+    for (const file of preview.files) {
+      const name = normalizeSeparators(file.name);
+      if (isConfigName(name)) contentNames.push(name);
+      else if (!preview.root) contentNames.push(name);
+      else if (name.startsWith(preview.root)) contentNames.push(name.slice(preview.root.length));
+    }
     const manifest: BackupManifest = {
       schemaVersion: BACKUP_SCHEMA_VERSION,
       id,
@@ -633,6 +715,7 @@ export class BackupStore {
       kind: options.kind ?? 'uploaded',
       ...(options.kind === 'r2' && !originalName?.trim() ? { autoNamed: true } : {}),
       ...(options.kind === 'r2' && options.remote ? { remote: options.remote } : {}),
+      contents: describeContents(contentNames),
     };
     await this.save([...await this.load(), manifest]);
     this.logger(logEvent('backup.imported', `[backup] imported ${manifest.name} (${manifest.fileCount} files)`, { name: manifest.name, files: manifest.fileCount }));
@@ -663,8 +746,9 @@ export class BackupStore {
         completed += 1;
         options.onProgress?.({ completed, total: options.total ?? completed });
       }
-      await writer.finish();
+      const archive = await writer.finish();
       writer = null;
+      await verifyArchive(temporary, archive.entries);
       return await this.importArchive(profile, temporary, options.name, { ...(options.kind ? { kind: options.kind } : {}), ...(options.remote ? { remote: options.remote } : {}), ...(options.takenAt ? { takenAt: options.takenAt } : {}) });
     } catch (error) {
       await writer?.abort();
@@ -826,20 +910,29 @@ export class BackupStore {
    */
   public async estimate(profile: Profile, source: RestoreSource, mode: RestoreMode): Promise<RestoreEstimate> {
     const entries = await entriesOf(source);
+    const dataPath = resolve(profile.dataPath);
     const dataDestination = await resolveProfileDataRoot(profile);
-    const plan = planEntries(entries, { dataDestination, configPath: resolve(profile.configPath) });
+    const configPath = resolve(profile.configPath);
+    const plan = planEntries(entries, { dataDestination, dataPath, configPath });
     let incomingBytes = 0;
     let junkBytes = 0;
     let junkFiles = 0;
     for (const item of plan) {
       incomingBytes += item.entry.uncompressedSize;
-      if (isJunk(relativeName(dataDestination, item.target))) { junkBytes += item.entry.uncompressedSize; junkFiles += 1; }
+      if (isJunk(backupRelativeName(dataDestination, dataPath, configPath, item.target))) { junkBytes += item.entry.uncompressedSize; junkFiles += 1; }
     }
-    // A replace leaves nothing of the profile but what it writes, so all of
-    // it is freed; a merge frees only what it overwrites.
-    const freedBytes = mode === 'replace'
-      ? await treeBytes(dataDestination, dataDestination === resolve(profile.dataPath))
-      : await sizesOf(plan.map((item) => item.target));
+    // A replace leaves nothing of the profile (or of any other user the backup
+    // includes) but what it writes, so all of that is freed; a merge frees only
+    // what it overwrites.
+    let freedBytes = 0;
+    if (mode === 'replace') {
+      freedBytes = await treeBytes(dataDestination, dataDestination === dataPath);
+      for (const handle of otherHandlesInPlan(plan, dataDestination, dataPath, configPath)) {
+        freedBytes += await treeBytes(join(dataPath, handle), false);
+      }
+    } else {
+      freedBytes = await sizesOf(plan.map((item) => item.target));
+    }
     return { incomingBytes, junkBytes, junkFiles, freedBytes };
   }
 
@@ -852,20 +945,22 @@ export class BackupStore {
    */
   public async losses(profile: Profile, source: RestoreSource): Promise<RestoreLosses> {
     const entries = await entriesOf(source);
+    const dataPath = resolve(profile.dataPath);
     const dataDestination = await resolveProfileDataRoot(profile);
-    const plan = planEntries(entries, { dataDestination, configPath: resolve(profile.configPath) });
-    const obsolete = await collectObsolete(dataDestination, dataDestination === resolve(profile.dataPath), new Set(plan.map((item) => item.target)));
+    const configPath = resolve(profile.configPath);
+    const plan = planEntries(entries, { dataDestination, dataPath, configPath });
+    const obsolete = await collectAllObsolete(dataDestination, dataPath, otherHandlesInPlan(plan, dataDestination, dataPath, configPath), new Set(plan.map((item) => item.target)));
     const kept = new Set<string>();
     for (const item of plan) {
-      const name = relativeName(dataDestination, item.target);
+      const name = backupRelativeName(dataDestination, dataPath, configPath, item.target);
       const extension = extensionOf(name);
-      if (extension && !isJunk(name)) kept.add(extension);
+      if (extension && !isJunk(name)) kept.add(extension.key);
     }
-    const lost = obsolete.filter((path) => !isJunk(relativeName(dataDestination, path)));
+    const lost = obsolete.filter((path) => !isJunk(backupRelativeName(dataDestination, dataPath, configPath, path)));
     const extensions = new Set<string>();
     for (const path of lost) {
-      const extension = extensionOf(relativeName(dataDestination, path));
-      if (extension && !kept.has(extension)) extensions.add(extension);
+      const extension = extensionOf(backupRelativeName(dataDestination, dataPath, configPath, path));
+      if (extension && !kept.has(extension.key)) extensions.add(extension.name);
     }
     return { files: lost.length, bytes: await sizesOf(lost), extensions: [...extensions].sort((left, right) => left.localeCompare(right)) };
   }
@@ -905,15 +1000,18 @@ export class BackupStore {
     if (!preview.recognized && !options.force) {
       throw new BackupError('unrecognized_archive', 'This archive holds none of the folders a SillyTavern profile usually has');
     }
+    const dataPath = resolve(profile.dataPath);
     const dataDestination = await resolveProfileDataRoot(profile);
-    const everything = planEntries(entries, { dataDestination, configPath: resolve(profile.configPath) });
-    const plan = options.trim ? everything.filter((item) => !isJunk(relativeName(dataDestination, item.target))) : everything;
+    const configPath = resolve(profile.configPath);
+    const everything = planEntries(entries, { dataDestination, dataPath, configPath });
+    const plan = options.trim ? everything.filter((item) => !isJunk(backupRelativeName(dataDestination, dataPath, configPath, item.target))) : everything;
     if (plan.length < everything.length) this.logger(logEvent('backup.trimmedJunk', `[backup] leaving out ${everything.length - plan.length} file(s) SillyTavern can do without`, { count: everything.length - plan.length }));
     const keep = new Set(plan.map((item) => item.target));
+    const otherHandles = otherHandlesInPlan(everything, dataDestination, dataPath, configPath);
     // Read the profile's current contents before writing, so a replace knows
     // which of its files the archive is not going to overwrite.
     const obsolete = options.mode === 'replace'
-      ? await this.timed(logEvent('backup.phaseListedObsolete', 'listed files the backup does not contain'), () => collectObsolete(dataDestination, dataDestination === resolve(profile.dataPath), keep))
+      ? await this.timed(logEvent('backup.phaseListedObsolete', 'listed files the backup does not contain'), () => collectAllObsolete(dataDestination, dataPath, otherHandles, keep))
       : [];
     await mkdir(dataDestination, { recursive: true });
     // Staging directories from older versions are pure waste now; sweep any the
@@ -938,7 +1036,10 @@ export class BackupStore {
     this.logger(logEvent('backup.restoring', `[backup] restoring ${plan.length} files into ${dataDestination}`, { count: plan.length, path: dataDestination }));
     await this.timed(logEvent('backup.phaseWroteFiles', `wrote ${plan.length} files`, { count: plan.length }), () => write(plan));
     if (!this.saving) await removeObsolete();
-    if (options.mode === 'replace') await pruneEmptyDirectories(dataDestination, dataDestination === resolve(profile.dataPath));
+    if (options.mode === 'replace') {
+      await pruneEmptyDirectories(dataDestination, dataDestination === dataPath);
+      for (const handle of otherHandles) await pruneEmptyDirectories(join(dataPath, handle), false);
+    }
     options.onStatus?.(logEvent('restore.finalizing', 'Finalizing restored data'));
     const targetLabel = profile.layout === 'data' ? relative(resolve(profile.dataPath), dataDestination).replaceAll('\\', '/') || '.' : 'public/';
     this.logger(logEvent('backup.restored', `[backup] restored ${plan.length} files to ${profile.name}/${targetLabel} (${options.mode})`, { count: plan.length, profile: profile.name, target: targetLabel, mode: options.mode }));
@@ -1324,33 +1425,33 @@ export class ZipWriter {
   }
 
   /**
-   * Add one file, or report that there is no longer a file there to add.
+   * Add one file, or report whether it vanished or could not be read.
    *
    * The list of sources comes from a walk that finished before this runs, and
-   * the profile does not hold still: a legacy runtime shutting down deletes and
-   * rebuilds the whole user directory, and SillyTavern deletes a character the
-   * moment the operator does. Opening the file before the entry's header is
-   * written means a name that no longer resolves is skipped with the archive
-   * still well formed - writing the header first left one describing bytes that
-   * never arrived.
+   * the profile does not hold still: SillyTavern rewrites files by renaming
+   * over them, and Windows briefly locks files that are being scanned or
+   * written. Opening and probing the first chunk before the entry's header is
+   * written lets a transient rename or lock be retried and an unreadable file
+   * be reported in `missing` with the archive still well formed. A read that
+   * fails partway through a larger file after its header is already written
+   * cannot be rolled back safely, so it fails the whole backup.
    */
-  public async addFile(name: string, path: string): Promise<boolean> {
+  public async addFile(name: string, path: string): Promise<'added' | 'vanished' | 'missing'> {
     const nameBuffer = Buffer.from(name, 'utf8');
     if (nameBuffer.length > 0xffff) throw new BackupError('invalid_filename', `Archive filename is too long: ${name}`);
-    let handle: FileHandle;
-    try {
-      handle = await open(path, 'r');
-    } catch (error: unknown) {
-      if (isFileNotFound(error)) return false;
-      throw error;
+    const opened = await openFileForBackup(path);
+    if (opened.kind === 'vanished') return 'vanished';
+    if (opened.kind === 'missing') return 'missing';
+    if (opened.kind === 'buffered') {
+      await this.writeEntry(nameBuffer, Readable.from([opened.data]), opened.data.length);
+      return 'added';
     }
     try {
-      const { size } = await handle.stat();
-      await this.writeEntry(nameBuffer, handle.createReadStream({ autoClose: false }), size);
+      await this.writeEntry(nameBuffer, readHandleRemainder(opened.handle, opened.firstChunk), opened.sizeHint);
+      return 'added';
     } finally {
-      await handle.close().catch(() => undefined);
+      await opened.handle.close().catch(() => undefined);
     }
-    return true;
   }
 
   /**
@@ -1436,7 +1537,7 @@ export class ZipWriter {
     this.central.push({ name: nameBuffer, crc: crcTransformState.crc >>> 0, compressedSize, uncompressedSize, offset });
   }
 
-  public async finish(): Promise<{ sizeBytes: number; checksumSha256: string }> {
+  public async finish(): Promise<{ sizeBytes: number; checksumSha256: string; entries: Array<{ readonly name: string; readonly sizeBytes: number }> }> {
     const force = this.options.forceZip64 === true;
     const centralOffset = this.offset;
     for (const entry of this.central) {
@@ -1510,7 +1611,11 @@ export class ZipWriter {
     await this.write(end);
     this.output.end();
     await finished(this.output);
-    return { sizeBytes: this.offset, checksumSha256: this.checksum.digest('hex') };
+    return {
+      sizeBytes: this.offset,
+      checksumSha256: this.checksum.digest('hex'),
+      entries: this.central.map((entry) => ({ name: entry.name.toString('utf8'), sizeBytes: entry.uncompressedSize })),
+    };
   }
 
   public async abort(): Promise<void> {
@@ -1526,34 +1631,215 @@ export class ZipWriter {
 }
 
 /**
- * Every file in the user directory, plus the manager's config.
+ * Re-read a finished archive's central directory and check that every written
+ * entry came back with the exact name and size recorded for it.
  *
- * SillyTavern's own export copies the user directory whole, and so does this.
- * Leaving anything out - caches, credentials, a cloned extension's git objects -
- * makes a restore produce something that is not what was backed up, and the
- * operator running their own instance wants their data back intact.
+ * @internal Exported for tests.
  */
-async function collectSources(profile: Profile): Promise<ArchiveSource[]> {
-  const dataRoot = await resolveProfileDataRoot(profile);
-  const sources = await collectTree(dataRoot, dataRoot);
-  const names = new Set(sources.map((source) => source.name));
-  if (await exists(profile.configPath)) {
-    const configName = profile.configPath.toLowerCase().endsWith('.yml') ? 'config.yml' : 'config.yaml';
-    if (!names.has(configName)) sources.push({ name: configName, path: profile.configPath });
+export async function verifyArchive(zipPath: string, expected: readonly { readonly name: string; readonly sizeBytes: number }[]): Promise<void> {
+  let entries: ZipEntry[];
+  try {
+    entries = await readZipDirectory(zipPath);
+  } catch (error: unknown) {
+    const reason = error instanceof Error ? error.message : 'unreadable archive';
+    throw new BackupError('backup_verify_failed', `Backup verification failed: ${reason}`);
   }
-  return sources;
+  if (entries.length !== expected.length) {
+    throw new BackupError('backup_verify_failed', `Backup verification failed: expected ${expected.length} entries, found ${entries.length}`);
+  }
+  const expectedSizes = new Map<string, number>();
+  for (const item of expected) expectedSizes.set(item.name, item.sizeBytes);
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    if (entry.directory || entry.symlink) {
+      throw new BackupError('backup_verify_failed', `Backup verification failed: unexpected entry kind for ${entry.name}`);
+    }
+    const size = expectedSizes.get(entry.name);
+    if (size === undefined || entry.uncompressedSize !== size || seen.has(entry.name)) {
+      throw new BackupError('backup_verify_failed', `Backup verification failed: mismatch for ${entry.name}`);
+    }
+    seen.add(entry.name);
+  }
 }
 
-async function collectTree(root: string, current: string): Promise<ArchiveSource[]> {
-  if (!await exists(current)) return [];
-  const details = await lstat(current);
-  if (details.isSymbolicLink()) throw new BackupError('linked_path', `Linked data path is not allowed: ${current}`);
-  if (!details.isDirectory()) return [{ name: relative(root, current).replaceAll('\\', '/'), path: current }];
-  const result: ArchiveSource[] = [];
-  for (const child of await readdir(current)) {
-    result.push(...await collectTree(root, join(current, child)));
+type OpenedBackupFile =
+  | { readonly kind: 'vanished' }
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'buffered'; readonly data: Buffer }
+  | { readonly kind: 'stream'; readonly handle: FileHandle; readonly firstChunk: Buffer; readonly sizeHint: number };
+
+async function openFileForBackup(path: string): Promise<OpenedBackupFile> {
+  for (let attempt = 0; attempt <= FILE_READ_RETRY_DELAYS_MS.length; attempt += 1) {
+    let handle: FileHandle | null = null;
+    try {
+      const linkDetails = await lstat(path);
+      if (linkDetails.isSymbolicLink() || !linkDetails.isFile()) return { kind: 'missing' };
+      handle = await open(path, 'r');
+      const details = await handle.stat();
+      if (!details.isFile()) {
+        await handle.close().catch(() => undefined);
+        return { kind: 'missing' };
+      }
+      const probe = Buffer.allocUnsafe(READ_CHUNK_BYTES);
+      let filled = 0;
+      let eof = false;
+      while (filled < probe.length) {
+        const { bytesRead } = await handle.read(probe, filled, probe.length - filled, filled);
+        if (bytesRead === 0) { eof = true; break; }
+        filled += bytesRead;
+      }
+      const firstChunk = probe.subarray(0, filled);
+      if (eof) {
+        await handle.close().catch(() => undefined);
+        return { kind: 'buffered', data: firstChunk };
+      }
+      return { kind: 'stream', handle, firstChunk, sizeHint: Math.max(details.size, filled) };
+    } catch (error: unknown) {
+      if (handle) await handle.close().catch(() => undefined);
+      const delay = FILE_READ_RETRY_DELAYS_MS[attempt];
+      if (delay !== undefined && isFsError(error)) {
+        await new Promise((resolvePromise) => setTimeout(resolvePromise, delay));
+        continue;
+      }
+      if (isFileNotFound(error)) return { kind: 'vanished' };
+      if (isFsError(error)) return { kind: 'missing' };
+      throw error;
+    }
   }
-  return result;
+  return { kind: 'missing' };
+}
+
+function readHandleRemainder(handle: FileHandle, firstChunk: Buffer): Readable {
+  let sentFirst = false;
+  let position = firstChunk.length;
+  return new Readable({
+    highWaterMark: READ_CHUNK_BYTES,
+    read(size: number) {
+      if (!sentFirst) {
+        sentFirst = true;
+        this.push(firstChunk);
+        return;
+      }
+      const buffer = Buffer.allocUnsafe(Math.min(size || READ_CHUNK_BYTES, READ_CHUNK_BYTES));
+      handle.read(buffer, 0, buffer.length, position).then(({ bytesRead }) => {
+        if (bytesRead === 0) { this.push(null); return; }
+        position += bytesRead;
+        this.push(buffer.subarray(0, bytesRead));
+      }, (error: unknown) => {
+        this.destroy(error instanceof Error ? error : new Error('File read failed'));
+      });
+    },
+  });
+}
+
+/**
+ * Every file in the user directory, any sibling user directories beside
+ * `default-user`, and the manager's config, plus anything that could not be
+ * read or followed safely.
+ */
+async function collectInventory(profile: Profile): Promise<{ readonly sources: ArchiveSource[]; readonly missing: string[]; readonly linked: ReadonlySet<string> }> {
+  const dataPath = resolve(profile.dataPath);
+  const dataRoot = await resolveProfileDataRoot(profile);
+  const sources: ArchiveSource[] = [];
+  const missing: string[] = [];
+  const linked = new Set<string>();
+  // A profile whose own folder cannot be opened is a failed backup, not one
+  // that is short of a file: it would be written empty, as the newest.
+  try { await readdir(dataRoot); }
+  catch (error: unknown) { if (!isFileNotFound(error)) throw error; }
+  await collectTree(dataRoot, dataRoot, '', sources, missing, linked);
+  if (profile.layout === 'data' && dataRoot === join(dataPath, DEFAULT_USER_HANDLE)) {
+    const other = await listOtherUserRoots(dataPath);
+    missing.push(...other.missing);
+    for (const name of other.linked) linked.add(name);
+    for (const { path, prefix } of other.roots) {
+      await collectTree(path, path, prefix, sources, missing, linked);
+    }
+  }
+  const names = new Set(sources.map((source) => source.name));
+  const configName = profile.configPath.toLowerCase().endsWith('.yml') ? 'config.yml' : 'config.yaml';
+  if (!names.has(configName)) {
+    try {
+      const details = await lstat(profile.configPath);
+      if (details.isSymbolicLink() || !details.isFile()) missing.push(configName);
+      else sources.push({ name: configName, path: profile.configPath });
+    } catch (error: unknown) {
+      if (!isVanishedError(error)) {
+        if (isFsError(error)) missing.push(configName);
+        else throw error;
+      }
+    }
+  }
+  return { sources, missing, linked };
+}
+
+/**
+ * Sibling user directories beside `default-user`, plus `_storage/` only when
+ * at least one other user exists. Runtime scratch (`_cache`, `_uploads`,
+ * `_webpack`, `cookie-secret.txt`) and dot-entries are never included.
+ */
+async function listOtherUserRoots(dataPath: string, limiter?: ReturnType<typeof createIoLimiter>): Promise<{ readonly roots: Array<{ readonly path: string; readonly prefix: string }>; readonly missing: string[]; readonly linked: string[] }> {
+  const run = <T>(work: () => Promise<T>): Promise<T> => (limiter ? limiter.run(work) : work());
+  let children: string[];
+  try {
+    children = await run(() => readdir(dataPath));
+  } catch (error: unknown) {
+    if (isVanishedError(error)) return { roots: [], missing: [], linked: [] };
+    throw error;
+  }
+  const roots: Array<{ readonly path: string; readonly prefix: string }> = [];
+  const missing: string[] = [];
+  const linked: string[] = [];
+  let hasOtherUser = false;
+  for (const child of children) {
+    if (child === DEFAULT_USER_HANDLE || child.startsWith('_') || child.startsWith('.') || child === 'cookie-secret.txt') continue;
+    const full = join(dataPath, child);
+    let details;
+    try {
+      details = await run(() => lstat(full));
+    } catch (error: unknown) {
+      if (isVanishedError(error)) continue;
+      if (isFsError(error)) { missing.push(`${OTHER_USERS_PREFIX}${child}`); continue; }
+      throw error;
+    }
+    if (details.isSymbolicLink()) { missing.push(`${OTHER_USERS_PREFIX}${child}`); linked.push(`${OTHER_USERS_PREFIX}${child}`); continue; }
+    if (!details.isDirectory()) continue;
+    hasOtherUser = true;
+    roots.push({ path: full, prefix: `${OTHER_USERS_PREFIX}${child}/` });
+  }
+  if (hasOtherUser) {
+    roots.push({ path: join(dataPath, ACCOUNTS_HANDLE), prefix: `${OTHER_USERS_PREFIX}${ACCOUNTS_HANDLE}/` });
+  }
+  return { roots, missing, linked };
+}
+
+async function collectTree(root: string, current: string, prefix: string, sources: ArchiveSource[], missing: string[], linked: Set<string>): Promise<void> {
+  const rel = current === root ? (prefix ? prefix.slice(0, -1) : DEFAULT_USER_HANDLE) : `${prefix}${relative(root, current).replaceAll('\\', '/')}`;
+  let details;
+  try {
+    details = await lstat(current);
+  } catch (error: unknown) {
+    if (isVanishedError(error)) return;
+    if (isFsError(error)) { missing.push(rel); return; }
+    throw error;
+  }
+  if (details.isSymbolicLink()) { missing.push(rel); linked.add(rel); return; }
+  if (!details.isDirectory()) {
+    if (!details.isFile()) { missing.push(rel); return; }
+    sources.push({ name: rel, path: current });
+    return;
+  }
+  let children: string[];
+  try {
+    children = await readdir(current);
+  } catch (error: unknown) {
+    if (isVanishedError(error)) return;
+    if (isFsError(error)) { missing.push(rel); return; }
+    throw error;
+  }
+  for (const child of children) {
+    await collectTree(root, join(current, child), prefix, sources, missing, linked);
+  }
 }
 
 function previewEntries(entries: readonly EntryInfo[], fallbackLayout: ProfileLayout): RestorePreview {
@@ -1572,7 +1858,9 @@ function previewEntries(entries: readonly EntryInfo[], fallbackLayout: ProfileLa
   for (const file of files) {
     const name = normalizeSeparators(file.name);
     if (shape.prefix && !name.startsWith(shape.prefix)) continue;
-    if (!isJunk(name.slice(shape.prefix.length))) continue;
+    const rel = name.slice(shape.prefix.length);
+    if (rel.startsWith(OTHER_USERS_PREFIX) && !parseOtherUserName(rel)) throw new BackupError('unsafe_archive', `Unsafe user archive path: ${file.name}`);
+    if (!isJunk(rel)) continue;
     junk.files += 1;
     junk.bytes += file.sizeBytes;
   }
@@ -1590,6 +1878,7 @@ interface PlannedEntry<T extends EntryInfo = ZipEntry> {
 
 interface PlanOptions {
   readonly dataDestination: string;
+  readonly dataPath?: string;
   readonly configPath: string;
 }
 
@@ -1621,7 +1910,9 @@ function planEntries<T extends EntryInfo>(entries: readonly T[], options: PlanOp
     if (!relative) continue;
     const target = isConfigName(relative)
       ? options.configPath
-      : safePath(options.dataDestination, relative);
+      : relative.startsWith(OTHER_USERS_PREFIX)
+        ? otherUserPath(options.dataPath ?? options.dataDestination, relative)
+        : safePath(options.dataDestination, relative);
     if (taken.has(target)) throw new BackupError('unsafe_archive', `Duplicate archive entry: ${entry.name}`);
     taken.add(target);
     planned.push({ entry, target });
@@ -1687,9 +1978,41 @@ async function writePlan<T extends EntryInfo>(planned: readonly PlannedEntry<T>[
   });
 }
 
-/** `target` as a name inside the user directory, the shape `isJunk` reads. */
-function relativeName(dataDestination: string, target: string): string {
-  return relative(dataDestination, target).replaceAll('\\', '/');
+/** `target` as an archive-relative name (including `_users/<handle>/...`), the shape `isJunk` and `extensionOf` read. */
+function backupRelativeName(dataDestination: string, dataPath: string, configPath: string, target: string): string {
+  if (target === configPath) return 'config.yaml';
+  const inDefault = relative(dataDestination, target).replaceAll('\\', '/');
+  if (inDefault && !inDefault.startsWith('..') && !isAbsolute(inDefault)) return inDefault;
+  if (dataDestination !== dataPath) {
+    const inData = relative(dataPath, target).replaceAll('\\', '/');
+    if (inData && !inData.startsWith('..') && !isAbsolute(inData)) return `${OTHER_USERS_PREFIX}${inData}`;
+  }
+  return inDefault;
+}
+
+/** Sibling user handles (and `_storage`) present in a restore plan, excluding `dataDestination`. */
+function otherHandlesInPlan(plan: readonly PlannedEntry<EntryInfo>[], dataDestination: string, dataPath: string, configPath: string): string[] {
+  const handles = new Set<string>();
+  const isFlatDataRoot = dataDestination === dataPath;
+  for (const item of plan) {
+    if (item.target === configPath) continue;
+    const rel = relative(dataPath, item.target).replaceAll('\\', '/');
+    if (!rel || rel.startsWith('..') || isAbsolute(rel)) continue;
+    const handle = rel.split('/')[0]!;
+    if (!handle) continue;
+    if (!isFlatDataRoot && resolve(dataPath, handle) === dataDestination) continue;
+    if (isFlatDataRoot && handle !== ACCOUNTS_HANDLE) continue;
+    handles.add(handle);
+  }
+  return [...handles];
+}
+
+async function collectAllObsolete(dataDestination: string, dataPath: string, otherHandles: readonly string[], keep: ReadonlySet<string>): Promise<string[]> {
+  const obsolete = await collectObsolete(dataDestination, dataDestination === dataPath, keep);
+  for (const handle of otherHandles) {
+    obsolete.push(...await collectObsolete(join(dataPath, handle), false, keep));
+  }
+  return obsolete;
 }
 
 /** Every byte under `root`, less what a replace leaves alone. */
@@ -1726,10 +2049,18 @@ async function sizesOf(paths: readonly string[]): Promise<number> {
   return total;
 }
 
-/** The extension folder a name inside the user directory belongs to, if any. */
-function extensionOf(name: string): string | null {
-  const segments = name.split('/');
-  return segments.length > 2 && segments[0] === 'extensions' ? segments[1]! : null;
+/** The extension folder a name belongs to (per user), if any. */
+function extensionOf(name: string): { readonly key: string; readonly name: string } | null {
+  let handle = DEFAULT_USER_HANDLE;
+  let inner = name;
+  if (inner.startsWith(OTHER_USERS_PREFIX)) {
+    const parsed = parseOtherUserName(inner);
+    if (!parsed || parsed.handle === ACCOUNTS_HANDLE) return null;
+    handle = parsed.handle;
+    inner = parsed.inner;
+  }
+  const segments = inner.split('/');
+  return segments.length > 2 && segments[0] === 'extensions' ? { key: `${handle}/${segments[1]!}`, name: segments[1]! } : null;
 }
 
 /** Whatever a restore is going to read: an archive in the library, a streamed upload, or a recovery point's files. */
@@ -2317,6 +2648,25 @@ function safePath(root: string, name: string): string {
   return candidate;
 }
 
+function otherUserPath(dataPath: string, name: string): string {
+  const parsed = parseOtherUserName(name);
+  if (!parsed) throw new BackupError('unsafe_archive', `Unsafe user archive path: ${name}`);
+  const userRoot = safePath(dataPath, parsed.handle);
+  const target = safePath(userRoot, parsed.inner);
+  if (target === userRoot) throw new BackupError('unsafe_archive', `Unsafe user archive path: ${name}`);
+  return target;
+}
+
+function mixDigest(acc: Uint32Array, entry: string): void {
+  const digest = createHash('sha256').update(entry, 'utf8').digest();
+  let carry = 0;
+  for (let index = 0; index < 8; index += 1) {
+    const sum = acc[index]! + digest.readUInt32LE(index * 4) + carry;
+    acc[index] = sum >>> 0;
+    carry = sum >= 0x100000000 ? 1 : 0;
+  }
+}
+
 async function resolveProfileDataRoot(profile: Profile): Promise<string> {
   if (profile.layout !== 'data') return resolve(profile.dataPath);
   const defaultUserRoot = join(resolve(profile.dataPath), DEFAULT_USER_HANDLE);
@@ -2512,11 +2862,24 @@ function parseManifest(value: unknown): BackupManifest {
   if (!isRecord(value) || value.schemaVersion !== BACKUP_SCHEMA_VERSION || typeof value.id !== 'string' || typeof value.name !== 'string' || typeof value.createdAt !== 'string' || typeof value.profileId !== 'string' || typeof value.profileName !== 'string' || (value.layout !== 'data' && value.layout !== 'public') || typeof value.sizeBytes !== 'number' || typeof value.checksumSha256 !== 'string' || typeof value.fileCount !== 'number') throw new Error('Invalid backup manifest');
   const source: BackupSource = value.source === 'uploaded' ? 'uploaded' : 'created';
   const kind = typeof value.kind === 'string' && (BACKUP_KINDS as readonly string[]).includes(value.kind) ? value.kind : undefined;
-  const { kind: _stored, autoNamed, note, purpose, remote, ...rest } = value;
+  const { kind: _stored, autoNamed, note, purpose, remote, contents: rawContents, ...rest } = value;
   const kept = typeof note === 'string' ? normalizeBackupNote(note) : '';
   const why = typeof purpose === 'string' && (BACKUP_PURPOSES as readonly string[]).includes(purpose) ? purpose : undefined;
   const from = typeof remote === 'string' && (R2_CONNECTION_MODES as readonly string[]).includes(remote) ? remote : undefined;
-  return { ...rest, source, ...(kind ? { kind } : {}), ...(autoNamed === true ? { autoNamed: true } : {}), ...(why ? { purpose: why } : {}), ...(kept ? { note: kept } : {}), ...(from ? { remote: from } : {}) } as unknown as BackupManifest;
+  const contents = parseContents(rawContents);
+  return { ...rest, source, ...(kind ? { kind } : {}), ...(autoNamed === true ? { autoNamed: true } : {}), ...(why ? { purpose: why } : {}), ...(kept ? { note: kept } : {}), ...(from ? { remote: from } : {}), ...(contents ? { contents } : {}) } as unknown as BackupManifest;
+}
+
+function parseContents(value: unknown): BackupContents | undefined {
+  if (!isRecord(value) || !isRecord(value.missing)) return undefined;
+  const { chats, characters, worlds, backgrounds, extensions, users, missing } = value;
+  if (
+    typeof chats !== 'number' || typeof characters !== 'number' || typeof worlds !== 'number' ||
+    typeof backgrounds !== 'number' || typeof extensions !== 'number' || typeof users !== 'number' ||
+    typeof missing.count !== 'number' || !Array.isArray(missing.names) ||
+    !missing.names.every((name) => typeof name === 'string')
+  ) return undefined;
+  return { chats, characters, worlds, backgrounds, extensions, users, missing: { count: missing.count, names: [...missing.names] } };
 }
 
 function parseSchedule(value: unknown): LocalBackupSchedule | null {
@@ -2533,7 +2896,9 @@ function localRetention(env: NodeJS.ProcessEnv = process.env): number {
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null; }
+function isFsError(error: unknown): boolean { return isRecord(error) && typeof error.code === 'string'; }
 function isFileNotFound(error: unknown): boolean { return isRecord(error) && error.code === 'ENOENT'; }
+function isVanishedError(error: unknown): boolean { return isRecord(error) && (error.code === 'ENOENT' || error.code === 'ENOTDIR'); }
 function isRetryableRemoveError(error: unknown): boolean { return isRecord(error) && ['EBUSY', 'ENOTEMPTY', 'EPERM'].includes(String(error.code)); }
 function isPermissionError(error: unknown): boolean { return isRecord(error) && ['EPERM', 'EACCES'].includes(String(error.code)); }
 function findSignature(buffer: Buffer, signature: number): number { for (let index = buffer.length - 4; index >= 0; index -= 1) if (buffer.readUInt32LE(index) === signature) return index; return -1; }
