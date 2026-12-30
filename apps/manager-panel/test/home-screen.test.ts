@@ -191,31 +191,31 @@ test('selectAccessRow counts wifi, ready tailscale, and active tunnel link', () 
 
 test('selectBackupRow returns null while loading and formats ok, missing, stopped, and nowhere states', () => {
   const now = Date.parse('2026-12-30T12:00:00.000Z');
-  assert.equal(selectBackupRow(null, { t: vi, locale: 'vi', fail: viFail, now }), null);
+  assert.equal(selectBackupRow(null, { t: vi, locale: 'vi', now }), null);
 
   assert.deepEqual(
-    selectBackupRow(makeHealth(), { t: vi, locale: 'vi', fail: viFail, now }),
+    selectBackupRow(makeHealth(), { t: vi, locale: 'vi', now }),
     { value: 'Đủ, 12 phút trước', tone: 'ok' },
   );
   // A copy only on this machine is a copy, and does not pass for a safe one.
   assert.deepEqual(
-    selectBackupRow(makeHealth({ cloud: { on: false, lastAt: null } }), { t: vi, locale: 'vi', fail: viFail, now }),
+    selectBackupRow(makeHealth({ cloud: { on: false, lastAt: null } }), { t: vi, locale: 'vi', now }),
     { value: 'Chỉ trên máy này, 12 phút trước', tone: 'mu' },
   );
   assert.deepEqual(
-    selectBackupRow(makeHealth({ trouble: { code: 'nowhere', since: null, detail: null } }), { t: vi, locale: 'vi', fail: viFail, now }),
+    selectBackupRow(makeHealth({ trouble: { code: 'nowhere', since: null, detail: null } }), { t: vi, locale: 'vi', now }),
     { value: 'Chưa có bản sao', tone: 'bad' },
   );
   assert.deepEqual(
-    selectBackupRow(makeHealth({ trouble: { code: 'reconnect_required', since: null, detail: null } }), { t: vi, locale: 'vi', fail: viFail, now }),
+    selectBackupRow(makeHealth({ trouble: { code: 'reconnect_required', since: null, detail: null } }), { t: vi, locale: 'vi', now }),
     { value: 'Đang dừng', tone: 'bad' },
   );
   assert.deepEqual(
-    selectBackupRow(makeHealth({ trouble: { code: 'incomplete', since: null, detail: '3' } }), { t: vi, locale: 'vi', fail: viFail, now }),
+    selectBackupRow(makeHealth({ trouble: { code: 'incomplete', since: null, detail: '3' } }), { t: vi, locale: 'vi', now }),
     { value: 'Thiếu 3 tệp', tone: 'bad' },
   );
   assert.deepEqual(
-    selectBackupRow(makeHealth({ trouble: { code: 'incomplete', since: null, detail: '1' } }), { t: en, locale: 'en', fail: viFail, now }),
+    selectBackupRow(makeHealth({ trouble: { code: 'incomplete', since: null, detail: '1' } }), { t: en, locale: 'en', now }),
     { value: 'Missing 1 file', tone: 'bad' },
   );
 });

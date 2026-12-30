@@ -1,14 +1,4 @@
 import { CloudflareApi, segment } from './api.js';
-
-/**
- * What Cloudflare gives away each month, from https://developers.cloudflare.com/r2/pricing/.
- *
- * Per account, not per bucket, and for Standard storage only. Storage is billed
- * as GB-months - the average of each day's peak - so a bucket's size right now
- * is an approximation of that figure, not the figure itself.
- */
-export const R2_FREE_TIER = { storageBytes: 10_000_000_000, classA: 1_000_000, classB: 10_000_000 } as const;
-
 /** The operations Cloudflare's pricing page lists as Class A. */
 const CLASS_A = new Set([
   'ListBuckets', 'PutBucket', 'ListObjects', 'PutObject', 'CopyObject', 'CompleteMultipartUpload', 'CreateMultipartUpload',

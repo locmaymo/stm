@@ -150,7 +150,7 @@ export function ManagerHost({ csrfToken, fromApp, preferences, changePreferences
   }, [read]);
 
   const poll = useCallback(async () => {
-    const query = new URLSearchParams({ include: 'backups' });
+    const query = new URLSearchParams({ include: 'backups', locale: preferences.locale });
     if (archivesTag.current !== null) query.set('backupsTag', archivesTag.current);
     const response = await apiFetch(`/api/v1/status?${query.toString()}`, { credentials: 'same-origin' }).catch(() => null);
     if (!response?.ok) return;
@@ -162,7 +162,7 @@ export function ManagerHost({ csrfToken, fromApp, preferences, changePreferences
     const now = [next.install?.id, next.operation?.id].filter(Boolean).join(' ') || null;
     if (working.current !== null && working.current !== now) refresh(...wanted.current);
     working.current = now;
-  }, [refresh]);
+  }, [preferences.locale, refresh]);
 
   const intervalMs = statusIntervalMs({
     process: status?.process,

@@ -46,96 +46,12 @@ test('a local schedule that was turned off takes nothing', async () => {
   assert.deepEqual(created, []);
 });
 
-/** A scheduler wired to a bucket that is on, with nothing due on any clock. */
-function remoteScheduler(options: { coldDue?: boolean; now?: () => Date } = {}) {
-  const metricsSyncs: string[] = [];
-  const backups = {
-    isOperationRunning: () => false,
-    pruneCreated: async () => 0,
-    fingerprint: async () => 'unchanged',
-    getSchedule: async () => ({ intervalMinutes: 0 }),
-    list: async () => [],
-  } as unknown as BackupStore;
-  const profiles = { getActive: async () => ({ id: 'p1', name: 'Main', dataPath: tmpdir() }) } as unknown as ProfileStore;
-  const r2 = {
-    // Nothing has moved since the last run, so the profile itself is not due.
-    getConfig: async () => ({ enabled: true, configured: true, schedule: { hotIntervalMinutes: 5 }, lastFingerprint: 'unchanged' }),
-    // A machine that has already sent something here, so it is past the
-    // question of what the bucket was holding before it arrived.
-    neverUploaded: async () => false,
-    coldDue: async () => options.coldDue ?? false,
-    syncMetricsFile: async (path: string) => { metricsSyncs.push(path); return null; },
-    pruneDue: async () => false,
-    reconcileDue: async () => false,
-  } as unknown as R2Manager;
-  const instance = new BackupScheduler({
-    backups, profiles, r2, logger: () => undefined,
-    saveSettings: async () => false,
-    metricsFile: '/tmp/usage.jsonl',
-    ...(options.now ? { now: options.now } : {}),
-  });
-  return { metricsSyncs, instance };
-}
-
-test('the usage log goes up on a clock of its own, not on the slow tier', async () => {
-  /*
-   * It used to ride the six-hour clock, so a machine wiped inside that window
-   * came back reading zero - which is the state every new installation starts
-   * in, on an account that is also new. Sending it costs a hash of a local
-   * file and, when it has actually grown, one chunk and one small index; a
-   * quarter of an hour of that is a rounding error against a free month.
-   */
-  let clock = Date.parse('2026-01-01T00:00:00Z');
-  const { metricsSyncs, instance } = remoteScheduler({ now: () => new Date(clock) });
-
-  // The first tick, whatever the clock says: until it has been up once there
-  // is nothing in the bucket for a wiped machine to come back to.
-  await instance.tick();
-  assert.deepEqual(metricsSyncs, ['/tmp/usage.jsonl']);
-
-  // A minute later it is not due again, so the tick costs nothing.
-  clock += 60_000;
-  await instance.tick();
-  assert.equal(metricsSyncs.length, 1);
-
-  clock += 15 * 60_000;
-  await instance.tick();
-  assert.equal(metricsSyncs.length, 2);
-});
-
-test('the usage log goes up on a machine with nothing installed', async () => {
-  // It is not profile data, so waiting for a profile meant a machine somebody
-  // was in the middle of setting up recorded usage and sent none of it.
-  const metricsSyncs: string[] = [];
-  const scheduler = new BackupScheduler({
-    backups: {
-      isOperationRunning: () => false,
-      pruneCreated: async () => 0,
-      fingerprint: async () => 'unchanged',
-      getSchedule: async () => ({ intervalMinutes: 0 }),
-      list: async () => [],
-    } as unknown as BackupStore,
-    profiles: { getActive: async () => null } as unknown as ProfileStore,
-    r2: {
-      getConfig: async () => ({ enabled: true, configured: true, schedule: { hotIntervalMinutes: 5 }, lastFingerprint: null }),
-      neverUploaded: async () => false,
-      syncMetricsFile: async (path: string) => { metricsSyncs.push(path); return null; },
-    } as unknown as R2Manager,
-    logger: () => undefined,
-    saveSettings: async () => false,
-    metricsFile: '/tmp/usage.jsonl',
-  });
-
-  await scheduler.tick();
-  assert.deepEqual(metricsSyncs, ['/tmp/usage.jsonl']);
-});
-
 /*
- * A new device uploads its own profile data and metrics immediately (every
- * device writes under its own profileId, so nobody overwrites anyone else).
- * Only STM manager settings wait until the settings-offer card is answered.
+ * A new device uploads its own profile data immediately (every device writes
+ * under its own profileId, so nobody overwrites anyone else). Only STM manager
+ * settings wait until the settings-offer card is answered.
  */
-test('profile data and metrics upload immediately while settings wait for an unanswered offer', async () => {
+test('profile data uploads immediately while settings wait for an unanswered offer', async () => {
   const sent: string[] = [];
   const dataPath = await mkdtemp(join(tmpdir(), 'stm-handover-'));
   await writeFile(join(dataPath, 'chat.jsonl'), '{"mes":"hi"}\n', 'utf8');
@@ -155,7 +71,6 @@ test('profile data and metrics upload immediately while settings wait for an una
       devices: async () => ({ thisDevice: { id: 'this', label: 'This' }, others: [], ahead: null, checkedAt: null }),
       neverUploaded: async () => true,
       listSnapshots: async () => [],
-      syncMetricsFile: async (path: string) => { sent.push(`metrics:${path}`); return null; },
       syncProfile: async () => { sent.push('profile'); return { snapshot: { id: 's1', profileId: 'p1', createdAt: new Date().toISOString(), indexBytes: 1, fileCount: 1, dataBytes: 13 }, fileCount: 1, uploadedChunks: 1, uploadedBytes: 13, reusedChunks: 0, usage: { storageBytes: 13, blobCount: 1, snapshotCount: 1 }, written: true, unreadable: 0 }; },
       coldDue: async () => false,
       pruneDue: async () => false,
@@ -163,12 +78,11 @@ test('profile data and metrics upload immediately while settings wait for an una
     } as unknown as R2Manager,
     logger: () => undefined,
     saveSettings: async () => { sent.push('settings'); return true; },
-    metricsFile: '/tmp/usage.jsonl',
     handoverPending: async () => 'laptop',
   });
 
   await scheduler.tick();
-  assert.deepEqual(sent, ['metrics:/tmp/usage.jsonl', 'local:scheduled', 'profile']);
+  assert.deepEqual(sent, ['local:scheduled', 'profile']);
 });
 
 test('the manager’s own settings go up before there is anything installed', async () => {
@@ -244,7 +158,6 @@ test('failing tracks the first failure timestamp across reason changes and clear
     getConfig: async () => ({ enabled: true, configured: true, schedule: { hotIntervalMinutes: 5 }, lastFingerprint: 'unchanged' }),
     neverUploaded: async () => false,
     coldDue: async () => false,
-    syncMetricsFile: async () => null,
     pruneDue: async () => false,
     reconcileDue: async () => false,
   } as unknown as R2Manager;

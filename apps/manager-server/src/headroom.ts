@@ -215,11 +215,17 @@ export async function roomForBesideInstall(
 
 /** Free space where `path` is, looking at the nearest directory that exists. */
 export async function diskSpace(path: string): Promise<number | null> {
+  return (await diskCapacity(path))?.free ?? null;
+}
+
+/** Free and total space where `path` is, looking at the nearest directory that exists. */
+export async function diskCapacity(path: string): Promise<{ readonly free: number; readonly total: number } | null> {
   let current = path;
   for (let depth = 0; depth < 32; depth += 1) {
     try {
       const stats = await statfs(current);
-      return Number(stats.bavail) * Number(stats.bsize);
+      const blockSize = Number(stats.bsize);
+      return { free: Number(stats.bavail) * blockSize, total: Number(stats.blocks) * blockSize };
     } catch {
       const parent = dirname(current);
       if (parent === current) return null;

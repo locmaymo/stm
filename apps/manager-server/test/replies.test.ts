@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFile, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { UsageEvent } from '../../../packages/contracts/src/index.js';
+import type { ReplyEvent } from '../../../packages/instrumentation/src/index.js';
 import { parseReplyReport, ReplyNotifier, type ReplyReport } from '../src/replies.js';
 import type { NotificationLocale } from '../src/notifications.js';
 import type { PushMessage } from '../src/web-push.js';
@@ -19,15 +19,15 @@ async function until(done: () => boolean): Promise<void> {
   }
 }
 
-const ANSWER: UsageEvent = { schemaVersion: 1, timestamp: '2026-10-12T10:00:00.000Z', provider: 'openai', completionSource: 'openai', model: 'gpt-test', endpointHost: 'api.openai.com', stream: true, maxTokens: null, inputTokens: 10, outputTokens: 20, totalTokens: 30, status: 200, durationMs: 900 };
+const ANSWER: ReplyEvent = { timestamp: '2026-10-12T10:00:00.000Z', outcome: 'ready', text: '' };
 
 const REPORT: ReplyReport = { page: 'phone', title: 'Seraphina', name: 'Seraphina', group: false, text: 'You are safe here.\n\nRest now.', avatar: 'Seraphina.png', key: 'c:Seraphina.png', chat: 'Seraphina - 2026-10-12' };
 
 /** A notifier whose pushes are written down in English and Vietnamese, as two phones would read them. */
-function notifier(metricsFile = join(tmpdir(), 'stm-replies-none.jsonl'), options: { pollMs?: number } = {}) {
+function notifier(replyFile = join(tmpdir(), 'stm-replies-none.json'), options: { pollMs?: number } = {}) {
   const told: Array<Record<NotificationLocale | 'hidden', PushMessage>> = [];
   const replies = new ReplyNotifier({
-    metricsFile,
+    replyFile,
     graceMs: 30,
     ...(options.pollMs ? { pollMs: options.pollMs } : {}),
     // A third phone asked not to be shown what was said.
@@ -87,16 +87,15 @@ test('an answer nobody saw arrive is told in plain words once the page had its c
   assert.equal(told[0]!.en.url, '/');
 
   // Several requests make one reply: the plain words are not said again straight away.
-  replies.answer({ ...ANSWER, cut: true });
+  replies.answer({ ...ANSWER, timestamp: '2026-10-12T10:00:02.000Z', outcome: 'cut' });
   await wait(80);
   assert.equal(told.length, 1);
 });
 
 test('an answer that was cut short or failed says so', async (t) => {
-  const cases: ReadonlyArray<readonly [UsageEvent, string]> = [
-    [{ ...ANSWER, cut: true }, 'The reply stopped before it finished. Open SillyTavern to see what arrived.'],
-    [{ ...ANSWER, status: 429 }, 'The reply did not come through. Open SillyTavern to try again.'],
-    [{ ...ANSWER, status: null }, 'The reply did not come through. Open SillyTavern to try again.'],
+  const cases: ReadonlyArray<readonly [ReplyEvent, string]> = [
+    [{ ...ANSWER, outcome: 'cut' }, 'The reply stopped before it finished. Open SillyTavern to see what arrived.'],
+    [{ ...ANSWER, outcome: 'failed' }, 'The reply did not come through. Open SillyTavern to try again.'],
   ];
   for (const [event, words] of cases) {
     const { replies, told } = notifier();
@@ -109,7 +108,7 @@ test('an answer that was cut short or failed says so', async (t) => {
   }
 });
 
-test('the page telling a reply covers the same answer in the log, whichever comes first', async (t) => {
+test('the page telling a reply covers the same answer from the observer, whichever comes first', async (t) => {
   const { replies, told } = notifier();
   t.after(() => replies.close());
   replies.presence('phone', 'hidden');
@@ -133,7 +132,7 @@ test('nothing is told when no page ever said where it was', async (t) => {
   assert.equal(told.length, 0);
 });
 
-test('coming back cancels what the log was about to say', async (t) => {
+test('coming back cancels what the observer was about to say', async (t) => {
   const { replies, told } = notifier();
   t.after(() => replies.close());
   replies.presence('phone', 'hidden');
@@ -143,45 +142,38 @@ test('coming back cancels what the log was about to say', async (t) => {
   assert.equal(told.length, 0);
 });
 
-test('the usage log is read from where it ended when the reader left', async (t) => {
+test('a reply already on disk when the reader left is ignored, and a new one is read and removed', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'stm-replies-'));
-  const file = join(root, 'usage-events.jsonl');
+  const file = join(root, 'reply.json');
   // Answered while they were looking: they saw it.
-  await writeFile(file, `${JSON.stringify(ANSWER)}\n`);
+  await writeFile(file, `${JSON.stringify({ timestamp: '2026-10-12T09:59:00.000Z', outcome: 'ready', text: 'Old reply.' })}\n`);
   const { replies, told } = notifier(file, { pollMs: 10 });
   t.after(() => replies.close());
   replies.presence('phone', 'hidden');
   await replies.settled();
   await wait(60);
   assert.equal(told.length, 0);
-  // Half a line, then the rest of it, as an append still going on looks.
-  const line = JSON.stringify({ ...ANSWER, cut: true });
-  await appendFile(file, line.slice(0, 20));
-  await wait(40);
-  await appendFile(file, `${line.slice(20)}\n`);
+
+  // A new reply arrives after leaving.
+  await writeFile(file, `${JSON.stringify({ timestamp: '2026-10-12T10:00:05.000Z', outcome: 'cut', text: '' })}\n`);
   await until(() => told.length > 0);
   assert.equal(told.length, 1);
   assert.equal(told[0]!.en.body, 'The reply stopped before it finished. Open SillyTavern to see what arrived.');
+  await assert.rejects(readFile(file), 'the file is removed once read');
 });
 
 test('a page stopped before the reply ended is still told who replied, and what they said', async (t) => {
   // What an iPhone does: the page says who it waits for while it is looked at,
-  // is left, and is stopped before the reply comes - so only the log speaks.
+  // is left, and is stopped before the reply comes - so only the observer speaks.
   const root = await mkdtemp(join(tmpdir(), 'stm-replies-said-'));
   const replyFile = join(root, 'reply.json');
-  const told: Array<Record<'en' | 'vi' | 'hidden', PushMessage>> = [];
-  const replies = new ReplyNotifier({
-    metricsFile: join(root, 'usage-events.jsonl'),
-    replyFile,
-    graceMs: 30,
-    deliver: async (message) => { told.push({ en: message('en', true), vi: message('vi', true), hidden: message('en', false) }); },
-  });
+  const { replies, told } = notifier(replyFile, { pollMs: 10 });
   t.after(() => replies.close());
   replies.presence('phone', 'visible');
   replies.expect({ ...REPORT, text: '' });
   replies.presence('phone', 'hidden');
-  await writeFile(replyFile, JSON.stringify({ timestamp: ANSWER.timestamp, text: '*She smiles.* You came back, traveller.' }));
-  replies.answer(ANSWER);
+  await replies.settled();
+  await writeFile(replyFile, `${JSON.stringify({ timestamp: ANSWER.timestamp, outcome: 'ready', text: '*She smiles.* You came back, traveller.' })}\n`);
   await until(() => told.length > 0);
   assert.equal(told.length, 1);
   assert.equal(told[0]!.en.title, 'Seraphina');
@@ -191,26 +183,25 @@ test('a page stopped before the reply ended is still told who replied, and what 
   assert.equal(told[0]!.hidden.body, 'Seraphina replied.', 'a phone that asked not to be shown what was said');
   await assert.rejects(readFile(replyFile), 'the words are not left lying about once told');
 
-  // Another reply, past the cooldown: words written for a different answer are not this one's.
-  const later = new ReplyNotifier({ metricsFile: join(root, 'none.jsonl'), replyFile, graceMs: 20, deliver: async (message) => { told.push({ en: message('en', true), vi: message('vi', true), hidden: message('en', false) }); } });
-  t.after(() => later.close());
-  await writeFile(replyFile, JSON.stringify({ timestamp: '2026-10-12T09:00:00.000Z', text: 'Something else.' }));
-  later.expect({ ...REPORT, text: '' });
-  later.presence('phone', 'hidden');
-  later.answer(ANSWER);
-  await until(() => told.length > 1);
-  assert.equal(told[1]!.en.title, 'Seraphina');
-  assert.equal(told[1]!.en.body, 'Seraphina replied.');
+  // An answer with no preview text still names who replied.
+  const quiet = notifier(join(root, 'none.json'));
+  t.after(() => quiet.replies.close());
+  quiet.replies.expect({ ...REPORT, text: '' });
+  quiet.replies.presence('phone', 'hidden');
+  quiet.replies.answer(ANSWER);
+  await until(() => quiet.told.length > 0);
+  assert.equal(quiet.told[0]!.en.title, 'Seraphina');
+  assert.equal(quiet.told[0]!.en.body, 'Seraphina replied.');
 
   // And one cut short is said so, by name.
-  const cut = new ReplyNotifier({ metricsFile: join(root, 'none.jsonl'), replyFile, graceMs: 20, deliver: async (message) => { told.push({ en: message('en', true), vi: message('vi', true), hidden: message('en', false) }); } });
-  t.after(() => cut.close());
-  cut.expect({ ...REPORT, text: '' });
-  cut.presence('phone', 'hidden');
-  cut.answer({ ...ANSWER, cut: true });
-  await until(() => told.length > 2);
-  assert.equal(told[2]!.en.title, 'Seraphina');
-  assert.equal(told[2]!.vi.body, 'Câu trả lời bị dừng giữa chừng. Mở SillyTavern để xem phần đã nhận được.');
+  const cut = notifier(join(root, 'none-cut.json'));
+  t.after(() => cut.replies.close());
+  cut.replies.expect({ ...REPORT, text: '' });
+  cut.replies.presence('phone', 'hidden');
+  cut.replies.answer({ ...ANSWER, outcome: 'cut' });
+  await until(() => cut.told.length > 0);
+  assert.equal(cut.told[0]!.en.title, 'Seraphina');
+  assert.equal(cut.told[0]!.vi.body, 'Câu trả lời bị dừng giữa chừng. Mở SillyTavern để xem phần đã nhận được.');
 });
 
 test('a page report is taken only in the shape of one, and only so large', () => {

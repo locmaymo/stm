@@ -99,10 +99,10 @@ function parseMissingCount(detail: string | null): number | null {
 /** Summarize backup health for the overview row; null while still loading. */
 export function selectBackupRow(
   health: BackupHealth | null,
-  options: { readonly t: Translate; readonly locale: LocaleCode; readonly fail: Fail; readonly now?: number },
+  options: { readonly t: Translate; readonly locale: LocaleCode; readonly now?: number },
 ): RowSummary | null {
   if (health === null) return null;
-  const { t, locale, fail, now } = options;
+  const { t, locale, now } = options;
   if (health.trouble === null) {
     // The same moment the data page shows. A copy on this very machine is one
     // too, but losing the machine loses it, so it does not read as safe.

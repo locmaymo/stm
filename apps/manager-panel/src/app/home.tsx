@@ -97,7 +97,7 @@ export function HomeScreen({ go }: { go: (place: Place) => void }) {
 
   const hero = selectProcessHero(status.process, optimistic, { t, fail });
   const accessRow = selectAccessRow(status, t);
-  const backupRow = selectBackupRow(health, { t, locale: preferences.locale, fail });
+  const backupRow = selectBackupRow(health, { t, locale: preferences.locale });
   const versionRow = selectVersionRow(installations, versions?.versions ?? null, t);
 
   const notices = selectHomeNotices({

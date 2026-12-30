@@ -817,59 +817,6 @@ export interface DevicesStatus {
   readonly checkedAt: string | null;
 }
 
-export interface R2OperationCounts {
-  readonly classA: number;
-  readonly classB: number;
-  readonly free: number;
-  /** Action types Cloudflare's pricing page does not list. Shown, not guessed into a class. */
-  readonly unclassified: number;
-}
-
-export interface R2UsageScope {
-  /** Object data plus metadata at the latest sample; null when Cloudflare had none. */
-  readonly storageBytes: number | null;
-  readonly objectCount: number | null;
-  readonly measuredAt: string | null;
-  /** Month to date, from the start of the calendar month in UTC. */
-  readonly operations: R2OperationCounts;
-}
-
-export interface R2UsageWarning {
-  /**
-   * `account` is measured against Cloudflare's free tier, which the whole
-   * account shares; `bucket` against the ceilings set in the manager.
-   */
-  readonly scope: 'account' | 'bucket';
-  readonly metric: 'storage' | 'classA' | 'classB';
-  readonly used: number;
-  readonly limit: number;
-}
-
-/**
- * What Cloudflare's analytics say a signed-in bucket and its account used.
- *
- * Usage, not billing. There is no API for the bill or for what is left of the
- * free tier; a billing period need not start on the first of the month; storage
- * is billed as an average over the month while this is the size now; and the
- * figures lag by some minutes. Warnings are early signs, not a statement of cost.
- */
-export interface R2CloudflareUsage {
-  readonly fetchedAt: string;
-  readonly periodStart: string;
-  readonly periodEnd: string;
-  readonly bucket: R2UsageScope & { readonly name: string };
-  readonly account: R2UsageScope;
-  readonly freeTier: { readonly storageBytes: number; readonly classA: number; readonly classB: number };
-  readonly warnings: readonly R2UsageWarning[];
-}
-
-export interface R2UsageResponse {
-  readonly usage: R2CloudflareUsage | null;
-  /** Why there are no figures from Cloudflare, when there are none. */
-  readonly unavailable: 'keys_mode' | 'not_connected' | 'analytics_not_granted' | 'query_failed' | null;
-  readonly error: string | null;
-}
-
 export interface R2Usage {
   readonly storageBytes: number;
   readonly blobCount: number;
@@ -1101,12 +1048,6 @@ export type JobKind = 'installation' | 'backup' | 'restore' | 'r2Upload' | 'r2Fe
 
 /** The jobs a panel reattaches to and shows progress for; an install is its own screen. */
 export const OPERATION_JOB_KINDS: readonly JobKind[] = ['backup', 'restore', 'r2Upload', 'r2Fetch'];
-
-/** Whether this job belongs to the cloud card rather than the local backup card. */
-export function isCloudJob(kind: JobKind): boolean {
-  return kind === 'r2Upload' || kind === 'r2Fetch';
-}
-
 export interface Job {
   readonly id: string;
   readonly kind: JobKind;
@@ -1320,8 +1261,6 @@ export interface OwnLinkState extends Pick<TunnelState, 'status' | 'url' | 'erro
 
 /** The two doors a tunnel's address can be for. */
 export type AccessLinkTarget = 'sillyTavern' | 'manager';
-export const ACCESS_LINK_TARGETS: readonly AccessLinkTarget[] = ['sillyTavern', 'manager'];
-
 /** The fixed address in front of a tunnel, or the tunnel's own. */
 export type AccessLinkKind = 'fixed' | 'tunnel';
 
@@ -1750,14 +1689,6 @@ export interface ConsoleStatus {
    * every page, and should say so on every page.
    */
   readonly r2Problem: CloudflareAccountProblem | null;
-  /**
-   * What this machine is doing, when the caller says it is showing it.
-   *
-   * Left out otherwise. These are three live meters, and a meter nobody is
-   * looking at is worth nothing while still costing a reading of the clock,
-   * a `statfs` and its share of the answer.
-   */
-  readonly system?: SystemSnapshot;
   /** New log lines since `logsAfter`, when the caller asked to follow the log. */
   readonly logs?: LogPage;
   /**
@@ -1798,192 +1729,12 @@ export interface LogPage {
  * Asked for rather than always sent, because what is worth the cost depends on
  * what is on the reader's screen and only the console knows that.
  */
-export const CONSOLE_STATUS_SECTIONS = ['system', 'logs', 'backups'] as const;
+export const CONSOLE_STATUS_SECTIONS = ['logs', 'backups'] as const;
 export type ConsoleStatusSection = (typeof CONSOLE_STATUS_SECTIONS)[number];
 
 export function isConsoleStatusSection(value: string): value is ConsoleStatusSection {
   return (CONSOLE_STATUS_SECTIONS as readonly string[]).includes(value);
 }
-
-/** The complete allowlist written by the SillyTavern fetch instrumentation. */
-export interface UsageEvent {
-  readonly schemaVersion: 1;
-  readonly timestamp: string;
-  readonly provider: string;
-  /** The completion API format observed on the route (for example google or openai). */
-  readonly completionSource?: string | null;
-  readonly model: string | null;
-  readonly endpointHost: string | null;
-  readonly stream: boolean;
-  readonly maxTokens: number | null;
-  readonly inputTokens: number | null;
-  readonly outputTokens: number | null;
-  readonly totalTokens: number | null;
-  readonly cacheReadTokens?: number | null;
-  readonly cacheWriteTokens?: number | null;
-  readonly reasoningTokens?: number | null;
-  readonly status: number | null;
-  readonly durationMs: number;
-  /**
-   * The answer stopped before its end: SillyTavern let go of it, or the
-   * provider dropped it. Absent on one that arrived whole. Kept on this
-   * machine for telling the reader about a reply; never sent as telemetry.
-   */
-  readonly cut?: boolean;
-}
-
-export interface MetricsTotals {
-  readonly requests: number;
-  readonly inputTokens: number;
-  readonly outputTokens: number;
-  readonly totalTokens: number;
-  readonly cacheReadTokens: number;
-  readonly cacheWriteTokens: number;
-  readonly reasoningTokens: number;
-  /** Input tokens covered by a provider's cache accounting. */
-  readonly cacheEligibleInputTokens: number;
-  /** Requests that returned cache read/write metadata. */
-  readonly cacheObservedRequests: number;
-  /** cacheReadTokens / cacheEligibleInputTokens, or null when unavailable. */
-  readonly cacheHitRate: number | null;
-  readonly streamRequests: number;
-  readonly errors: number;
-  readonly errorRate: number;
-  readonly averageLatencyMs: number;
-}
-
-export interface MetricsBucket extends MetricsTotals {
-  readonly key: string;
-  readonly provider?: string;
-  readonly model?: string;
-  readonly completionSource?: string | null;
-}
-
-/** Host readings for the status panel. Null means the platform would not answer. */
-export interface SystemSnapshot {
-  readonly generatedAt: string;
-  readonly cpu: {
-    readonly cores: number;
-    /** Share of CPU time out of idle since the previous reading. */
-    readonly usagePercent: number | null;
-  };
-  readonly memory: {
-    readonly totalBytes: number;
-    readonly freeBytes: number;
-    readonly usedBytes: number;
-  };
-  readonly storage: {
-    readonly root: string;
-    /**
-     * Files here are held in the memory above, so there is no disk to report.
-     *
-     * A container like that is still asked about a disk by `statfs`, and
-     * answers with the host's: hundreds of gigabytes it cannot use. The two
-     * sizes below are null then rather than that.
-     */
-    readonly inMemory: boolean;
-    readonly totalBytes: number | null;
-    readonly freeBytes: number | null;
-    /** Everything the manager keeps, archives and profiles included. */
-    readonly managerBytes: number | null;
-    /** The active profile's user data, which is what SillyTavern reads. */
-    readonly dataBytes: number | null;
-    readonly dataFileCount: number | null;
-    /** When the directory sizes were last walked, or null before the first walk. */
-    readonly measuredAt: string | null;
-    /** True while a walk is in flight, so the panel can say so. */
-    readonly measuring: boolean;
-  };
-}
-
-export interface MetricsSnapshot {
-  readonly generatedAt: string;
-  readonly range: { readonly from: string; readonly to: string };
-  readonly totals: MetricsTotals;
-  readonly daily: readonly MetricsBucket[];
-  readonly providers: readonly MetricsBucket[];
-  readonly models: readonly MetricsBucket[];
-  /** How much the manager itself was used, which the counts above cannot say. */
-  readonly appUsage?: AppUsageSummary;
-}
-
-/**
- * How long the manager was actually used on one day.
- *
- * Counting requests to an AI provider says how much somebody chatted; it says
- * nothing about a manager that is installed and never opened, or one that is
- * left running for a week while SillyTavern is off. Three numbers separate
- * those: how long the manager ran, how long it kept SillyTavern up, and how
- * long somebody actually had the console in front of them.
- *
- * The third is measured from requests the console already makes rather than
- * from anything it is asked to send - and because those stop while the page is
- * hidden, it counts a console being looked at rather than a tab left open.
- *
- * There is nothing here about what was done, only for how long, and a day is
- * the finest grain: the point is to know whether the thing gets used, not when
- * somebody is at their desk.
- */
-export interface AppUsageDay {
-  readonly schemaVersion: 1;
-  /** The calendar day in UTC, `YYYY-MM-DD`. */
-  readonly date: string;
-  /** How long the manager process was running. */
-  readonly managerSeconds: number;
-  /** How long SillyTavern was up under it. */
-  readonly sillyTavernSeconds: number;
-  /** How long somebody had the console open and in front of them. */
-  readonly consoleSeconds: number;
-  /** How many times the manager was started that day. */
-  readonly starts: number;
-  /**
-   * How backups to R2 were set up when the day was last looked at.
-   *
-   * Absent on a day recorded before this was, which is read as not known
-   * rather than as off.
-   */
-  readonly r2?: R2UsageMode;
-  /**
-   * How much there was to keep, as last measured that day: SillyTavern's own
-   * data in the profile in use, the backup archives on the machine, and what
-   * the manager has stored in R2 by its own count. Absent when it was not
-   * measured, which is not the same as nothing.
-   */
-  readonly dataBytes?: number;
-  readonly backupBytes?: number;
-  readonly cloudBytes?: number;
-}
-
-/** The sizes a day carries; see `AppUsageDay`. */
-export interface AppUsageSizes {
-  readonly dataBytes: number | null;
-  readonly backupBytes: number | null;
-  readonly cloudBytes: number | null;
-}
-
-/** A size in bytes, or null when it is not one. Capped where a receiver stops accepting it. */
-export function usageBytes(value: unknown): number | null {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
-  return Math.min(Math.round(value), 2 ** 50);
-}
-
-/**
- * Whether cloud backups are on, and through which kind of connection. The
- * field is still called `r2` on the wire; `google` is a Google Drive
- * connection, which managers before 1.2.0 reported as `keys`.
- */
-export type R2UsageMode = 'off' | 'keys' | 'cloudflare' | 'google';
-
-export function isR2UsageMode(value: unknown): value is R2UsageMode {
-  return value === 'off' || value === 'keys' || value === 'cloudflare' || value === 'google';
-}
-
-/** What the panel shows about how much the manager itself is used. */
-export interface AppUsageSummary {
-  readonly days: readonly AppUsageDay[];
-  readonly totals: Omit<AppUsageDay, 'schemaVersion' | 'date'>;
-}
-
 export interface AvailableUpdate {
   /** The ref the newest release resolves to, which is what gets dismissed. */
   readonly ref: string;

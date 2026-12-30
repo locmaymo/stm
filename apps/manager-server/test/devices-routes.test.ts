@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_SCOPES } from '../../../packages/cloudflare/src/index.js';
 import { getPlatformPaths } from '../../../packages/platform/src/index.js';
-import { logEvent, type DevicesStatus, type Installation, type Job, type OtherDevice, type Profile, type R2SnapshotSummary, type RestoreLosses, type RestorePreview } from '../../../packages/contracts/src/index.js';
+import { logEvent, type DevicesStatus, type Installation, type Job, type OtherDevice, type Profile, type RestoreLosses, type RestorePreview } from '../../../packages/contracts/src/index.js';
 import { CloudflareConnection, GoogleConnection, R2Error, R2Manager, type R2Snapshot } from '../../../packages/r2/src/index.js';
 import { blobKey, encodeBlob, encodeSnapshot, snapshotKey } from '../../../packages/r2/src/sync.js';
 import { fakeCloudflare } from '../../../packages/r2/test/cloudflare-fake.js';
@@ -467,57 +467,10 @@ test('restoring a snapshot matching another device current snapshotId calls took
   assert.deepEqual(tookIds, ['snap-current'], 'older snapshot does not call tookDevice');
 });
 
-test('POST /api/v1/r2/restore uses newestForRecovery(profile.id) and calls tookDevice, and manual /r2/sync passes sillyTavernVersion', async (t) => {
-  const { manager, base, cookie, csrf, r2, profile, bucket } = await setupServer({ version: '1.13.9' });
+test('a backup sent by hand carries the SillyTavern version', async (t) => {
+  const { manager, base, cookie, csrf, r2 } = await setupServer({ version: '1.13.9' });
   t.after(() => manager.close());
-
-  const remoteSnap = await putSnapshotInBucket(bucket.objects, 'p-other', 'snap-recover', '2026-10-01T12:00:00.000Z', [
-    { name: 'default-user/settings.json', content: '{"from":"recovered"}' },
-  ]);
-  const summary: R2SnapshotSummary = {
-    id: remoteSnap.id,
-    profileId: remoteSnap.profileId,
-    createdAt: remoteSnap.createdAt,
-    indexBytes: 100,
-    fileCount: 1,
-    dataBytes: 20,
-  };
-  const otherDevice: OtherDevice = {
-    id: 'dev-other',
-    label: 'Workstation',
-    at: remoteSnap.createdAt,
-    profileId: remoteSnap.profileId,
-    snapshotId: remoteSnap.id,
-    sillyTavernVersion: '1.13.9',
-    fileCount: 1,
-    relation: 'newer',
-  };
-
-  let exceptSeen: string | undefined;
-  (r2 as unknown as { newestForRecovery: (except?: string) => Promise<R2SnapshotSummary | null> }).newestForRecovery = async (except) => {
-    exceptSeen = except;
-    return summary;
-  };
-  r2.devices = async () => ({ thisDevice: { id: 'dev-this', label: 'Desktop' }, others: [otherDevice], ahead: otherDevice, checkedAt: remoteSnap.createdAt });
-  const took: string[] = [];
-  r2.tookDevice = async (device, snap) => { took.push(`${device.id}:${snap.id}`); };
-
   const headers = { cookie, 'x-csrf-token': csrf, origin: base, 'content-type': 'application/json' };
-  const res = await fetch(`${base}/api/v1/r2/restore`, { method: 'POST', headers, body: '{}' });
-  assert.equal(res.status, 202);
-  for (let i = 0; i < 100 && took.length === 0; i += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-  assert.equal(exceptSeen, profile.id);
-  assert.deepEqual(took, ['dev-other:snap-recover']);
-  assert.equal(await readFile(join(profile.dataPath, 'default-user', 'settings.json'), 'utf8'), '{"from":"recovered"}');
-
-  // Wait for the r2Fetch job to settle before starting manual /r2/sync.
-  for (let i = 0; i < 100; i += 1) {
-    const active = await (await fetch(`${base}/api/v1/jobs/active`, { headers: { cookie } })).json() as { job: Job | null };
-    if (!active.job) break;
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
 
   let syncVersion: string | null | undefined;
   const origSync = r2.syncProfile.bind(r2);

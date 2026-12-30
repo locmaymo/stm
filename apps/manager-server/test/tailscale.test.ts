@@ -324,7 +324,7 @@ test('PUT /api/v1/access/tailscale enforces auth/CSRF/origin/PIN, persists acros
   t.after(() => second.close());
   const base2 = serverUrl(second);
   const auth2 = await signIn(base2);
-  const reloaded = await (await fetch(`${base2}/api/v1/access/security`, { headers: { cookie: auth2.cookie } })).json() as AccessGatewayState;
+  const { security: reloaded } = await (await fetch(`${base2}/api/v1/status`, { headers: { cookie: auth2.cookie } })).json() as { security: AccessGatewayState };
   assert.deepEqual(reloaded.tailscale, {
     status: 'ready',
     enabled: true,

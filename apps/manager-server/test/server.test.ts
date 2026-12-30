@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { getPlatformPaths } from '../../../packages/platform/src/index.js';
 import { StateStore } from '../src/state.js';
 import { preferredNetworkHost, startManagerServer, type ManagerServer } from '../src/server.js';
-import type { AccessGatewayState, ApiErrorBody, BackupHealth, ConsoleStatus, Installation, LegalReview, ManagerUpdateStatus, OnlineState, OwnLinkState, ProcessState, SystemSnapshot, TunnelState, VersionOption } from '../../../packages/contracts/src/index.js';
+import type { AccessGatewayState, ApiErrorBody, BackupHealth, ConsoleStatus, Installation, LegalReview, ManagerUpdateStatus, OnlineState, OwnLinkState, ProcessState, TunnelState, VersionOption } from '../../../packages/contracts/src/index.js';
 import { LEGAL_META } from '../../../packages/legal/src/index.js';
 import type { WorkerBudget, WorkerBudgetLevel } from '../src/worker-budget.js';
 import { hashPassword } from '../src/password.js';
@@ -298,10 +298,14 @@ test('setup, login, CSRF, health, and logout work on the manager port', async (t
   // One profile from the start, waiting for SillyTavern to be installed.
   const waiting = (await protectedResponse.json() as { profiles: Array<{ name: string; installationId: string; active: boolean }> }).profiles;
   assert.deepEqual(waiting.map(({ name, installationId, active }) => ({ name, installationId, active })), [{ name: 'Default', installationId: '', active: true }]);
-  await manager.metrics.append({ schemaVersion: 1, timestamp: new Date().toISOString(), provider: 'openai', model: 'gpt-test', endpointHost: 'api.openai.com', stream: false, maxTokens: 128, inputTokens: 4, outputTokens: 6, totalTokens: 10, status: 200, durationMs: 25 });
-  const metricsResponse = await fetch(`${base}/api/v1/metrics?days=7`, { headers: { cookie } });
-  assert.equal(metricsResponse.status, 200);
-  assert.equal((await metricsResponse.json() as { totals: { requests: number; totalTokens: number } }).totals.requests, 1);
+  for (const removed of [
+    fetch(`${base}/api/v1/metrics?days=7`, { headers: { cookie } }),
+    fetch(`${base}/api/v1/system`, { headers: { cookie } }),
+    fetch(`${base}/api/v1/system/measure`, { method: 'POST', headers: { cookie, 'x-csrf-token': setupBody.session.csrfToken } }),
+    fetch(`${base}/api/v1/r2/usage`, { headers: { cookie } }),
+  ]) {
+    assert.equal((await removed).status, 404);
+  }
   const missingProfileActivation = await fetch(`${base}/api/v1/profiles/missing/activate`, { method: 'POST', headers: { cookie, 'x-csrf-token': setupBody.session.csrfToken } });
   assert.equal(missingProfileActivation.status, 404);
   assert.equal((await missingProfileActivation.json() as { error: { code: string } }).error.code, 'profile_not_found');
@@ -2079,25 +2083,21 @@ test('the expensive halves are sent only to a console that asks for them', async
   const headers = { cookie: auth.cookie };
 
   // A console that says nothing gets the state and none of the weight: no
-  // reading of the machine, no log, no archive list.
+  // log, no archive list.
   const bare = await (await fetch(`${base}/api/v1/status`, { headers })).json() as ConsoleStatus;
-  assert.equal(bare.system, undefined);
   assert.equal(bare.logs, undefined);
   assert.equal(bare.backups, undefined);
   assert.equal(bare.backupsTag, undefined);
 
-  const full = await (await fetch(`${base}/api/v1/status?include=system,logs,backups`, { headers })).json() as ConsoleStatus;
-  assert.ok(full.system, 'the machine reading was asked for');
+  const full = await (await fetch(`${base}/api/v1/status?include=logs,backups`, { headers })).json() as ConsoleStatus;
   assert.ok(full.logs, 'the log tail was asked for');
   assert.ok(typeof full.backupsTag === 'string' && full.backupsTag.length > 0);
   // Never having been given the list, this console is given it.
   assert.ok(Array.isArray(full.backups));
 
-  // Each section is what its own endpoint says, which is what makes the four
-  // endpoints safe to keep and this one safe to fold them into.
-  const system = await (await fetch(`${base}/api/v1/system`, { headers })).json() as SystemSnapshot;
-  assert.equal(full.system?.storage.root, system.storage.root);
-  assert.equal(full.system?.cpu.cores, system.cpu.cores);
+  const removedSection = await fetch(`${base}/api/v1/status?include=system`, { headers });
+  assert.equal(removedSection.status, 400);
+  assert.equal(((await removedSection.json()) as ApiErrorBody).error.code, 'invalid_section');
 });
 
 test('an unchanged archive list is named rather than sent again', async (t) => {

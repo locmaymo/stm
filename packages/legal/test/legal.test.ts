@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import en from '../locales/en.json' with { type: 'json' };
 import vi from '../locales/vi.json' with { type: 'json' };
-import { LEGAL_DOCUMENT_IDS, legalBundle, legalDocument, legalReadingMinutes, legalRevision } from '../src/index.js';
+import { LEGAL_DOCUMENT_IDS, legalBundle, legalRevision } from '../src/index.js';
 
 const locales = ['en', 'vi'] as const;
 
@@ -79,10 +79,4 @@ test('the revision says what it is, in both languages and at the same length', (
   assert.equal(vietnamese.changes.length, english.changes.length);
   // And the bundle carries it, so a reader of one gets the other.
   assert.deepEqual(legalBundle('vi').revision, vietnamese);
-});
-
-test('a document can be read on its own, and reports how long it takes', () => {
-  const terms = legalDocument('vi', 'terms');
-  assert.equal(terms.id, 'terms');
-  assert.ok(legalReadingMinutes(terms) >= 1);
 });

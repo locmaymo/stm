@@ -353,6 +353,51 @@ test('archives from the old scheme are counted and left alone by reconcile', asy
   assert.ok(bucket.objects.has('sillytavern-manager/backup-1.zip'));
 });
 
+test('legacy cloud metrics archives and lastMetrics config do not break restore and can be cleaned up', async () => {
+  const clock = Date.parse('2026-09-14T00:00:00.000Z');
+  const bucket = fakeBucket(() => new Date(clock));
+  const root = await mkdtemp(join(tmpdir(), 'stm-r2-legacy-metrics-'));
+  const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
+  await mkdir(paths.state, { recursive: true });
+  await writeFile(join(paths.state, 'r2-config.json'), JSON.stringify({
+    schemaVersion: 2,
+    mode: 'keys',
+    enabled: true,
+    endpoint: CREDENTIALS.endpoint,
+    bucket: CREDENTIALS.bucket,
+    accessKeyId: CREDENTIALS.accessKeyId,
+    secretAccessKey: CREDENTIALS.secretAccessKey,
+    lastMetrics: { name: 'metrics.json', sizeBytes: 120, mtimeMs: 1000, chunks: [] },
+  }));
+
+  const manager = new R2Manager({ paths, env: {}, logger: () => undefined, fetchImpl: bucket.fetchImpl, now: () => new Date(clock) });
+  const settings = await source(root, 'settings.json', '{"theme":"dark"}');
+  await manager.syncProfile({ profile: profile(), sources: [settings], fingerprint: 'one' });
+
+  // Place legacy metrics manifests and an old unreferenced metrics blob past the 24h grace window.
+  const orphanHash = 'f'.repeat(64);
+  const orphanBlobKey = `sillytavern-manager/blobs/ff/${orphanHash}`;
+  bucket.objects.set(orphanBlobKey, Buffer.from('old-metrics-blob'));
+  bucket.modified.set(orphanBlobKey, '2026-09-01T00:00:00.000Z');
+  bucket.objects.set('sillytavern-manager/metrics.json', Buffer.from(JSON.stringify({ schemaVersion: 1, updatedAt: '2026-09-01T00:00:00.000Z', sizeBytes: 16, chunks: [{ hash: orphanHash, offset: 0, length: 16 }] })));
+  bucket.objects.set('sillytavern-manager/metrics/device-old.json', Buffer.from(JSON.stringify({ schemaVersion: 1, updatedAt: '2026-09-01T00:00:00.000Z', sizeBytes: 16, chunks: [{ hash: orphanHash, offset: 0, length: 16 }] })));
+
+  // Snapshot listing and blob reading still work.
+  const [snap] = await manager.listSnapshots('profile-1');
+  assert.ok(snap);
+  const full = await manager.readSnapshot('profile-1', snap.id);
+  assert.equal((await manager.readBlob(full.files[0]!.chunks[0]!.hash)).toString('utf8'), '{"theme":"dark"}');
+
+  // Reconcile collects the orphaned metrics blob and counts both legacy metrics manifests.
+  const swept = await manager.reconcile();
+  assert.equal(swept.collectedBlobs, 1);
+  assert.equal(bucket.objects.has(orphanBlobKey), false);
+  assert.equal(swept.usage.legacyObjectCount, 2);
+
+  // Persisted config dropped lastMetrics on save.
+  assert.equal((await readFile(join(paths.state, 'r2-config.json'), 'utf8')).includes('lastMetrics'), false);
+});
+
 test('a store larger than one listing page is listed whole', async () => {
   const bucket = fakeBucket();
   const { manager } = await createManager({ fetchImpl: bucket.fetchImpl });
