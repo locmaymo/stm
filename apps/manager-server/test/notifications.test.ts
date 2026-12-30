@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { logEvent, type Job, type ManagerNotification } from '../../../packages/contracts/src/index.js';
+import { logEvent, type BackupHealth, type Job, type ManagerNotification } from '../../../packages/contracts/src/index.js';
 import { getPlatformPaths } from '../../../packages/platform/src/index.js';
 import { NotificationCenter, NotificationRules, renderNotification, type NotificationRulesDeps } from '../src/notifications.js';
 
@@ -161,4 +161,140 @@ test('the slow clock tells of space, the cloud allowance and new releases, each 
   assert.deepEqual(items.map((item) => item.kind), ['diskLow', 'cloudQuota', 'sillytavernUpdate']);
   assert.deepEqual(items[1]?.params, { percent: 93, what: 'writes' });
   assert.equal(renderNotification(items[0]!, 'en').body, 'Only 500.0 MB is left where the manager keeps your data.');
+});
+
+test('cloud sign-out notifies immediately, reminds every 24h while unresolved, and stops when reconnected', async () => {
+  let clock = Date.parse('2026-09-28T10:00:00.000Z');
+  const { center: bell, paths } = await center(() => new Date(clock));
+  let health: BackupHealth = {
+    local: { on: true, lastAt: null },
+    cloud: { on: true, lastAt: '2026-09-28T09:00:00.000Z' },
+    trouble: { code: 'reconnect_required', since: '2026-09-28T10:00:00.000Z', detail: 'Google Drive' },
+  };
+  let calls = 0;
+  const watch = rules(bell, {
+    now: () => new Date(clock),
+    backupHealth: async () => { calls += 1; return health; },
+  });
+
+  // Immediate notification from the log event when sign-out is detected.
+  watch.onLog(logEvent('r2.cloudSignedOut', '[r2] signed out', { provider: 'Google Drive' }));
+  await settle();
+  const initial = (await bell.list()).items;
+  assert.deepEqual(initial.map((item) => [item.kind, item.level]), [['cloudSignedOut', 'error']]);
+  assert.equal(renderNotification(initial[0]!, 'vi').body, 'Google Drive đã đăng xuất. Kết nối lại để sao lưu tiếp.');
+  assert.equal(renderNotification(initial[0]!, 'en').body, 'Google Drive was signed out. Reconnect to keep backing up.');
+
+  // Within 24h, look() does not re-emit, even across a restart.
+  clock += 2 * 60 * 60 * 1000;
+  await watch.look();
+  assert.equal(calls, 1, 'look() reads backupHealth once');
+  assert.equal((await bell.list()).items.length, 1);
+
+  const restartedBell = new NotificationCenter({ paths, now: () => new Date(clock) });
+  const restartedWatch = rules(restartedBell, {
+    now: () => new Date(clock),
+    backupHealth: async () => health,
+  });
+  await restartedWatch.look();
+  assert.equal((await restartedBell.list()).items.length, 1, 'restarting within 24h does not re-emit');
+
+  // After 24h while still signed out, look() reminds once more.
+  clock += 23 * 60 * 60 * 1000;
+  await restartedWatch.look();
+  assert.equal((await restartedBell.list()).items.length, 2);
+
+  // Once reconnected, reminders stop even after another 24h.
+  health = { ...health, trouble: null };
+  clock += 25 * 60 * 60 * 1000;
+  await restartedWatch.look();
+  assert.equal((await restartedBell.list()).items.length, 2);
+});
+
+test('backupFailed repeats every 24h via look(), and a local snapshot alone does not claim recovery when cloud is failing', async () => {
+  let clock = Date.parse('2026-09-28T10:00:00.000Z');
+  const { center: bell } = await center(() => new Date(clock));
+  let health: BackupHealth = {
+    local: { on: true, lastAt: '2026-09-28T09:30:00.000Z' },
+    cloud: { on: true, lastAt: '2026-09-28T08:00:00.000Z' },
+    trouble: { code: 'failing', since: '2026-09-28T10:00:00.000Z', detail: 'storage ceiling' },
+  };
+  const watch = rules(bell, {
+    now: () => new Date(clock),
+    backupHealth: async () => health,
+  });
+
+  watch.onLog(logEvent('backup.scheduleSkipped', 'skipped', { reason: 'storage ceiling' }));
+  await settle();
+  // Local ZIP succeeds while cloud is still failing: must not say backupRecovered.
+  watch.onLog(logEvent('backup.scheduledSnapshot', 'local ok', { name: 'a.zip' }));
+  await settle();
+  assert.deepEqual((await bell.list()).items.map((item) => item.kind), ['backupFailed']);
+
+  // Still failing 12h later: suppressed.
+  clock += 12 * 60 * 60 * 1000;
+  await watch.look();
+  assert.equal((await bell.list()).items.length, 1);
+
+  // Still failing 24h after the first notice: look() sends the reminder.
+  clock += 13 * 60 * 60 * 1000;
+  await watch.look();
+  const items = (await bell.list()).items;
+  assert.equal(items.length, 2);
+  assert.equal(items[0]?.kind, 'backupFailed');
+  assert.equal(items[0]?.params?.reason, 'storage ceiling');
+
+  // Once cloud sync succeeds, backupRecovered fires.
+  health = { ...health, trouble: null };
+  watch.onLog(logEvent('backup.r2Synced', 'synced', { tier: 'hot', chunks: 1, files: 1 }));
+  await settle();
+  assert.equal((await bell.list()).items[0]?.kind, 'backupRecovered');
+});
+
+test('backupIncomplete warns with file count at most every 24h, and backupNowhere warns every 7 days', async () => {
+  let clock = Date.parse('2026-09-28T10:00:00.000Z');
+  const { center: bell, paths } = await center(() => new Date(clock));
+  let health: BackupHealth = {
+    local: { on: true, lastAt: '2026-09-28T09:00:00.000Z' },
+    cloud: { on: false, lastAt: null },
+    trouble: { code: 'incomplete', since: '2026-09-28T10:00:00.000Z', detail: '3' },
+  };
+  const watch = rules(bell, { now: () => new Date(clock), backupHealth: async () => health });
+
+  await watch.look();
+  await watch.look();
+  let items = (await bell.list()).items;
+  assert.equal(items.length, 1);
+  assert.equal(items[0]?.kind, 'backupIncomplete');
+  assert.equal(items[0]?.level, 'warning');
+  assert.equal(items[0]?.params?.count, '3');
+  assert.ok(renderNotification(items[0]!, 'vi').body.includes('3'));
+  assert.ok(renderNotification(items[0]!, 'en').body.includes('3'));
+
+  clock += 24 * 60 * 60 * 1000;
+  await watch.look();
+  assert.equal((await bell.list()).items.length, 2);
+
+  // Switch to nowhere: warns once, stays quiet across a restart for 7 days, then reminds.
+  health = {
+    local: { on: false, lastAt: null },
+    cloud: { on: false, lastAt: null },
+    trouble: { code: 'nowhere', since: null, detail: null },
+  };
+  await watch.look();
+  items = (await bell.list()).items;
+  assert.equal(items[0]?.kind, 'backupNowhere');
+  assert.equal(items[0]?.level, 'warning');
+  assert.ok(renderNotification(items[0]!, 'vi').title.length > 0);
+  assert.ok(renderNotification(items[0]!, 'en').title.length > 0);
+
+  clock += 6 * 24 * 60 * 60 * 1000;
+  const afterRestart = new NotificationCenter({ paths, now: () => new Date(clock) });
+  const restartedWatch = rules(afterRestart, { now: () => new Date(clock), backupHealth: async () => health });
+  await restartedWatch.look();
+  assert.equal((await afterRestart.list()).items.filter((item) => item.kind === 'backupNowhere').length, 1);
+
+  clock += 24 * 60 * 60 * 1000;
+  await restartedWatch.look();
+  assert.equal((await afterRestart.list()).items.filter((item) => item.kind === 'backupNowhere').length, 2);
 });

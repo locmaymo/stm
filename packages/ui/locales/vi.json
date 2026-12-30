@@ -1208,6 +1208,7 @@
       "claimTakenOver": "Máy này đã tiếp quản kho lưu trữ từ máy {label} của bạn",
       "cloudflareConnectFailed": "Kết nối tới Cloudflare thất bại: {reason}",
       "googleConnectFailed": "Kết nối Google Drive thất bại: {reason}",
+      "cloudSignedOut": "{provider} đã hết hạn hoặc bị thu hồi đăng nhập; kết nối lại để sao lưu tiếp",
       "metricsRecoveryFailed": "Không lấy lại được lịch sử sử dụng: {reason}",
       "metricsRestored": "Đã lấy lại {size} lịch sử sử dụng",
       "metricsSynced": "Đã gửi {chunks} mảnh của nhật ký sử dụng, hiện là {size}",
@@ -1430,6 +1431,18 @@
     "backupRecovered": {
       "title": "Sao lưu tự động đã chạy lại",
       "body": "Bản sao lưu mới nhất đã thành công."
+    },
+    "backupIncomplete": {
+      "title": "Bản sao lưu mới nhất bị thiếu tệp",
+      "body": "Không sao lưu được {count} tệp ở lần gần nhất. Mở mục Dữ liệu để kiểm tra."
+    },
+    "backupNowhere": {
+      "title": "Dữ liệu của bạn chưa được sao lưu",
+      "body": "Sao lưu trên máy đang tắt và chưa kết nối đám mây. Hãy bật sao lưu trên máy hoặc kết nối Google Drive hay Cloudflare R2."
+    },
+    "cloudSignedOut": {
+      "title": "Sao lưu cloud đã đăng xuất",
+      "body": "{provider} đã đăng xuất. Kết nối lại để sao lưu tiếp."
     },
     "backupDone": {
       "title": "Đã sao lưu xong",

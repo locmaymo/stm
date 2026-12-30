@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import en from '../../../packages/ui/locales/en.json' with { type: 'json' };
 import vi from '../../../packages/ui/locales/vi.json' with { type: 'json' };
-import { interpolate, isLogEvent, machineName, NOTIFICATION_KINDS,type Job, type LogLine, type ManagerNotification, type MessageParams, type NotificationKind, type NotificationLevel, type NotificationList, type NotificationSummary } from '../../../packages/contracts/src/index.js';
+import { interpolate, isLogEvent, machineName, NOTIFICATION_KINDS, type BackupHealth, type Job, type LogLine, type ManagerNotification, type MessageParams, type NotificationKind, type NotificationLevel, type NotificationList, type NotificationSummary } from '../../../packages/contracts/src/index.js';
 import type { PlatformPaths } from '../../../packages/platform/src/index.js';
 
 const STATE_FILE = 'notifications.json';
@@ -285,6 +285,8 @@ export interface NotificationRulesDeps {
   readonly managerUpdate: () => Promise<string | null>;
   /** The largest file in the active profile's data, for a SillyTavern that ran out of memory; null when there is none. */
   readonly largestFile?: () => Promise<{ readonly name: string; readonly bytes: number } | null>;
+  /** Current backup health, derived locally with no network calls. */
+  readonly backupHealth?: () => Promise<BackupHealth>;
   readonly now?: () => Date;
   /** How long a dropped tunnel may stay down before anybody is told; shortened by tests. */
   readonly tunnelGraceMs?: number;
@@ -340,17 +342,34 @@ export class NotificationRules {
         say('installFailed', 'error');
         break;
       case 'backup.scheduleSkipped':
-        // The scheduler already says a reason once until it changes; this says
-        // it once in six hours at most, however it changes.
+        // The scheduler suppresses repeated identical reasons; look() reminds
+        // every 24 hours while the failure persists, sharing this dedupe key.
         this.backupFailing = true;
-        say('backupFailed', 'error', { dedupeKey: 'backupFailed', dedupeMs: 6 * HOUR });
+        say('backupFailed', 'error', { dedupeKey: 'backupFailed', dedupeMs: 24 * HOUR });
         break;
       case 'backup.scheduledSnapshot':
+        if (this.backupFailing) {
+          if (this.deps.backupHealth) {
+            void this.deps.backupHealth().then((health) => {
+              if (this.backupFailing && health.trouble?.code !== 'failing') {
+                this.backupFailing = false;
+                say('backupRecovered', 'success', { params: {} });
+              }
+            }).catch(() => undefined);
+          } else {
+            this.backupFailing = false;
+            say('backupRecovered', 'success', { params: {} });
+          }
+        }
+        break;
       case 'backup.r2Synced':
         if (this.backupFailing) {
           this.backupFailing = false;
           say('backupRecovered', 'success', { params: {} });
         }
+        break;
+      case 'r2.cloudSignedOut':
+        say('cloudSignedOut', 'error', { dedupeKey: 'cloudSignedOut', dedupeMs: 24 * HOUR });
         break;
       case 'r2.displaced':
         say('bucketTaken', 'warning', { dedupeKey: 'bucketTaken', dedupeMs: HOUR });
@@ -419,6 +438,40 @@ export class NotificationRules {
       if (worst >= 0.9) {
         const what = worst === cloud.storage ? 'storage' : worst === cloud.writes ? 'writes' : 'reads';
         await center.emit('cloudQuota', 'warning', { params: { percent: Math.floor(worst * 100), what }, dedupeKey: `cloudQuota:${what}:${month}` }).catch(() => null);
+      }
+    }
+    const health = await this.deps.backupHealth?.().catch(() => null) ?? null;
+    if (health?.trouble) {
+      switch (health.trouble.code) {
+        case 'reconnect_required':
+          await center.emit('cloudSignedOut', 'error', {
+            params: { provider: health.trouble.detail ?? 'Cloud' },
+            dedupeKey: 'cloudSignedOut',
+            dedupeMs: 24 * HOUR,
+          }).catch(() => null);
+          break;
+        case 'failing':
+          await center.emit('backupFailed', 'error', {
+            params: { reason: health.trouble.detail ?? '' },
+            dedupeKey: 'backupFailed',
+            dedupeMs: 24 * HOUR,
+          }).catch(() => null);
+          break;
+        case 'nowhere':
+          await center.emit('backupNowhere', 'warning', {
+            dedupeKey: 'backupNowhere',
+            dedupeMs: 7 * 24 * HOUR,
+          }).catch(() => null);
+          break;
+        case 'incomplete':
+          await center.emit('backupIncomplete', 'warning', {
+            params: { count: health.trouble.detail ?? '0' },
+            dedupeKey: 'backupIncomplete',
+            dedupeMs: 24 * HOUR,
+          }).catch(() => null);
+          break;
+        default:
+          break;
       }
     }
     const sillyTavern = await this.deps.sillyTavernUpdate().catch(() => null);

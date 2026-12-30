@@ -4,6 +4,7 @@ import { mkdtemp, readFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { decodeState, DEFAULT_SCOPES } from '../../cloudflare/src/index.js';
+import { isLogEvent, type LogLine } from '../../contracts/src/index.js';
 import { getPlatformPaths } from '../../platform/src/index.js';
 import { CloudflareConnection } from '../src/cloudflare-connection.js';
 import { R2Error, type Billing } from '../src/store.js';
@@ -12,12 +13,12 @@ import { MemoryBucket } from '../../cloudflare/test/worker-harness.js';
 
 const CLIENT = { clientId: 'client-1', redirectUri: 'https://stm.example.com/oauth/cloudflare/callback', scopes: Object.values(DEFAULT_SCOPES) };
 
-async function setup(overrides: Partial<FakeCloudflareState> = {}, options: { root?: string; clock?: { now: number } } = {}) {
+async function setup(overrides: Partial<FakeCloudflareState> = {}, options: { root?: string; clock?: { now: number }; logger?: (line: LogLine) => void } = {}) {
   const root = options.root ?? await mkdtemp(join(tmpdir(), 'stm-cf-connection-'));
   const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
   const cloudflare = await fakeCloudflare(overrides);
   const clock = options.clock ?? { now: Date.now() };
-  const make = () => new CloudflareConnection({ paths, client: CLIENT, fetchImpl: cloudflare.fetchImpl, now: () => clock.now, sleep: async () => undefined });
+  const make = () => new CloudflareConnection({ paths, client: CLIENT, fetchImpl: cloudflare.fetchImpl, now: () => clock.now, sleep: async () => undefined, ...(options.logger ? { logger: options.logger } : {}) });
   return { root, paths, cloudflare, clock, connection: make(), make };
 }
 
@@ -219,7 +220,8 @@ test('the Worker key is rotated after a day', async (context) => {
 });
 
 test('a revoked grant asks for a reconnect instead of failing every backup', async () => {
-  const { connection, cloudflare, clock } = await setup({ expiresIn: 120 });
+  const logged: LogLine[] = [];
+  const { connection, cloudflare, clock } = await setup({ expiresIn: 120 }, { logger: (line) => logged.push(line) });
   await connect(connection);
   cloudflare.state.refreshToken = 'revoked-in-dashboard';
   clock.now += 120_000;
@@ -227,6 +229,7 @@ test('a revoked grant asks for a reconnect instead of failing every backup', asy
   const status = await connection.status();
   assert.equal(status.state, 'reconnect_required');
   assert.deepEqual(status.account, { id: ACCOUNT_ID, name: 'Personal' });
+  assert.ok(logged.some((line) => isLogEvent(line) && line.code === 'r2.cloudSignedOut' && line.params?.provider === 'Cloudflare'));
   // Reconnecting to the same account keeps its bucket without asking.
   assert.equal((await connect(connection)).state, 'connected');
 });

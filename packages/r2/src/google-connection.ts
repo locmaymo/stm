@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { GoogleConnectionState, GoogleConnectionStatus } from '../../contracts/src/index.js';
+import { logEvent, type GoogleConnectionState, type GoogleConnectionStatus, type LogSink } from '../../contracts/src/index.js';
 import type { PlatformPaths } from '../../platform/src/index.js';
 import { DRIVE_API, DriveObjectStore } from './drive-store.js';
 import {
@@ -73,6 +73,7 @@ export interface GoogleConnectionOptions {
   readonly fetchImpl?: typeof fetch;
   readonly now?: () => number;
   readonly sleep?: (milliseconds: number) => Promise<void>;
+  readonly logger?: LogSink;
 }
 
 /**
@@ -88,6 +89,7 @@ export class GoogleConnection {
   private readonly fetchImpl: typeof fetch;
   private readonly now: () => number;
   private readonly sleep: ((milliseconds: number) => Promise<void>) | undefined;
+  private readonly logger: LogSink | undefined;
   private stored: StoredConnection | null = null;
   private writeQueue: Promise<void> = Promise.resolve();
   private pending: PendingSignIn[] = [];
@@ -103,6 +105,7 @@ export class GoogleConnection {
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.now = options.now ?? Date.now;
     this.sleep = options.sleep;
+    this.logger = options.logger;
   }
 
   public async status(): Promise<GoogleConnectionStatus> {
@@ -328,6 +331,7 @@ export class GoogleConnection {
         } catch (error: unknown) {
           if (error instanceof R2Error && error.code === 'google_grant_revoked') {
             await this.save({ ...(await this.load()), reconnectRequired: true, lastError: 'Google no longer accepts this sign-in. It was revoked or expired; connect again.' });
+            this.logger?.(logEvent('r2.cloudSignedOut', '[r2] Google Drive sign-in expired or was revoked; reconnect to keep backing up', { provider: 'Google Drive' }));
             throw new R2Error('google_reconnect_required', 'Google no longer accepts this sign-in. Reconnect Google Drive to continue backing up.');
           }
           throw error;

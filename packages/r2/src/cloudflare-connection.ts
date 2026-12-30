@@ -20,7 +20,7 @@ import {
   type R2Jurisdiction,
   type WorkerSession,
 } from '../../cloudflare/src/index.js';
-import type { CloudflareAccountProblem, CloudflareConnectionState, CloudflareConnectionStatus } from '../../contracts/src/index.js';
+import { logEvent, type CloudflareAccountProblem, type CloudflareConnectionState, type CloudflareConnectionStatus, type LogSink } from '../../contracts/src/index.js';
 import type { PlatformPaths } from '../../platform/src/index.js';
 import { RequestPacer, RestObjectStore } from './rest.js';
 import { R2Error, R2HttpError, type Billing, type ObjectRecord, type ObjectStore } from './store.js';
@@ -117,6 +117,7 @@ export interface CloudflareConnectionOptions {
   readonly fetchImpl?: typeof fetch;
   readonly now?: () => number;
   readonly sleep?: (milliseconds: number) => Promise<void>;
+  readonly logger?: LogSink;
 }
 
 /**
@@ -133,6 +134,7 @@ export class CloudflareConnection {
   private readonly fetchImpl: typeof fetch;
   private readonly now: () => number;
   private readonly sleep: (milliseconds: number) => Promise<void>;
+  private readonly logger: LogSink | undefined;
   private readonly api: CloudflareApi;
   private readonly worker: BackupWorker;
   private readonly pacer = new RequestPacer();
@@ -154,6 +156,7 @@ export class CloudflareConnection {
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.now = options.now ?? Date.now;
     this.sleep = options.sleep ?? ((milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)));
+    this.logger = options.logger;
     this.api = new CloudflareApi({ accessToken: async () => await this.token(), fetchImpl: this.fetchImpl, now: this.now });
     this.worker = new BackupWorker({ api: this.api, fetchImpl: this.fetchImpl, now: this.now, sleep: this.sleep });
   }
@@ -640,6 +643,7 @@ export class CloudflareConnection {
           if (error instanceof CloudflareOAuthError && error.code === 'oauth_grant_revoked') {
             this.resetSession();
             await this.save({ ...(await this.load()), reconnectRequired: true, lastError: 'Cloudflare no longer accepts this sign-in. It was revoked or expired; connect again.' });
+            this.logger?.(logEvent('r2.cloudSignedOut', '[r2] Cloudflare sign-in expired or was revoked; reconnect to keep backing up', { provider: 'Cloudflare' }));
             throw new R2Error('cloudflare_reconnect_required', 'Cloudflare no longer accepts this sign-in. Reconnect to continue backing up.');
           }
           throw error;
