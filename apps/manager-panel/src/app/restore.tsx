@@ -28,13 +28,15 @@ export type RestoreSource =
 export interface Restore {
   /** Open the sheet that compares it with what is here and puts it in place. */
   readonly open: (source: RestoreSource) => void;
+  /** Swap back to the data the last change set aside. */
+  readonly undo: () => void;
   /** Ask for a ZIP and bring it in the same way. */
   readonly pickZip: () => void;
   /** Bring SillyTavern over from Termux; null where there is no Termux to read. */
   readonly pickTermux: (() => void) | null;
 }
 
-const nothing: Restore = { open: () => undefined, pickZip: () => undefined, pickTermux: null };
+const nothing: Restore = { open: () => undefined, undo: () => undefined, pickZip: () => undefined, pickTermux: null };
 const RestoreContext = createContext<Restore>(nothing);
 
 export function useRestore(): Restore {
@@ -120,11 +122,21 @@ export function RestoreHost({ children }: { children: ReactNode }) {
   const runUndo = useCallback(async () => {
     if (runningRef.current) return;
     runningRef.current = true;
+    setState({
+      kind: 'running',
+      progress: { title: t('restoring.undoing'), percent: 0, step: null, canCancel: false, canceling: false },
+    });
+    setSheetOpen(true);
     try {
       const started = await call<{ jobId?: string }>('POST', '/api/v1/backups/kept/restore');
       if (!started.jobId) { say(t('kit.failed')); return; }
       activeJobIdRef.current = started.jobId;
-      const finished = await follow(started.jobId);
+      const finished = await follow(started.jobId, (next) => {
+        if (!mountedRef.current) return;
+        setState((current) => current.kind === 'running'
+          ? { kind: 'running', progress: { ...current.progress, percent: next.progress, step: stepText(next) } }
+          : current);
+      });
       refreshAfterRestore();
       if (finished.state === 'succeeded') say(t('restoring.undone'));
       else if (finished.state === 'canceled') say(t('restoring.canceled'));
@@ -133,6 +145,7 @@ export function RestoreHost({ children }: { children: ReactNode }) {
     } finally {
       activeJobIdRef.current = null;
       runningRef.current = false;
+      if (mountedRef.current) { setState({ kind: 'idle' }); setSheetOpen(false); }
     }
   }, [call, follow, refreshAfterRestore, say, stepText, t]);
 
@@ -595,7 +608,7 @@ export function RestoreHost({ children }: { children: ReactNode }) {
     setSheetOpen(false);
   }, [csrfToken, state]);
 
-  const api = useMemo<Restore>(() => ({ open, pickZip, pickTermux }), [open, pickZip, pickTermux]);
+  const api = useMemo<Restore>(() => ({ open, undo: () => void runUndo(), pickZip, pickTermux }), [open, runUndo, pickZip, pickTermux]);
 
   return <RestoreContext.Provider value={api}>
     {children}

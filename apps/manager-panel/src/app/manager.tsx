@@ -203,7 +203,11 @@ export function ManagerHost({ csrfToken, fromApp, preferences, changePreferences
     }
   }, [call, fail, poll, refresh, t]);
 
-  const stepText = useCallback((work: Pick<Job, 'step' | 'stepCode' | 'stepParams'>) => translateStep(work.step, logCatalog(preferences.locale), work.stepCode, work.stepParams), [preferences.locale]);
+  const stepText = useCallback((work: Pick<Job, 'step' | 'stepCode' | 'stepParams'>) => {
+    const text = translateStep(work.step, logCatalog(preferences.locale), work.stepCode, work.stepParams);
+    // Sizes arrive already written, with a point; Vietnamese writes a comma.
+    return preferences.locale === 'vi' ? text.replace(/(\d)\.(\d+ [KMG]B)/gu, '$1,$2') : text;
+  }, [preferences.locale]);
 
   const manager = useMemo<Manager>(() => ({ t, fail, preferences, changePreferences, csrfToken, fromApp, signOut, status, archives, call, refresh, follow, stepText, held, want }),
     [t, fail, preferences, changePreferences, csrfToken, fromApp, signOut, status, archives, call, refresh, follow, stepText, held, want]);

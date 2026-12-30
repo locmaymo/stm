@@ -287,10 +287,10 @@ export function SettingsScreen({ go }: { go: (place: Place) => void }) {
             />
             : <Row t={t} label={t('settingsview.proxy')} hint={t('settingsview.proxyHint')} />}
           <div className="row">
-            <button type="button" disabled={!config} onClick={() => setYamlOpen(true)}><b>{yamlName}</b></button>
+            <button type="button" className="row-press" disabled={!config} onClick={() => setYamlOpen(true)}><b>{yamlName}</b></button>
             <Hint text={t('settingsview.yamlHint')} t={t} />
             <span className="grow" />
-            <button type="button" className="mu" disabled={!config} onClick={() => setYamlOpen(true)}>{t('settingsview.open')}</button>
+            <span className="mu">{t('settingsview.open')}</span>
           </div>
         </div>
       </section>

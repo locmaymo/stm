@@ -55,6 +55,9 @@
 .stm .card-pad { padding: 18px; display: flex; flex-direction: column; gap: 16px; }
 .stm .row { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 56px; padding: 8px 16px; }
 .stm .row-tall { min-height: 68px; }
+/* The whole row answers, not only the words in it; the "?" stays above. */
+.stm .row-press::after { content: ""; position: absolute; inset: 0; }
+.stm .row-press ~ .ask { z-index: 1; }
 .stm .rows > * + * { border-top: 1px solid var(--border); }
 .stm .notice { display: flex; align-items: center; gap: 12px; padding: 12px 12px 12px 16px; border-radius: 18px; }
 .stm .notice-bad { background: color-mix(in srgb, var(--destructive) 12%, var(--card)); border-color: var(--destructive); }

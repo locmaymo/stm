@@ -40,7 +40,7 @@ export function formatRelativeTime(iso: string, locale: LocaleCode, now = Date.n
   const elapsed = Math.max(0, now - at);
   const localeTag = locale === 'vi' ? 'vi-VN' : 'en-GB';
   const format = new Intl.RelativeTimeFormat(localeTag, { numeric: 'auto' });
-  if (elapsed < 60_000) return format.format(0, 'second');
+  if (elapsed < 60_000) return locale === 'vi' ? 'vừa xong' : 'just now';
   if (elapsed < 3_600_000) return format.format(-Math.max(1, Math.round(elapsed / 60_000)), 'minute');
   if (elapsed < 86_400_000) return format.format(-Math.max(1, Math.round(elapsed / 3_600_000)), 'hour');
   if (elapsed < 30 * 86_400_000) return format.format(-Math.max(1, Math.round(elapsed / 86_400_000)), 'day');

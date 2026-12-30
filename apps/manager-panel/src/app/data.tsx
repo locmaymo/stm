@@ -25,7 +25,7 @@ import { useRestore } from './restore.js';
 export function DataScreen() {
   const { t, fail, preferences, status, archives, call, refresh, follow } = useManager();
   const { connect, waiting } = useConnect();
-  const { open: openRestore, pickZip } = useRestore();
+  const { open: openRestore, undo, pickZip } = useRestore();
   const { say } = useTalk();
 
   const r2Data = useResource('r2');
@@ -48,7 +48,6 @@ export function DataScreen() {
   const [autoBusy, runAuto] = useAct();
   const [syncBusy, runSync] = useAct();
   const [zipBusy, runZip] = useAct();
-  const [undoBusy, runUndo] = useAct();
 
   // Check other devices once when opening the Data screen.
   useEffect(() => {
@@ -182,18 +181,6 @@ export function DataScreen() {
     });
   };
 
-  const undoKept = () => {
-    runUndo(async () => {
-      const started = await call<{ jobId?: string }>('POST', '/api/v1/backups/kept/restore');
-      if (started.jobId) {
-        const finished = await follow(started.jobId);
-        if (finished.state === 'canceled') return;
-      }
-      refresh('kept', 'summary', 'health', 'profiles');
-      say(t('dataview.undone'));
-    });
-  };
-
   const nf = useMemo(() => new Intl.NumberFormat(locale === 'vi' ? 'vi-VN' : 'en-GB'), [locale]);
   const visiblePoints = points.slice(0, shownCount);
   const showSavedSection = Boolean(kept) || points.length > 0;
@@ -308,7 +295,7 @@ export function DataScreen() {
                 when: formatKeptTime(kept.keptAt, locale, t),
               })}</b>
             </span>
-            <Button size="small" disabled={undoBusy} onClick={undoKept}>
+            <Button size="small" onClick={undo}>
               {kept.undone ? t('dataview.useAgain') : t('kit.undo')}
             </Button>
           </div> : null}

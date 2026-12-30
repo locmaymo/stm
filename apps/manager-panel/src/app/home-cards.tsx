@@ -85,7 +85,7 @@ function InstallNotice({ job, target, progress, stoppable, running }: {
     <div className="line">
       <b className="grow">{title}</b>
       {percent !== null ? <span className="mu nums">{percent}%</span> : null}
-      {stoppable ? <Button size="small" disabled={stopping} onClick={stop}>{t('homeview.stop')}</Button> : null}
+      {stoppable ? <Button size="small" disabled={stopping} onClick={stop}>{t('homeview.cancel')}</Button> : null}
     </div>
     <Bar percent={percent} />
     <p className="sm mu">{running ? t('homeview.stillUsable') : detail}</p>
@@ -119,7 +119,7 @@ function OperationNotice({ job }: { job: Job }) {
     <div className="line">
       <b className="grow">{stepText(job)}</b>
       {percent !== null ? <span className="mu nums">{percent}%</span> : null}
-      <Button size="small" disabled={stopping} onClick={stop}>{t('homeview.stop')}</Button>
+      <Button size="small" disabled={stopping} onClick={stop}>{t('homeview.cancel')}</Button>
     </div>
     <Bar percent={percent} />
   </div>;
@@ -249,7 +249,7 @@ function StmUpdateNotice({ release, onDismiss }: { release: ManagerRelease; onDi
       <div className="line">
         <b className="grow">{t('homeview.stmUpdateTitle', { version: release.version })}</b>
         {updateEvent.state === 'progress' ? (
-          <Button size="small" onClick={() => abort.current?.abort()}>{t('homeview.stop')}</Button>
+          <Button size="small" onClick={() => abort.current?.abort()}>{t('homeview.cancel')}</Button>
         ) : null}
       </div>
       <Bar percent={percent} />
