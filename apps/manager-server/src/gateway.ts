@@ -42,6 +42,9 @@ const LOGO_TTL_MS = 60_000;
 const MAX_LOGO_BYTES = 512 * 1024;
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const MAX_LOGIN_BODY_BYTES = 4 * 1024;
+/** What SillyTavern is asked about an extension carries at most an address and a name. */
+const MAX_EXTENSION_BODY_BYTES = 64 * 1024;
+const EXTENSION_PATH = /^\/api\/extensions\/(?:install|update|delete|version|branches|switch)$/u;
 /** A reply a page reports, with up to a thousand characters of it; or a push subscription. */
 const MAX_NOTIFY_BODY_BYTES = 16 * 1024;
 /** A SillyTavern page larger than this is passed through as it is, without the reply script. */
@@ -188,6 +191,12 @@ export interface AccessGatewayOptions {
   /** The helper over SillyTavern's list of prompts; see gateway-prompts.ts. */
   readonly promptTools?: boolean;
   /**
+   * Whether "for all users" means the only user there is, for this request
+   * about an extension; see `meansOwnFolder` in shared-extensions.ts. The name
+   * is null for one being installed. Without it such requests pass untouched.
+   */
+  readonly ownExtension?: (name: string | null) => Promise<boolean>;
+  /**
    * The manager's current run of SillyTavern, or null when there is none;
    * `ready` once it has answered. A page remembers the run that served it, and
    * a write from a page an older run served is refused; see `FRESH_SCRIPT` in
@@ -247,6 +256,7 @@ export class AccessGateway {
   private readonly tools: GatewayTools | null;
   private readonly replies: GatewayReplies | null;
   private readonly promptTools: boolean;
+  private readonly ownExtension: AccessGatewayOptions['ownExtension'];
   private readonly instance: () => { readonly id: string; readonly ready: boolean } | null;
   private readonly whyDown: () => Promise<GatewayDown>;
   /** Whether the access link has ever been turned on; see `AccessGatewayState.opened`. */
@@ -311,6 +321,7 @@ export class AccessGateway {
     this.tools = options.tools ?? null;
     this.replies = options.replies ?? null;
     this.promptTools = options.promptTools ?? false;
+    this.ownExtension = options.ownExtension;
     this.instance = options.instance ?? (() => null);
     this.whyDown = options.whyDown ?? (() => Promise.resolve({ state: 'starting' }));
     // `'self'` so the sign-in page can still be reached inside whatever frame
@@ -468,6 +479,7 @@ export class AccessGateway {
         response.end(JSON.stringify({ error: { code: 'stale_page', message: 'SillyTavern was started again since this page was loaded; load it again' } }));
         return;
       }
+      if (this.ownExtension && request.method === 'POST' && EXTENSION_PATH.test(pathname)) { void this.proxyExtension(request, response, text, this.ownExtension); return; }
       this.proxy(request, response, text);
       return;
     }
@@ -588,7 +600,30 @@ export class AccessGateway {
     return run !== null && run.ready && page !== run.id;
   }
 
-  private proxy(request: IncomingMessage, response: ServerResponse, text: GatewayText, attempt = 0): void {
+  /**
+   * Pass on a request about an extension, saying whose folder it is really in.
+   *
+   * SillyTavern asks "just for me" or "for all users", and most people press
+   * the second without knowing what it is. On a SillyTavern with one user it
+   * means the same thing, except that the extension lands where no backup
+   * looks. So it is installed in the user's folder from the start, and a page
+   * that still believes one of these to be everybody's can update or remove it.
+   */
+  private async proxyExtension(request: IncomingMessage, response: ServerResponse, text: GatewayText, own: NonNullable<AccessGatewayOptions['ownExtension']>): Promise<void> {
+    let body: string;
+    try { body = await readBody(request, MAX_EXTENSION_BODY_BYTES); }
+    catch { response.destroy(); return; }
+    try {
+      const asked: unknown = JSON.parse(body);
+      if (typeof asked === 'object' && asked !== null && 'global' in asked && asked.global === true) {
+        const name = 'extensionName' in asked && typeof asked.extensionName === 'string' ? asked.extensionName : null;
+        if (await own(requestPath(request).endsWith('/install') ? null : name ?? '')) body = JSON.stringify({ ...asked, global: false });
+      }
+    } catch { /* not ours to judge: SillyTavern answers it as it is */ }
+    this.proxy(request, response, text, 0, body);
+  }
+
+  private proxy(request: IncomingMessage, response: ServerResponse, text: GatewayText, attempt = 0, body: string | null = null): void {
     const method = (request.method ?? 'GET').toUpperCase();
     const bodyless = method === 'GET' || method === 'HEAD';
     // A page opened in the browser gets scripts of this door's, so it is asked for
@@ -596,6 +631,7 @@ export class AccessGateway {
     // answer that it has not changed would keep a copy without the script.
     const page = (this.replies !== null || this.promptTools) && method === 'GET' && opensDocument(request);
     const headers = forwardedHeaders(request);
+    if (body !== null) headers['content-length'] = String(Buffer.byteLength(body));
     if (page) for (const name of ['accept-encoding', 'if-none-match', 'if-modified-since']) delete headers[name];
     let answered = false;
     const hold = this.sseKeepAliveMs > 0 && isGenerationRequest(request)
@@ -658,6 +694,7 @@ export class AccessGateway {
     });
     response.on('close', () => { if (!response.writableEnded) upstream.destroy(); });
     if (bodyless) upstream.end();
+    else if (body !== null) upstream.end(body);
     else request.pipe(upstream);
   }
 

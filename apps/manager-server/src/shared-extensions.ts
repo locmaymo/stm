@@ -18,6 +18,10 @@ import { logEvent, type LogSink } from '../../../packages/contracts/src/index.js
  * finds it just the same: it serves both folders at one address and prefers
  * the user's when a name is in both. Nothing has to be explained or chosen.
  *
+ * Installed through the manager's own door it goes to the user's folder in the
+ * first place; see `meansOwnFolder`. Moving is for what was there before, or
+ * came another way.
+ *
  * Left alone: a SillyTavern with more than one user, for whom "all users"
  * means what it says, and an extension whose name the user already has.
  */
@@ -66,17 +70,36 @@ export async function adoptSharedExtensions(options: AdoptOptions): Promise<stri
 }
 
 /**
+ * Whether a request about an extension "for all users" is about the user's own
+ * folder: one being installed (`name` null) on a SillyTavern with one user, or
+ * one that is in that folder and not in the shared one.
+ */
+export async function meansOwnFolder(options: Pick<AdoptOptions, 'runtimePath' | 'userRoot'>, name: string | null): Promise<boolean> {
+  if (!await onlyUser(options.userRoot)) return false;
+  if (name === null) return true;
+  const folder = basename(name);
+  if (!folder || folder === '.' || folder === '..') return false;
+  return await present(join(options.userRoot, 'extensions', folder)) && !await present(join(options.runtimePath, 'public', 'scripts', 'extensions', 'third-party', folder));
+}
+
+/**
  * Whether this SillyTavern has one user, the one whose folder this is.
  *
  * SillyTavern keeps each user's data in a folder named after them and its own
- * bookkeeping in folders whose names start with an underscore.
+ * bookkeeping in folders whose names start with an underscore. It makes a
+ * `chats` folder for every user it knows, so a folder without one is something
+ * somebody put there, and does not make the extensions anybody else's.
  */
 async function onlyUser(userRoot: string): Promise<boolean> {
   const dataRoot = dirname(userRoot);
   try {
     const entries = await readdir(dataRoot, { withFileTypes: true });
     const users = entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith('_') && !entry.name.startsWith('.'));
-    return users.length === 1 && users[0]?.name === basename(userRoot);
+    if (!users.some((user) => user.name === basename(userRoot))) return false;
+    for (const user of users) {
+      if (user.name !== basename(userRoot) && await present(join(dataRoot, user.name, 'chats'))) return false;
+    }
+    return true;
   } catch {
     return false;
   }

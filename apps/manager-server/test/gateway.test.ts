@@ -53,9 +53,10 @@ async function startUpstream(handler?: (request: IncomingMessage, response: Serv
   };
 }
 
-async function startGateway(upstream: Upstream, options: { password?: string | null; passcode?: boolean; brandLogo?: () => Promise<string | null>; frameAncestors?: readonly string[]; sseKeepAliveMs?: number } = {}): Promise<{ gateway: AccessGateway; base: string }> {
+async function startGateway(upstream: Upstream, options: { password?: string | null; passcode?: boolean; brandLogo?: () => Promise<string | null>; frameAncestors?: readonly string[]; sseKeepAliveMs?: number; ownExtension?: (name: string | null) => Promise<boolean> } = {}): Promise<{ gateway: AccessGateway; base: string }> {
   const gateway = new AccessGateway({
     port: 0,
+    ...(options.ownExtension ? { ownExtension: options.ownExtension } : {}),
     targetPort: upstream.port,
     logger: () => undefined,
     ...(options.brandLogo ? { brandLogo: options.brandLogo } : {}),
@@ -496,6 +497,32 @@ test('a large body arrives whole, in both directions', async (t) => {
   assert.ok((received as Buffer).equals(sent), 'byte for byte on the way in');
   assert.equal(returned.length, sent.length);
   assert.ok(returned.equals(sent), 'and on the way back');
+});
+
+test('an extension asked for "for all users" goes to the only user there is', async (t) => {
+  const bodies: string[] = [];
+  const upstream = await startUpstream((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on('data', (chunk: Buffer) => chunks.push(chunk));
+    request.on('end', () => { bodies.push(Buffer.concat(chunks).toString('utf8')); response.writeHead(200).end('{}'); });
+  });
+  const asked: Array<string | null> = [];
+  const { gateway, base } = await startGateway(upstream, { ownExtension: async (name) => { asked.push(name); return name !== 'everybodys'; } });
+  t.after(async () => { await gateway.close(); await upstream.close(); });
+  const cookie = await signIn(base);
+  const send = async (path: string, body: string): Promise<string | undefined> => {
+    const response = await fetch(`${base}/api/extensions/${path}`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body });
+    assert.equal(response.status, 200);
+    return bodies.at(-1);
+  };
+
+  assert.equal(await send('install', '{"url":"https://git.example/tiện-ích","global":true,"branch":""}'), '{"url":"https://git.example/tiện-ích","global":false,"branch":""}');
+  assert.equal(await send('delete', '{"extensionName":"mine","global":true}'), '{"extensionName":"mine","global":false}');
+  assert.equal(await send('update', '{"extensionName":"everybodys","global":true}'), '{"extensionName":"everybodys","global":true}');
+  assert.deepEqual(asked, [null, 'mine', 'everybodys']);
+  // Nothing to decide about these, so they go through letter for letter.
+  for (const [path, body] of [['version', '{ "extensionName": "mine", "global": false }'], ['delete', 'not json'], ['move', '{"extensionName":"mine","source":"global","destination":"local"}']] as const) assert.equal(await send(path, body), body);
+  assert.equal(asked.length, 3);
 });
 
 test('a passcode door asks with a keypad and no password field at all', async (t) => {

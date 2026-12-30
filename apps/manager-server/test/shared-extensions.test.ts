@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, readdir, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { adoptSharedExtensions } from '../src/shared-extensions.js';
+import { adoptSharedExtensions, meansOwnFolder } from '../src/shared-extensions.js';
 
 const NOW = Date.parse('2026-11-28T08:00:00.000Z');
 
@@ -16,7 +16,7 @@ async function layout(users: readonly string[] = ['default-user']): Promise<{ ru
   const data = join(root, 'data');
   // SillyTavern's own bookkeeping sits beside the users and is not one.
   await mkdir(join(data, '_storage'), { recursive: true });
-  for (const user of users) await mkdir(join(data, user), { recursive: true });
+  for (const user of users) await mkdir(join(data, user, 'chats'), { recursive: true });
   return { runtimePath, userRoot: join(data, 'default-user'), shared };
 }
 
@@ -65,4 +65,27 @@ test('a runtime with no shared extensions folder is nothing to do', async () => 
   const root = await mkdtemp(join(tmpdir(), 'stm-shared-extensions-'));
   await mkdir(join(root, 'data', 'default-user'), { recursive: true });
   assert.deepEqual(await adoptSharedExtensions({ runtimePath: join(root, 'runtime'), userRoot: join(root, 'data', 'default-user') }), []);
+});
+
+test('a folder somebody put beside the user is not another user', async () => {
+  const { runtimePath, userRoot, shared } = await layout();
+  await mkdir(join(userRoot, '..', 'old copies'), { recursive: true });
+  await extension(shared, 'mine-really');
+  assert.deepEqual(await adoptSharedExtensions({ runtimePath, userRoot, now: () => NOW }), ['mine-really']);
+});
+
+test('"for all users" means the user’s own folder for one person, and what it says for several', async () => {
+  const one = await layout();
+  await extension(join(one.userRoot, 'extensions'), 'moved');
+  await extension(join(one.userRoot, 'extensions'), 'both');
+  await extension(one.shared, 'both');
+  assert.equal(await meansOwnFolder(one, null), true, 'one being installed');
+  assert.equal(await meansOwnFolder(one, 'moved'), true);
+  assert.equal(await meansOwnFolder(one, 'both'), false, 'the shared one is there to be removed');
+  assert.equal(await meansOwnFolder(one, 'neither'), false);
+  assert.equal(await meansOwnFolder(one, '..'), false);
+  const two = await layout(['default-user', 'alice']);
+  await extension(join(two.userRoot, 'extensions'), 'moved');
+  assert.equal(await meansOwnFolder(two, null), false);
+  assert.equal(await meansOwnFolder(two, 'moved'), false);
 });

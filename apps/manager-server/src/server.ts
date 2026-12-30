@@ -19,7 +19,7 @@ import { SystemStore } from './system.js';
 import { easesPolling, withholdsAddress, WorkerBudget } from './worker-budget.js';
 import { panelStaticRoot } from './bootstrap.js';
 import { ProcessSupervisor, runOf, type Pause } from './supervisor.js';
-import { adoptSharedExtensions } from './shared-extensions.js';
+import { adoptSharedExtensions, meansOwnFolder } from './shared-extensions.js';
 import { sillyTavernHeapMb } from './heap.js';
 import { AccessGateway } from './gateway.js';
 import { ACCESS_GATEWAY_PORT, checkSillyTavernPort, findFreePort, isPortFree, MANAGER_PORT, PortError, portWasDemanded, resolveAccessPort, resolveConsolePort, SILLYTAVERN_PORT, type ResolvedPort } from './ports.js';
@@ -562,6 +562,7 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
     // Searching, translating and reading the prompts of a preset, on
     // SillyTavern's own page; see gateway-prompts.ts.
     promptTools: true,
+    ownExtension: async (name) => prepared !== null && await meansOwnFolder({ runtimePath: prepared.runtimePath, userRoot: await backups.dataRoot(prepared.profile) }, name),
     // A character's reply, told to whoever subscribed from SillyTavern's own
     // page; see replies.ts. Called once requests arrive, like the tools.
     replies: {
@@ -2741,6 +2742,9 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
   if (pathname === '/api/v1/installations' && method === 'DELETE') {
     await supervisor.stop('uninstall');
     try {
+      // An extension still in the installation would go with it.
+      const profile = await profiles.getActive();
+      if (profile?.layout === 'data' && !isWaitingProfile(profile)) await backups.runExclusive(async () => { await adoptSharedExtensions({ runtimePath: profile.runtimePath, userRoot: await backups.dataRoot(profile), logger }); });
       await runtime.removeInstallations();
     } catch (error: unknown) {
       if (error instanceof RuntimeError) { sendError(response, 409, error.code, error.message); return; }
