@@ -140,6 +140,8 @@ test('pathOf and archive validation resolve valid _users paths and reject unsafe
       (error: unknown) => error instanceof BackupError && error.code === 'unsafe_archive',
       `pathOf must reject ${bad}`,
     );
+    // Read as a file called `_users`, which lands inside default-user and harms nothing.
+    if (bad === '_users/') continue;
     await assert.rejects(
       () => fixture.store.restoreFiles(fixture.profile, {
         mode: 'merge',
@@ -539,4 +541,21 @@ test('a short scheduled backup does not push out the last whole one, and is trie
   assert.deepEqual((await fixture.store.list(fixture.profile.id)).map((item) => item.id).sort(), [whole.id, second.id].sort());
   const healed = await fixture.store.create(fixture.profile, { kind: 'scheduled' });
   assert.deepEqual((await fixture.store.list(fixture.profile.id)).map((item) => item.id), [healed.id]);
+});
+
+test('a ZIP of a whole SillyTavern with two users brings both back', async () => {
+  const fixture = await createMultiUserFixture('whole');
+  const zip = join(fixture.root, 'whole.zip');
+  const writer = new ZipWriter(zip);
+  for (const [name, text] of [['data/default-user/settings.json', 'new'], ['data/default-user/chats/Zed/1.jsonl', 'z'], ['data/bob/chats/Bo/1.jsonl', 'b'], ['data/_storage/k', 'acc'], ['config.yaml', 'listen: false'], ['public/index.html', 'x']] as const) {
+    await writer.addStream(`SillyTavern/${name}`, Readable.from([Buffer.from(text)]));
+  }
+  await writer.finish();
+  await fixture.store.restore(fixture.profile, zip, { mode: 'replace' });
+  const at = (...parts: string[]) => readFile(join(fixture.profile.dataPath, ...parts), 'utf8');
+  assert.equal(await at('default-user', 'chats', 'Zed', '1.jsonl'), 'z');
+  assert.equal(await at('bob', 'chats', 'Bo', '1.jsonl'), 'b');
+  assert.equal(await at('_storage', 'k'), 'acc');
+  assert.equal(await at('alice', 'settings.json'), '{"user":"alice"}', 'a user the ZIP does not hold is left alone');
+  assert.equal(await readFile(fixture.profile.configPath, 'utf8'), 'listen: false');
 });

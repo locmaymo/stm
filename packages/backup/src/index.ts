@@ -12,8 +12,10 @@ import { BACKUP_KINDS, BACKUP_PURPOSES, backupKind, defaultBackupName, R2_CONNEC
 import { createIoLimiter, ioConcurrency, runPooled } from '../../platform/src/index.js';
 import type { PlatformPaths } from '../../platform/src/index.js';
 import { ACCOUNTS_HANDLE, describeContents, OTHER_USERS_PREFIX, parseOtherUserName } from './contents.js';
+import { CaseNameTracker, isCaseInsensitivePlatform, isConfigName, MAX_ARCHIVE_WRAPPER_DEPTH, normalizeSeparators, readArchiveShape, RECOGNIZED_DATA_NAMES } from './shape.js';
 
 export { ACCOUNTS_HANDLE, describeContents, OTHER_USERS_PREFIX, parseOtherUserName } from './contents.js';
+export { isConfigName, MAX_ARCHIVE_WRAPPER_DEPTH, normalizeSeparators, readArchiveShape, RECOGNIZED_DATA_NAMES };
 
 const BACKUP_STATE_FILE = 'backups.json';
 const BACKUP_SCHEMA_VERSION = 1 as const;
@@ -55,29 +57,6 @@ const DEFAULT_USER_HANDLE = 'default-user';
  * cookie secret breaks the process rather than restoring anything.
  */
 const PRESERVED_DATA_ROOT_NAMES = new Set(['_storage', '_cache', '_uploads', '_webpack', 'cookie-secret.txt']);
-/**
- * What a SillyTavern user directory holds, as SillyTavern itself names them.
- *
- * Used to decide whether an archive is a profile at all, and where inside it
- * the profile starts. The list is SillyTavern's own directory template plus
- * the files it keeps beside it, so a backup of any version lands on several of
- * these however old it is - and a zip of holiday photos lands on none.
- */
-const RECOGNIZED_DATA_NAMES = new Set([
-  'settings.json', 'secrets.json', 'content.log', 'stats.json',
-  'characters', 'chats', 'groups', 'group chats', 'worlds', 'backgrounds', 'themes', 'movingUI',
-  'User Avatars', 'user', 'thumbnails', 'extensions', 'assets', 'vectors', 'backups',
-  'instruct', 'context', 'sysprompt', 'reasoning', 'QuickReplies',
-  'NovelAI Settings', 'KoboldAI Settings', 'OpenAI Settings', 'TextGen Settings',
-]);
-/**
- * How many directories an archive may be wrapped in before it is not a profile.
- *
- * People hand the manager the folder they had rather than its contents:
- * `data/default-user/`, `SillyTavern/data/default-user/`, a `public/` from
- * before the data directory existed. Each of those is one honest layer.
- */
-const MAX_ARCHIVE_WRAPPER_DEPTH = 4;
 const OVERWRITE_ATTEMPTS = 4;
 const FILE_READ_RETRY_DELAYS_MS = [25, 50, 100];
 const READ_CHUNK_BYTES = 64 * 1024;
@@ -166,6 +145,11 @@ export interface RestoreOptions {
    * writes less the files it writes over. A throw stops the restore there.
    */
   readonly recheck?: (neededBytes: number) => Promise<void>;
+  /**
+   * Override whether case-only name collisions are disambiguated with ` (2)`.
+   * Defaults to true on case-insensitive platforms (`win32`, `darwin`).
+   */
+  readonly caseInsensitive?: boolean;
 }
 
 /** What a restore adds, before anything is written; see `BackupStore.estimate`. */
@@ -693,13 +677,6 @@ export class BackupStore {
     const target = join(this.paths.archives, `${id}.zip`);
     await mkdir(this.paths.archives, { recursive: true });
     await moveArchive(archivePath, target);
-    const contentNames: string[] = [];
-    for (const file of preview.files) {
-      const name = normalizeSeparators(file.name);
-      if (isConfigName(name)) contentNames.push(name);
-      else if (!preview.root) contentNames.push(name);
-      else if (name.startsWith(preview.root)) contentNames.push(name.slice(preview.root.length));
-    }
     const manifest: BackupManifest = {
       schemaVersion: BACKUP_SCHEMA_VERSION,
       id,
@@ -715,7 +692,7 @@ export class BackupStore {
       kind: options.kind ?? 'uploaded',
       ...(options.kind === 'r2' && !originalName?.trim() ? { autoNamed: true } : {}),
       ...(options.kind === 'r2' && options.remote ? { remote: options.remote } : {}),
-      contents: describeContents(contentNames),
+      contents: describeContents(preview.files.map((file) => file.name)),
     };
     await this.save([...await this.load(), manifest]);
     this.logger(logEvent('backup.imported', `[backup] imported ${manifest.name} (${manifest.fileCount} files)`, { name: manifest.name, files: manifest.fileCount }));
@@ -993,7 +970,7 @@ export class BackupStore {
   }
 
   private async restorePlanned<T extends EntryInfo>(profile: Profile, entries: readonly T[], options: RestoreOptions, write: (plan: readonly PlannedEntry<T>[]) => Promise<void>): Promise<RestorePreview> {
-    const preview = previewEntries(entries, profile.layout);
+    const preview = previewEntries(entries, profile.layout, options.caseInsensitive);
     // The one moment that cannot be undone, and the last place to ask. A
     // replace deletes what the archive does not mention, so an archive that is
     // not a profile does not restore a profile - it empties one.
@@ -1003,7 +980,7 @@ export class BackupStore {
     const dataPath = resolve(profile.dataPath);
     const dataDestination = await resolveProfileDataRoot(profile);
     const configPath = resolve(profile.configPath);
-    const everything = planEntries(entries, { dataDestination, dataPath, configPath });
+    const everything = planEntries(entries, { dataDestination, dataPath, configPath, ...(options.caseInsensitive !== undefined ? { caseInsensitive: options.caseInsensitive } : {}) });
     const plan = options.trim ? everything.filter((item) => !isJunk(backupRelativeName(dataDestination, dataPath, configPath, item.target))) : everything;
     if (plan.length < everything.length) this.logger(logEvent('backup.trimmedJunk', `[backup] leaving out ${everything.length - plan.length} file(s) SillyTavern can do without`, { count: everything.length - plan.length }));
     const keep = new Set(plan.map((item) => item.target));
@@ -1842,27 +1819,36 @@ async function collectTree(root: string, current: string, prefix: string, source
   }
 }
 
-function previewEntries(entries: readonly EntryInfo[], fallbackLayout: ProfileLayout): RestorePreview {
-  const files: BackupFilePreview[] = [];
-  let totalBytes = 0;
+function previewEntries(entries: readonly EntryInfo[], fallbackLayout: ProfileLayout, caseInsensitive = isCaseInsensitivePlatform()): RestorePreview {
   for (const entry of entries) {
     validateArchiveEntryName(entry.name);
     if (entry.symlink) throw new BackupError('unsafe_archive', `Symlink entry is not allowed: ${entry.name}`);
-    if (entry.directory) continue;
-    files.push({ name: entry.name, sizeBytes: entry.uncompressedSize });
-    totalBytes += entry.uncompressedSize;
   }
   const shape = readArchiveShape(entries);
-  // Read the way a restore plans it: inside the profile's folder, by its name there.
+  const files: BackupFilePreview[] = [];
+  let totalBytes = 0;
   const junk = { files: 0, bytes: 0 };
-  for (const file of files) {
-    const name = normalizeSeparators(file.name);
-    if (shape.prefix && !name.startsWith(shape.prefix)) continue;
-    const rel = name.slice(shape.prefix.length);
-    if (rel.startsWith(OTHER_USERS_PREFIX) && !parseOtherUserName(rel)) throw new BackupError('unsafe_archive', `Unsafe user archive path: ${file.name}`);
-    if (!isJunk(rel)) continue;
-    junk.files += 1;
-    junk.bytes += file.sizeBytes;
+  const tracker = new CaseNameTracker(caseInsensitive);
+  let hasConfig = false;
+  // Read the way a restore plans it: only what `shape.place` keeps, under the
+  // exact names `planEntries` writes.
+  for (const entry of entries) {
+    if (entry.directory) continue;
+    const placed = shape.place(entry.name);
+    if (!placed) continue;
+    if (isConfigName(placed)) {
+      if (hasConfig) throw new BackupError('unsafe_archive', `Duplicate archive entry: ${entry.name}`);
+      hasConfig = true;
+    }
+    const finalName = isConfigName(placed) ? placed : tracker.claim(placed);
+    if (!finalName) throw new BackupError('unsafe_archive', `Duplicate archive entry: ${entry.name}`);
+    if (finalName.startsWith(OTHER_USERS_PREFIX) && !parseOtherUserName(finalName)) throw new BackupError('unsafe_archive', `Unsafe user archive path: ${entry.name}`);
+    files.push({ name: finalName, sizeBytes: entry.uncompressedSize });
+    totalBytes += entry.uncompressedSize;
+    if (!isConfigName(finalName) && isJunk(finalName)) {
+      junk.files += 1;
+      junk.bytes += entry.uncompressedSize;
+    }
   }
   // An empty archive holds nothing to recognise and nothing to restore; it is
   // refused as the wrong file rather than described as an unusual profile.
@@ -1880,39 +1866,33 @@ interface PlanOptions {
   readonly dataDestination: string;
   readonly dataPath?: string;
   readonly configPath: string;
+  readonly caseInsensitive?: boolean;
 }
 
 /**
- * Resolve every archive entry to its final path.
+ * Resolve every archive entry to its final path using the same `shape.place`
+ * mapping that `previewEntries` displays.
  *
  * Doing this before any I/O means a hostile archive is rejected before a single
  * byte is written, and the write phase below is pure I/O it can run in parallel.
- *
- * Two archive layouts reach here. SillyTavern's own export holds the contents
- * of the user directory at the archive root, optionally beside a manager
- * `config.yaml`. Ours may wrap everything in `default-user/`, and because that
- * wrapper requires every entry to sit under it, such an archive never carries a
- * config at the root.
  */
 function planEntries<T extends EntryInfo>(entries: readonly T[], options: PlanOptions): PlannedEntry<T>[] {
-  const { prefix } = readArchiveShape(entries);
+  const shape = readArchiveShape(entries);
   const planned: PlannedEntry<T>[] = [];
+  const tracker = new CaseNameTracker(options.caseInsensitive ?? isCaseInsensitivePlatform());
   const taken = new Set<string>();
   for (const entry of entries) {
     if (entry.directory) continue;
     validateArchiveEntryName(entry.name);
-    const name = normalizeSeparators(entry.name);
-    // The config is the manager's, wherever the profile turned out to start.
-    // Anything outside the wrapper is another handle's user directory or
-    // SillyTavern's own running state, and neither belongs in this profile.
-    if (!isConfigName(name) && prefix && !name.startsWith(prefix)) continue;
-    const relative = isConfigName(name) ? name : prefix ? name.slice(prefix.length) : name;
-    if (!relative) continue;
-    const target = isConfigName(relative)
+    const placed = shape.place(entry.name);
+    if (!placed) continue;
+    const finalName = isConfigName(placed) ? placed : tracker.claim(placed);
+    if (!finalName) throw new BackupError('unsafe_archive', `Duplicate archive entry: ${entry.name}`);
+    const target = isConfigName(finalName)
       ? options.configPath
-      : relative.startsWith(OTHER_USERS_PREFIX)
-        ? otherUserPath(options.dataPath ?? options.dataDestination, relative)
-        : safePath(options.dataDestination, relative);
+      : finalName.startsWith(OTHER_USERS_PREFIX)
+        ? otherUserPath(options.dataPath ?? options.dataDestination, finalName)
+        : safePath(options.dataDestination, finalName);
     if (taken.has(target)) throw new BackupError('unsafe_archive', `Duplicate archive entry: ${entry.name}`);
     taken.add(target);
     planned.push({ entry, target });
@@ -2109,20 +2089,22 @@ async function writeEntry(archive: FileHandle, entry: ZipEntry, target: string):
   const dataOffset = entry.localOffset + 30 + local.readUInt16LE(26) + local.readUInt16LE(28);
   if (entry.compressedSize === 0) {
     if (entry.uncompressedSize !== 0) throw new BackupError('invalid_archive', `Archive entry size mismatch: ${entry.name}`);
+    if (entry.crc !== 0) throw new BackupError('invalid_archive', `Archive entry is damaged: ${entry.name}`);
     await writeFile(target, Buffer.alloc(0), { mode: 0o600 });
     return;
   }
   const source = readEntry(archive, dataOffset, entry.compressedSize, entry.name);
   const destination = createWriteStream(target, { mode: 0o600 });
-  const counter = new ByteCounter();
-  if (entry.compression === 0) await pipeline(source, counter, destination);
-  else if (entry.compression === 8) await pipeline(source, createInflateRaw(), counter, destination);
+  const guard = new SizeGuard(entry.uncompressedSize, entry.name);
+  if (entry.compression === 0) await pipeline(source, guard, destination);
+  else if (entry.compression === 8) await pipeline(source, createInflateRaw(), guard, destination);
   else {
     source.destroy();
     destination.destroy();
     throw new BackupError('unsupported_archive', `ZIP compression ${entry.compression} is not supported`);
   }
-  if (counter.bytes !== entry.uncompressedSize) throw new BackupError('invalid_archive', `Archive entry size mismatch: ${entry.name}`);
+  if (guard.bytes !== entry.uncompressedSize) throw new BackupError('invalid_archive', `Archive entry size mismatch: ${entry.name}`);
+  if (guard.crc !== entry.crc) throw new BackupError('invalid_archive', `Archive entry is damaged: ${entry.name}`);
 }
 
 /**
@@ -2268,10 +2250,12 @@ function parseDirectoryEntries(directory: Buffer, entryCount: number): ZipEntry[
     const commentLength = directory.readUInt16LE(offset + 32);
     let localOffset = directory.readUInt32LE(offset + 42);
     if (offset + 46 + nameLength + extraLength + commentLength > directory.length) throw new BackupError('invalid_archive', 'The ZIP central directory is corrupt');
-    const name = directory.subarray(offset + 46, offset + 46 + nameLength).toString(flags & 0x800 ? 'utf8' : 'utf8').replaceAll('\\', '/');
+    const nameBytes = directory.subarray(offset + 46, offset + 46 + nameLength);
+    const extraBytes = directory.subarray(offset + 46 + nameLength, offset + 46 + nameLength + extraLength);
+    const name = normalizeSeparators(decodeZipEntryName(nameBytes, extraBytes, flags));
     if (uncompressedSize === ZIP32_MAX || compressedSize === ZIP32_MAX || localOffset === ZIP32_MAX) {
       // The values too large for their fields, in the ZIP64 field, in order.
-      const wide = zip64Field(directory.subarray(offset + 46 + nameLength, offset + 46 + nameLength + extraLength));
+      const wide = zip64Field(extraBytes);
       const take = (): number => {
         const value = wide.shift();
         if (value === undefined) throw new BackupError('invalid_archive', `The ZIP64 sizes of ${name} are missing`);
@@ -2286,6 +2270,83 @@ function parseDirectoryEntries(directory: Buffer, entryCount: number): ZipEntry[
     offset += 46 + nameLength + extraLength + commentLength;
   }
   return entries;
+}
+
+const STRICT_UTF8 = new TextDecoder('utf-8', { fatal: true });
+/** IBM CP437 high-byte (0x80..0xFF) Unicode code points, used by ZIPs without the UTF-8 flag. */
+const CP437_HIGH: readonly number[] = [
+  0x00c7, 0x00fc, 0x00e9, 0x00e2, 0x00e4, 0x00e0, 0x00e5, 0x00e7,
+  0x00ea, 0x00eb, 0x00e8, 0x00ef, 0x00ee, 0x00ec, 0x00c4, 0x00c5,
+  0x00c9, 0x00e6, 0x00c6, 0x00f4, 0x00f6, 0x00f2, 0x00fb, 0x00f9,
+  0x00ff, 0x00d6, 0x00dc, 0x00a2, 0x00a3, 0x00a5, 0x20a7, 0x0192,
+  0x00e1, 0x00ed, 0x00f3, 0x00fa, 0x00f1, 0x00d1, 0x00aa, 0x00ba,
+  0x00bf, 0x2310, 0x00ac, 0x00bd, 0x00bc, 0x00a1, 0x00ab, 0x00bb,
+  0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x2561, 0x2562, 0x2556,
+  0x2555, 0x2563, 0x2551, 0x2557, 0x255d, 0x255c, 0x255b, 0x2510,
+  0x2514, 0x2534, 0x252c, 0x251c, 0x2500, 0x253c, 0x255e, 0x255f,
+  0x255a, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256c, 0x2567,
+  0x2568, 0x2564, 0x2565, 0x2559, 0x2558, 0x2552, 0x2553, 0x256b,
+  0x256a, 0x2518, 0x250c, 0x2588, 0x2584, 0x258c, 0x2590, 0x2580,
+  0x03b1, 0x00df, 0x0393, 0x03c0, 0x03a3, 0x03c3, 0x00b5, 0x03c4,
+  0x03a6, 0x0398, 0x03a9, 0x03b4, 0x221e, 0x03c6, 0x03b5, 0x2229,
+  0x2261, 0x00b1, 0x2265, 0x2264, 0x2320, 0x2321, 0x00f7, 0x2248,
+  0x00b0, 0x2219, 0x00b7, 0x221a, 0x207f, 0x00b2, 0x25a0, 0x00a0,
+];
+
+/**
+ * Decode a ZIP central-directory filename without throwing or emitting U+FFFD.
+ *
+ * When bit 11 (UTF-8) is unset, try strict UTF-8 first, then the Info-ZIP
+ * Unicode Path extra field (`0x7075`), and finally CP437. If `0x7075` carries
+ * a valid Unicode name whose CRC matches the raw name bytes, prefer it over a
+ * plain ASCII placeholder so non-ASCII Windows archives keep their true names.
+ */
+function decodeZipEntryName(nameBytes: Buffer, extra: Buffer, flags: number): string {
+  if ((flags & 0x800) !== 0) {
+    const utf8 = tryStrictUtf8(nameBytes);
+    if (utf8 !== null) return utf8;
+  }
+  const unicodePath = unicodePathField(extra, nameBytes);
+  if (unicodePath !== null) return unicodePath;
+  const utf8 = tryStrictUtf8(nameBytes);
+  if (utf8 !== null) return utf8;
+  return decodeCp437(nameBytes);
+}
+
+function tryStrictUtf8(bytes: Buffer): string | null {
+  try {
+    const decoded = STRICT_UTF8.decode(bytes);
+    return decoded.includes('\uFFFD') ? null : decoded;
+  } catch {
+    return null;
+  }
+}
+
+/** Read the Info-ZIP Unicode Path extra field (`0x7075`) if version and CRC match. */
+function unicodePathField(extra: Buffer, nameBytes: Buffer): string | null {
+  for (let at = 0; at + 4 <= extra.length;) {
+    const id = extra.readUInt16LE(at);
+    const size = extra.readUInt16LE(at + 2);
+    if (at + 4 + size > extra.length) break;
+    if (id === 0x7075 && size >= 5) {
+      const version = extra.readUInt8(at + 4);
+      const expectedCrc = extra.readUInt32LE(at + 5);
+      if (version === 1 && expectedCrc === (crc32(nameBytes) >>> 0)) {
+        const decoded = tryStrictUtf8(extra.subarray(at + 9, at + 4 + size));
+        if (decoded !== null) return decoded;
+      }
+    }
+    at += 4 + size;
+  }
+  return null;
+}
+
+function decodeCp437(bytes: Buffer): string {
+  let result = '';
+  for (const byte of bytes) {
+    result += String.fromCharCode(byte < 0x80 ? byte : CP437_HIGH[byte - 0x80]!);
+  }
+  return result;
 }
 
 /** The 64-bit values of an entry's ZIP64 extra field, or none. */
@@ -2765,57 +2826,6 @@ async function removeAll(paths: readonly string[]): Promise<void> {
       await rm(path, { force: true });
     }
   });
-}
-
-/** Archive names use forward slashes; a zip written on Windows may not have. */
-function normalizeSeparators(name: string): string {
-  return name.split('\\').join('/');
-}
-
-/** Whether this name is the manager's own config rather than one of the user's files. */
-function isConfigName(name: string): boolean {
-  return name === 'config.yaml' || name === 'config.yml';
-}
-
-/**
- * Where inside an archive the profile starts, and whether it is a profile.
- *
- * Only two shapes used to be read: the contents of the user directory at the
- * archive root, and everything wrapped in `default-user/`. Anything else was
- * restored as though it were the first, so a zip of the `data` directory - the
- * folder somebody would think to copy - put `default-user` and `_storage`
- * *inside* the user directory, and a zip of a `public/` tree from before the
- * data directory existed did the same with `public`. Both restored, both
- * reported success, and neither put a single chat back.
- *
- * So the wrappers are looked through instead: a layer holding everything is
- * the folder rather than its contents, and a `data/` holds the user's own
- * directory beside SillyTavern's running state, which is not the operator's to
- * restore. What is left has to look like a user directory, or this is not an
- * archive of one.
- */
-function readArchiveShape(entries: readonly EntryInfo[]): { prefix: string; recognized: boolean } {
-  // The manager's config sits beside the profile rather than inside it, so it
-  // says nothing about where the profile starts.
-  const names = entries.filter((entry) => !entry.directory).map((entry) => normalizeSeparators(entry.name)).filter((name) => !isConfigName(name));
-  let prefix = '';
-  for (let depth = 0; depth <= MAX_ARCHIVE_WRAPPER_DEPTH; depth += 1) {
-    const under = names.filter((name) => name.startsWith(prefix)).map((name) => name.slice(prefix.length)).filter(Boolean);
-    if (under.length === 0) break;
-    const top = [...new Set(under.map((name) => name.split('/')[0] ?? ''))];
-    if (top.some((name) => RECOGNIZED_DATA_NAMES.has(name))) return { prefix, recognized: true };
-    const directories = top.filter((name) => under.some((entry) => entry.startsWith(`${name}/`)));
-    // One directory holding everything is a wrapper. A data directory holds
-    // one user directory per handle, and the manager keeps one profile per
-    // handle, so `default-user` is the one meant.
-    const next = directories.length === 1 ? directories[0]
-      : directories.includes(DEFAULT_USER_HANDLE) ? DEFAULT_USER_HANDLE
-        : undefined;
-    if (next === undefined) break;
-    prefix = `${prefix}${next}/`;
-  }
-  // Nothing recognisable. Read it as it lies, for a reader who insists.
-  return { prefix: '', recognized: false };
 }
 
 async function exists(path: string): Promise<boolean> {
