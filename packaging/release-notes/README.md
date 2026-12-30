@@ -5,10 +5,9 @@ One file per version, named after it without the `v`: `1.2.0.md` for the tag
 above the changelog GitHub generates from pull request titles. A version with
 no file is released with the generated changelog alone.
 
-The console shows these notes on its "new version" card. Pull requests are
-written in English, so the file carries a Vietnamese section as well, and a
-console read in Vietnamese shows that instead. Without one it shows the
-English.
+Pull requests are written in English, so the file carries a Vietnamese section
+as well. The server's update API extracts both languages from the GitHub release
+body (falling back to English when no Vietnamese section is present).
 
 ## Format
 
@@ -35,5 +34,5 @@ Một đoạn ngắn về những gì thay đổi với người dùng.
 <!-- /stm:notes:vi -->
 ```
 
-The console shows about 1,200 characters of each language and links to the
-release page for the rest, so the most useful lines go first.
+The update parser keeps about 1,200 characters of each language, so the most
+useful lines go first.
