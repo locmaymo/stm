@@ -3785,7 +3785,6 @@ function installationWithJob(installation: Installation, job: Job | null): Insta
  */
 async function beginInstallation(deps: InstallationDeps, selector: VersionSelector, options: { readonly fresh?: boolean } = {}): Promise<{ installationId: string; job: Job }> {
   const { runtime, jobs, supervisor, profiles, backups, r2, system, paths, logger } = deps;
-  const previousProfile = await profiles.getActive();
   const previousInstallation = await runtime.getActiveInstallation();
   let queuedId = '';
   let installedBeside = false;
@@ -3830,10 +3829,14 @@ async function beginInstallation(deps: InstallationDeps, selector: VersionSelect
       if (stopping.signal.aborted) throw new RuntimeError(INSTALL_CANCELED, 'The installation was stopped');
       // Saver mode cannot spare a second copy of the profile; a waiting
       // profile has no version or data to guard.
-      if (previousProfile && !isWaitingProfile(previousProfile) && !backups.saving) {
+      //
+      // Asked for now, not when the install was: SillyTavern stays usable while
+      // the new version is built, and the profile may have been switched since.
+      const current = await profiles.getActive();
+      if (current && !isWaitingProfile(current) && !backups.saving) {
         await report(installedBeside ? 92 : 4, logEvent('install.safetyCopy', 'Copying your data before switching version'));
         try {
-          await backups.createSafetyCopy(previousProfile, { kind: 'before-switch', signal: stopping.signal });
+          await backups.createSafetyCopy(current, { kind: 'before-switch', signal: stopping.signal });
         } catch (error: unknown) {
           if (stopping.signal.aborted) throw new RuntimeError(INSTALL_CANCELED, 'The installation was stopped');
           throw error;
@@ -3873,9 +3876,9 @@ async function beginInstallation(deps: InstallationDeps, selector: VersionSelect
     jobs.disableCancel(queued.id);
     // A profile still waiting for its first installation is not a previous
     // one: this is the first install, and the recovery below is its due.
-    let activeProfile: Profile | null;
-    if (previousProfile && !isWaitingProfile(previousProfile)) {
-      activeProfile = await profiles.rebind(previousProfile.id, installation.id, installation.runtimePath);
+    let activeProfile = await profiles.getActive();
+    if (activeProfile && !isWaitingProfile(activeProfile)) {
+      activeProfile = await profiles.rebind(activeProfile.id, installation.id, installation.runtimePath);
     } else {
       // A first install on a machine that starts empty every time. If the
       // bucket holds what this machine used to have, it goes back now,

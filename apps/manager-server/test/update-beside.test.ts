@@ -957,3 +957,58 @@ test('reset removes installations when the runtime folder lives outside profiles
   assert.equal(reset.status, 200);
   assert.equal(removed, 1);
 });
+
+test('switching profile while the new version is being built copies and rebinds the profile in use at the end', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'stm-beside-switch-'));
+  const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
+  const newPath = `${paths.runtime}-2`;
+  await mkdir(paths.runtime, { recursive: true });
+  await mkdir(newPath, { recursive: true });
+  const oldInstall = makeInstallation('install-1', '1.0.0', paths.runtime);
+  const newInstall = makeInstallation('install-2', '2.0.0', newPath);
+  let active: Installation = oldInstall;
+  const built = deferred<void>();
+
+  const copied: string[] = [];
+  const backupStore = new BackupStore({ paths, logger: () => undefined });
+  const createSafetyCopy = backupStore.createSafetyCopy.bind(backupStore);
+  backupStore.createSafetyCopy = async (profile, options) => { copied.push(profile.id); return createSafetyCopy(profile, options); };
+
+  const runtime = {
+    paths,
+    listVersions: async () => [],
+    listInstallations: async () => [oldInstall, newInstall],
+    getActiveInstallation: async () => active,
+    getInstallation: async (id: string) => id === newInstall.id ? newInstall : oldInstall,
+    tidyInstallations: async () => undefined,
+    keepInstallation: async () => undefined,
+    handOverCompiled: async () => undefined,
+    queueInstall: (_selector: string, onProgress?: (progress: InstallationProgress) => void, takeOver?: (report: BeforeInstallReport) => Promise<void>, _signal?: AbortSignal, options?: InstallOptions) => ({
+      id: newInstall.id,
+      promise: (async (): Promise<Installation> => {
+        await options?.beside?.();
+        await built.promise;
+        await takeOver?.(async (progress, step) => { onProgress?.({ status: 'queued', progress, step }); });
+        active = newInstall;
+        return newInstall;
+      })(),
+    }),
+  } as unknown as RuntimeManager;
+
+  const h = await startHarness(t, { root, runtime, supervisor: createTrackingSupervisor({ initialStatus: 'running' }).supervisor, backupStore, diskSpace: async () => INSTALL_BESIDE_BYTES * 2, autoStart: false });
+  const before = await h.manager.profiles.getActive();
+  const other = await h.manager.profiles.create({ name: 'Other', installationId: oldInstall.id, runtimePath: oldInstall.runtimePath, layout: 'data' }, false);
+
+  const started = await fetch(`${h.base}/api/v1/installations`, { method: 'POST', headers: h.auth.headers, body: JSON.stringify({ version: '2.0.0' }) });
+  const { job } = await started.json() as { job: Job };
+  assert.equal((await fetch(`${h.base}/api/v1/profiles/${other.id}/activate`, { method: 'POST', headers: h.auth.headers })).status, 200);
+  built.resolve();
+  assert.equal((await waitForJob(h.base, h.auth.cookie, job.id)).state, 'succeeded');
+
+  assert.notEqual(before?.id, other.id);
+  assert.deepEqual(copied, [other.id]);
+  const after = await h.manager.profiles.getActive();
+  assert.equal(after?.id, other.id);
+  assert.equal(after?.installationId, newInstall.id);
+  assert.equal(after?.runtimePath, newPath);
+});
