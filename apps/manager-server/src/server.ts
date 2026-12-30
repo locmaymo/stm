@@ -2,11 +2,11 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
-import { hostname, networkInterfaces } from 'node:os';
+import { hostname } from 'node:os';
 import { createSocket } from 'node:dgram';
 import { extname, join, relative, resolve, sep } from 'node:path';
-import { applyQuery, BACKUP_PURPOSES, isLogEvent, availableUpdate, backupSearchText, backupSortValue, installationSearchText, installationSortValue, pageInfo, parseTableQuery, snapshotSearchText, snapshotSortValue, logEvent, logLineText, isConsoleStatusSection, KEEP_ONLINE_DEFAULT_MINUTES, OPERATION_JOB_KINDS, SETUP_STEPS, type AccessGatewayState, type AdminSession, type ApiErrorBody, type BackupHealth, type BackupManifest, type BackupPurpose, type ConfigUpdateInput, type ConsoleStatus, type ConsoleStatusSection, type HealthResponse, type Installation, type Job, type JobKind, type JobState, type KeptData, type LogEntry, type LogEvent, type LogLine, type LogPage, type LogSink, type LogSourceFilter, type LegalReview, type ManagerPorts, type ManagerUpdateStatus, type OnlineState, type PortSettings, type Profile, type ProfileLayout, type RestorePreview, type SetupChecklistState, type SetupStatus, type SetupStep, type StartupSettings, type TunnelState, type VersionSelector } from '../../../packages/contracts/src/index.js';
-import { getPlatformPaths, onNetworkStorage, PROFILE_STORE_DIR, storageDurability, storageMedium, storageReport, workedFromLocalDisk, type PlatformPaths } from '../../../packages/platform/src/index.js';
+import { applyQuery, BACKUP_PURPOSES, isLogEvent, availableUpdate, backupSearchText, backupSortValue, installationSearchText, installationSortValue, pageInfo, parseTableQuery, runsOnAndroid, snapshotSearchText, snapshotSortValue, logEvent, logLineText, isConsoleStatusSection, KEEP_ONLINE_DEFAULT_MINUTES, OPERATION_JOB_KINDS, SETUP_STEPS, type AccessGatewayState, type AdminSession, type ApiErrorBody, type BackupHealth, type BackupManifest, type BackupPurpose, type ConfigUpdateInput, type ConsoleStatus, type ConsoleStatusSection, type DataSummary, type HealthResponse, type Installation, type Job, type JobKind, type JobState, type KeptData, type LogEntry, type LogEvent, type LogLine, type LogPage, type LogSink, type LogSourceFilter, type LegalReview, type ManagerPorts, type ManagerUpdateStatus, type OnlineState, type PortSettings, type Profile, type ProfileLayout, type RestorePreview, type SetupChecklistState, type SetupStatus, type SetupStep, type StartupSettings, type TunnelState, type VersionSelector } from '../../../packages/contracts/src/index.js';
+import { findTailscaleAddress, getPlatformPaths, onNetworkStorage, PROFILE_STORE_DIR, readNetworkInterfaces, storageDurability, storageMedium, storageReport, workedFromLocalDisk, type NetworkInterfaceMap, type PlatformPaths } from '../../../packages/platform/src/index.js';
 import { INSTALL_CANCELED, RuntimeError, RuntimeManager, type InstallationProgress } from '../../../packages/sillytavern-runtime/src/index.js';
 import { hashPassword, MIN_PASSWORD_LENGTH, validatePasscode, validatePassword, verifyPassword } from './password.js';
 import { isLoopbackAddress, RateLimiter } from './rate-limit.js';
@@ -33,6 +33,7 @@ import { CloudflareConnection, GoogleConnection, R2Error, R2Manager, type R2Snap
 import { CloudflareApiError, CloudflareOAuthError, CloudflareRateLimitError, DEFAULT_SCOPES, PROXY_WORKER_TARGETS, ProxyWorkerManager, type ProxyWorkerTarget } from '../../../packages/cloudflare/src/index.js';
 import { BackupScheduler, syncProfileToR2 } from './r2-scheduler.js';
 import { backupHealth } from './backup-health.js';
+import { DataSummaryCache } from './data-summary.js';
 import { fetchSnapshotToLibrary, filterDeviceFiles, findDeviceForSnapshot, isProfileEmpty, recoverProfileFromR2, restoreSnapshotInPlace } from './r2-restore.js';
 import { TransferMeter } from './progress.js';
 import { MetricsStore } from './metrics.js';
@@ -121,11 +122,13 @@ const PROTECTED_PATHS = new Set([
   '/api/v1/profiles',
   '/api/v1/backups',
   '/api/v1/backups/health',
+  '/api/v1/data/summary',
   '/api/v1/config',
   '/api/v1/config/port',
   '/api/v1/access/security',
   '/api/v1/access/password',
   '/api/v1/access/network',
+  '/api/v1/access/tailscale',
   '/api/v1/access/sessions',
   '/api/v1/access/embed-session',
   '/api/v1/access/links',
@@ -235,6 +238,12 @@ export interface ManagerServerOptions {
   readonly saver?: SaverMode;
   /** Overridable so tests can simulate free disk space without touching the host. */
   readonly diskSpace?: (path: string) => Promise<number | null>;
+  /** Overridable so tests can inject fake network interfaces without touching the host. */
+  readonly networkInterfaces?: () => NetworkInterfaceMap;
+  /** How often Tailscale and LAN interface addresses are re-checked (ms). */
+  readonly tailscaleRefreshMs?: number;
+  /** How long `/api/v1/data/summary` caches a profile walk (ms). */
+  readonly dataSummaryTtlMs?: number;
   /**
    * Called when a launcher that knows STM_SHUTDOWN_TOKEN asks to shut down.
    *
@@ -1155,6 +1164,40 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
    * anyone who asks for it to be left alone.
    */
   const autoInstall = !testRuntime && env.STM_AUTO_INSTALL !== '0';
+  const dataSummary = new DataSummaryCache({
+    ...(options.dataSummaryTtlMs !== undefined ? { ttlMs: options.dataSummaryTtlMs } : {}),
+  });
+  jobs.onFinish((job) => {
+    if (job.kind === 'restore' || job.kind === 'r2Fetch' || job.kind === 'installation') dataSummary.invalidate();
+  });
+  const readInterfaces = options.networkInterfaces ?? readNetworkInterfaces;
+  const android = runsOnAndroid(paths.platform);
+  const networkRefreshMs = options.tailscaleRefreshMs ?? NETWORK_HOST_TTL_MS;
+  let networkHostSeen: { readonly at: number; readonly host: string | null } | null = null;
+  let tailscaleHost: string | null = null;
+  let tailscaleCheckedAt = 0;
+  const refreshTailscale = async (force = false): Promise<string | null> => {
+    const now = Date.now();
+    if (!force && tailscaleCheckedAt > 0 && now - tailscaleCheckedAt < networkRefreshMs) {
+      return tailscaleHost;
+    }
+    tailscaleCheckedAt = now;
+    tailscaleHost = findTailscaleAddress(readInterfaces(), { android });
+    await gateway.setTailscaleHost(tailscaleHost);
+    return tailscaleHost;
+  };
+  const decorateConfig = async (document: Awaited<ReturnType<ConfigStore['read']>>): Promise<Awaited<ReturnType<ConfigStore['read']>>> => {
+    const host = await networkHost(readInterfaces);
+    return host ? { ...document, networkHost: host } : document;
+  };
+  const decorateSecurity = async (state: AccessGatewayState, refresh = false): Promise<AccessGatewayState> => {
+    await refreshTailscale(refresh);
+    const now = Date.now();
+    if (!networkHostSeen || now - networkHostSeen.at >= networkRefreshMs) {
+      networkHostSeen = { at: now, host: (await networkHost(readInterfaces)) ?? null };
+    }
+    return { ...state, networkHost: networkHostSeen.host, tailscale: gateway.getTailscale() };
+  };
   const startedAt = Date.now();
   const server = createServer((request, response) => {
     void handleRequest({
@@ -1207,6 +1250,10 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
       saver,
       diskSpace: options.diskSpace,
       readBackupHealth,
+      dataSummary,
+      decorateConfig,
+      decorateSecurity,
+      refreshTailscale,
       shutdownToken,
       autoInstall,
       onShutdownRequest: options.onShutdownRequest,
@@ -1269,7 +1316,16 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
   // address is the same one every time and a saved bookmark keeps working.
   gateway.setPassword(persisted.accessPasswordHash, persisted.accessPasscode);
   gateway.setOpened(persisted.accessLinkOpened);
-  await gateway.start(persisted.accessLanEnabled);
+  tailscaleCheckedAt = Date.now();
+  tailscaleHost = findTailscaleAddress(readInterfaces(), { android });
+  await gateway.start(persisted.accessLanEnabled, {
+    enabled: persisted.accessTailscaleEnabled && persisted.accessPasswordHash !== null,
+    host: tailscaleHost,
+  });
+  const tailscaleWatch = setInterval(() => {
+    void refreshTailscale(true).catch(() => undefined);
+  }, networkRefreshMs);
+  tailscaleWatch.unref();
   // The tunnel publishes the gateway, not SillyTavern, so it can come back as
   // soon as the gateway is listening - it does not have to wait for SillyTavern
   // and it does not go away again when SillyTavern is restarted.
@@ -1324,7 +1380,10 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
       // Before the config is written and before SillyTavern is started, so what
       // comes back is what gets configured and started rather than something
       // laid over a profile already in use.
-      if (activeProfile) await recoverEmptyProfile(() => Promise.resolve(activeProfile), r2, backups, jobs, metrics.filePath);
+      if (activeProfile) {
+        await recoverEmptyProfile(() => Promise.resolve(activeProfile), r2, backups, jobs, metrics.filePath);
+        dataSummary.invalidate();
+      }
       // Reading it first turns a missing config into the handled error below
       // rather than a fault during startup.
       const currentConfig = activeProfile ? await config.read(activeProfile, readyInstallation) : null;
@@ -1376,7 +1435,7 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
     online,
     // The meter closes first, so the part of today that has just been spent is
     // written down before the transport looks for finished days.
-    close: async () => { clearInterval(changeLook); clearInterval(keptSweep); await sendBeforeClosing(); online.close(); notificationRules.close(); replyNotifier.close(); announcements?.close(); await activity.close(); await telemetry.close(); await scheduler.close(); await tunnel.close(); await managerTunnel.close(); await gateway.close(); await supervisor.close(); await backups.settle(); await profiles.close(); await closeServer(server); },
+    close: async () => { clearInterval(tailscaleWatch); clearInterval(changeLook); clearInterval(keptSweep); await sendBeforeClosing(); online.close(); notificationRules.close(); replyNotifier.close(); announcements?.close(); await activity.close(); await telemetry.close(); await scheduler.close(); await tunnel.close(); await managerTunnel.close(); await gateway.close(); await supervisor.close(); await backups.settle(); await profiles.close(); await closeServer(server); },
   };
 }
 
@@ -1440,6 +1499,10 @@ async function handleRequest(options: {
   readonly saver: SaverMode;
   readonly diskSpace: ((path: string) => Promise<number | null>) | undefined;
   readonly readBackupHealth: () => Promise<BackupHealth>;
+  readonly dataSummary: DataSummaryCache;
+  readonly decorateConfig: (document: Awaited<ReturnType<ConfigStore['read']>>) => Promise<Awaited<ReturnType<ConfigStore['read']>>>;
+  readonly decorateSecurity: (state: AccessGatewayState, refresh?: boolean) => Promise<AccessGatewayState>;
+  readonly refreshTailscale: (force?: boolean) => Promise<string | null>;
   readonly shutdownToken: string | null;
   /**
    * Whether the manager may install SillyTavern by itself on a first run.
@@ -1452,7 +1515,7 @@ async function handleRequest(options: {
   readonly onShutdownRequest: (() => void) | undefined;
   readonly onPushRequest: () => void;
 }): Promise<void> {
-  const { request, response, store, sessions, rateLimiter, handoffs, appToken, isManagerExposed, startedAt, publicOrigins, proxiedOrigin, ports, staticRoot, platform, logger, runtime, jobs, supervisor, tunnel, managerTunnel, earlyLink, gateway, profiles, backups, r2, cloudflare, google, metrics, activity, config, system, releases, online, notifications, push, proxy, publishProxies, budget, saver, diskSpace: measureDisk, readBackupHealth, shutdownToken, autoInstall, onShutdownRequest, onPushRequest } = options;
+  const { request, response, store, sessions, rateLimiter, handoffs, appToken, isManagerExposed, startedAt, publicOrigins, proxiedOrigin, ports, staticRoot, platform, logger, runtime, jobs, supervisor, tunnel, managerTunnel, earlyLink, gateway, profiles, backups, r2, cloudflare, google, metrics, activity, config, system, releases, online, notifications, push, proxy, publishProxies, budget, saver, diskSpace: measureDisk, readBackupHealth, dataSummary, decorateConfig, decorateSecurity, refreshTailscale, shutdownToken, autoInstall, onShutdownRequest, onPushRequest } = options;
   // Whether the browser's side of this connection is HTTPS, which is not the
   // same question as whether ours is: a hosted console is reached over HTTPS
   // that a proxy terminates before us, and only the proxy's own header says so.
@@ -1685,7 +1748,7 @@ async function handleRequest(options: {
     const session = requireSession(context, sessions);
     if (!session) return;
     if (!requireCsrf(context, session.csrfToken)) return;
-    await handleReset(context, { store, sessions, jobs, supervisor, tunnel, managerTunnel, gateway, runtime, profiles, backups, online, logger, secureCookies });
+    await handleReset(context, { store, sessions, jobs, supervisor, tunnel, managerTunnel, gateway, runtime, profiles, backups, online, dataSummary, logger, secureCookies });
     return;
   }
 
@@ -1755,7 +1818,7 @@ async function handleRequest(options: {
     if (method !== 'GET' && !requireCsrf(context, session.csrfToken)) {
       return;
     }
-    await handleRuntimeRequest(context, session, appToken !== null, isManagerExposed, store, runtime, jobs, supervisor, tunnel, managerTunnel, gateway, profiles, backups, r2, cloudflare, metrics, activity, config, system, online, proxy, publishProxies, budget, logger, handoffs, saver, sessions, notifications, push, google, readBackupHealth, measureDisk);
+    await handleRuntimeRequest(context, session, appToken !== null, isManagerExposed, store, runtime, jobs, supervisor, tunnel, managerTunnel, gateway, profiles, backups, r2, cloudflare, metrics, activity, config, system, online, proxy, publishProxies, budget, logger, handoffs, saver, sessions, notifications, push, google, readBackupHealth, dataSummary, decorateConfig, decorateSecurity, refreshTailscale, measureDisk);
     return;
   }
 
@@ -1774,6 +1837,7 @@ interface ResetDeps {
   readonly profiles: ProfileStore;
   readonly backups: BackupStore;
   readonly online: OnlineKeeper;
+  readonly dataSummary: DataSummaryCache;
   readonly logger: LogSink;
   readonly secureCookies: boolean;
 }
@@ -1985,7 +2049,7 @@ async function currentSillyTavernVersion(runtime: RuntimeManager): Promise<strin
 
 async function handleReset(context: RequestContext, deps: ResetDeps): Promise<void> {
   const { request, response } = context;
-  const { store, sessions, jobs, supervisor, tunnel, managerTunnel, gateway, runtime, profiles, backups, online, logger, secureCookies } = deps;
+  const { store, sessions, jobs, supervisor, tunnel, managerTunnel, gateway, runtime, profiles, backups, online, dataSummary, logger, secureCookies } = deps;
   const body = await readJson(request);
   const password = isRecord(body) && typeof body.password === 'string' ? body.password : '';
   const persisted = await store.getPersisted();
@@ -2030,6 +2094,8 @@ async function handleReset(context: RequestContext, deps: ResetDeps): Promise<vo
   gateway.setOpened(false);
   gateway.signOutEveryone();
   await gateway.setLan(false);
+  await gateway.setTailscale(false);
+  dataSummary.invalidate();
   // Back to what a manager nobody has touched does, along with everything
   // else: the file that said otherwise has just been deleted, and a keeper
   // still holding the old answer would disagree with the state it is in.
@@ -2091,7 +2157,7 @@ async function adoptRestoredPort(deps: PortAdoptionDeps, port: number): Promise<
   }
 }
 
-async function handleRuntimeRequest(context: RequestContext, session: AdminSession, isApp: boolean, isManagerExposed: () => boolean, store: StateStore, runtime: RuntimeManager, jobs: JobStore, supervisor: ProcessSupervisor, tunnel: TunnelManager, managerTunnel: TunnelManager, gateway: AccessGateway, profiles: ProfileStore, backups: BackupStore, r2: R2Manager, cloudflare: CloudflareConnection | null, metrics: MetricsStore, activity: ActivityMeter, config: ConfigStore, system: SystemStore, online: OnlineKeeper, proxy: ProxyWorkerManager | null, publishProxies: () => void, budget: WorkerBudget, logger: LogSink, handoffs: HandoffStore, saver: SaverMode, sessions: SessionStore, notifications: NotificationCenter, push: WebPush, google: GoogleConnection | null, readBackupHealth: () => Promise<BackupHealth>, measureDisk?: (path: string) => Promise<number | null>): Promise<void> {
+async function handleRuntimeRequest(context: RequestContext, session: AdminSession, isApp: boolean, isManagerExposed: () => boolean, store: StateStore, runtime: RuntimeManager, jobs: JobStore, supervisor: ProcessSupervisor, tunnel: TunnelManager, managerTunnel: TunnelManager, gateway: AccessGateway, profiles: ProfileStore, backups: BackupStore, r2: R2Manager, cloudflare: CloudflareConnection | null, metrics: MetricsStore, activity: ActivityMeter, config: ConfigStore, system: SystemStore, online: OnlineKeeper, proxy: ProxyWorkerManager | null, publishProxies: () => void, budget: WorkerBudget, logger: LogSink, handoffs: HandoffStore, saver: SaverMode, sessions: SessionStore, notifications: NotificationCenter, push: WebPush, google: GoogleConnection | null, readBackupHealth: () => Promise<BackupHealth>, dataSummary: DataSummaryCache, decorateConfig: (document: Awaited<ReturnType<ConfigStore['read']>>) => Promise<Awaited<ReturnType<ConfigStore['read']>>>, decorateSecurity: (state: AccessGatewayState, refresh?: boolean) => Promise<AccessGatewayState>, refreshTailscale: (force?: boolean) => Promise<string | null>, measureDisk?: (path: string) => Promise<number | null>): Promise<void> {
   const { pathname, ports, request, response, searchParams } = context;
   const method = request.method ?? 'GET';
   const adoptSillyTavernPort = (port: number): Promise<void> =>
@@ -2320,6 +2386,18 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
     sendJson(response, 200, await decorateSecurity(await gateway.setLan(body.lan)));
     return;
   }
+  if (pathname === '/api/v1/access/tailscale' && method === 'PUT') {
+    const body = await readJson(request);
+    if (!isRecord(body) || typeof body.enabled !== 'boolean') { sendError(response, 400, 'invalid_input', 'Tailscale access must be on or off'); return; }
+    if (body.enabled && !gateway.getState().passwordConfigured) {
+      sendError(response, 409, 'public_access_password_required', 'Set the SillyTavern password before enabling Tailscale access');
+      return;
+    }
+    await store.setAccessTailscale(body.enabled);
+    const tsHost = await refreshTailscale(true);
+    sendJson(response, 200, await decorateSecurity(await gateway.setTailscale(body.enabled, tsHost)));
+    return;
+  }
   if (pathname === '/api/v1/r2' && method === 'GET') {
     // This used to list the bucket to show how many objects were in it. With
     // nine thousand of them that is ten charged listings for every load of the
@@ -2436,7 +2514,7 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
     });
     const restored = await store.getPersisted();
     gateway.setPassword(restored.accessPasswordHash, restored.accessPasscode);
-    const security = await gateway.setLan(restored.accessLanEnabled);
+    const security = await decorateSecurity(await gateway.setLan(restored.accessLanEnabled));
     offerWatch(r2).forget();
     sendJson(response, 200, { ...result, security });
     return;
@@ -2800,6 +2878,7 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
       const pause = await supervisor.pause('profileSwitch');
       try {
         const activated = await profiles.rebind(profile.id, activeInstallation.id, activeInstallation.runtimePath);
+        dataSummary.invalidate();
         const process = await pause.resume({ evenAfterCrash: true });
         sendJson(response, 200, { profile: activated, process, safetySnapshot: null });
       } catch (error: unknown) {
@@ -2818,6 +2897,7 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
       // as starting SillyTavern twice; the one in use has nothing to prove.
       if ((await runtime.getActiveInstallation())?.id !== installation.id) await runtime.activateInstallation(installation.id);
       const activated = await profiles.activate(profile.id);
+      dataSummary.invalidate();
       const process = await pause.resume({ evenAfterCrash: true });
       sendJson(response, 200, { profile: activated, process, safetySnapshot: null });
     } catch (error: unknown) {
@@ -2848,6 +2928,12 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
   }
   if (pathname === '/api/v1/backups/health' && method === 'GET') {
     sendJson(response, 200, await readBackupHealth());
+    return;
+  }
+  if (pathname === '/api/v1/data/summary' && method === 'GET') {
+    const profile = profiles.filling ? null : await profiles.getActive();
+    const summary: DataSummary = await dataSummary.get(profile, (active) => backups.summarize(active));
+    sendJson(response, 200, { summary });
     return;
   }
   if (pathname === '/api/v1/backups/schedule' && method === 'GET') {
@@ -2994,6 +3080,7 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
       if (!libraryPath) { sendError(response, 500, 'backup_archive_missing', 'The uploaded archive could not be stored'); return; }
       const force = headerValue(request.headers['x-restore-force']) === 'yes';
       const result = await restoreWithProcess({ profile, backups, archivePath: libraryPath, backupId: imported.manifest.id, mode, ...(force ? { force: true } : {}), supervisor, logger: (line) => jobs.append('backup', line), safetyNet: saverSafetyNet(profile, backups, r2, runtime, (line) => jobs.append('backup', line)) });
+      dataSummary.invalidate();
       sendJson(response, 200, result);
     } finally {
       if (!retained) await backups.removeTemporary(archivePath);
@@ -3024,7 +3111,7 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
       supervisor,
       onProgress: (progress, step) => jobs.updateOperation(job.id, progress, step),
       swappingStep: logEvent('job.undoing', 'Putting the earlier data back'),
-    }, async (stop) => { await stop(); await backups.exchangeKept(profile); })
+    }, async (stop) => { await stop(); await backups.exchangeKept(profile); dataSummary.invalidate(); })
       .then(() => jobs.finishOperation(job.id, 'succeeded', null))
       .catch((error: unknown) => jobs.finishOperation(job.id, 'failed', error instanceof Error ? error.message : 'Undo failed', restoreFailure(error)))
       .finally(release);
@@ -4841,39 +4928,17 @@ function parseConfigUpdateInput(value: unknown): ConfigUpdateInput {
   return { settings: input as NonNullable<ConfigUpdateInput['settings']> };
 }
 
-async function decorateConfig(document: Awaited<ReturnType<ConfigStore['read']>>): Promise<Awaited<ReturnType<ConfigStore['read']>>> {
-  const host = await networkHost();
-  return host ? { ...document, networkHost: host } : document;
-}
-
 /**
  * How long an answer about this machine's network address is reused.
  *
- * The gateway state below rides on the console's polling clock, and asking
- * the operating system which interface it would leave by opens a socket each
- * time. A laptop carried to another Wi-Fi is on the old answer for at most
- * this long, which is shorter than the walk between two rooms.
+ * The gateway state rides on the console's polling clock, and asking the
+ * operating system which interface it would leave by opens a socket each time.
+ * A laptop carried to another Wi-Fi or reconnecting Tailscale is on the old
+ * answer for at most this long, which is shorter than the walk between two rooms.
  */
 const NETWORK_HOST_TTL_MS = 15_000;
-let networkHostSeen: { readonly at: number; readonly host: string | null } | null = null;
 
-/**
- * The gateway's state, and where its door can be reached from the network.
- *
- * The console shows that address beside the local network switch and hides
- * the switch entirely without one. It cannot read it off the configuration
- * document, which carries the same address: that document does not exist
- * until SillyTavern is installed, and the switch is on screen before then -
- * so on a machine with a perfectly good Wi-Fi the switch would be refused for
- * the whole of the first visit.
- */
-async function decorateSecurity(state: AccessGatewayState): Promise<AccessGatewayState> {
-  const now = Date.now();
-  if (!networkHostSeen || now - networkHostSeen.at >= NETWORK_HOST_TTL_MS) {
-    networkHostSeen = { at: now, host: (await networkHost()) ?? null };
-  }
-  return { ...state, networkHost: networkHostSeen.host };
-}
+export { findTailscaleAddress };
 
 /**
  * This machine's address on the network around it, or nothing when it has none.
@@ -4882,8 +4947,8 @@ async function decorateSecurity(state: AccessGatewayState): Promise<AccessGatewa
  * asks for it too, and the two must not disagree about which of several
  * adapters is the real one.
  */
-export async function networkHost(): Promise<string | undefined> {
-  return preferredNetworkHost(Object.values(networkInterfaces()).flatMap((entries) => entries ?? []), await routedAddress());
+export async function networkHost(readInterfaces: () => NetworkInterfaceMap = readNetworkInterfaces): Promise<string | undefined> {
+  return preferredNetworkHost(Object.values(readInterfaces()).flatMap((entries) => entries ?? []), await routedAddress());
 }
 
 /**

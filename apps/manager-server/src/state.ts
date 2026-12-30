@@ -45,6 +45,8 @@ export interface PersistedManagerState {
   readonly accessPasscode: boolean;
   /** Whether that gateway binds to the local network or to this machine only. */
   readonly accessLanEnabled: boolean;
+  /** Whether that gateway also answers over this machine's Tailscale address. */
+  readonly accessTailscaleEnabled: boolean;
   /**
    * Which port SillyTavern is started on.
    *
@@ -257,6 +259,7 @@ export class StateStore {
       accessPasswordHash: null,
       accessPasscode: false,
       accessLanEnabled: false,
+      accessTailscaleEnabled: false,
       sillyTavernPort: SILLYTAVERN_PORT,
       setupAcceptedAt: null,
       termsVersion: TERMS_VERSION,
@@ -554,6 +557,19 @@ export class StateStore {
     await this.adminWriteQueue;
   }
 
+  public async setAccessTailscale(enabled: boolean): Promise<void> {
+    const operation = async (): Promise<void> => {
+      const state = await this.load();
+      if (state.accessTailscaleEnabled === enabled) return;
+      const updated: PersistedManagerState = { ...state, accessTailscaleEnabled: enabled, updatedAt: this.now().toISOString() };
+      await this.write(updated);
+      this.state = updated;
+    };
+    const previous = this.adminWriteQueue;
+    this.adminWriteQueue = previous.then(operation, operation);
+    await this.adminWriteQueue;
+  }
+
   /**
    * The password chosen on the first-run screen, for a manager nobody owns.
    *
@@ -827,6 +843,7 @@ export class StateStore {
     // missing one means the same as its default rather than a broken file.
     const accessPasswordHash = isNullableString(input.accessPasswordHash) ? input.accessPasswordHash : null;
     const accessLanEnabled = input.accessLanEnabled === true;
+    const accessTailscaleEnabled = input.accessTailscaleEnabled === true;
     // Absent in a file written before passcodes existed, which is exactly the
     // case that has to keep its password field.
     const accessPasscode = input.accessPasscode === true;
@@ -879,6 +896,7 @@ export class StateStore {
       accessPasswordHash,
       accessPasscode,
       accessLanEnabled,
+      accessTailscaleEnabled,
       sillyTavernPort,
       setupAcceptedAt: input.setupAcceptedAt,
       termsVersion: input.termsVersion as string,
