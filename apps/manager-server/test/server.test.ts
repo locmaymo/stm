@@ -242,7 +242,7 @@ test('the console trusts its own fixed address, and signs in through it', async 
 async function signIn(base: string, password = 'correct horse battery staple'): Promise<{ cookie: string; csrfToken: string }> {
   const status = await (await fetch(`${base}/api/v1/setup/status`)).json() as { setupRequired: boolean };
   const response = status.setupRequired
-    ? await fetch(`${base}/api/v1/setup/password`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password, termsAccepted: true, telemetryAccepted: true }) })
+    ? await fetch(`${base}/api/v1/setup/password`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password, termsAccepted: true }) })
     : await fetch(`${base}/api/v1/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password }) });
   assert.equal(response.ok, true, `signing in answered ${response.status}`);
   const body = await response.json() as { session: { csrfToken: string } };
@@ -285,7 +285,7 @@ test('setup, login, CSRF, health, and logout work on the manager port', async (t
   const setup = await fetch(`${base}/api/v1/setup/password`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ password: 'correct horse battery staple', termsAccepted: true, telemetryAccepted: true }),
+    body: JSON.stringify({ password: 'correct horse battery staple', termsAccepted: true }),
   });
   assert.equal(setup.status, 201);
   const setupBody = await setup.json() as { session: { csrfToken: string } };
@@ -2233,9 +2233,9 @@ test('a revision of the terms nobody here has seen is asked about once', async (
   assert.ok(after.acknowledgedAt);
 
   // Written down rather than remembered, so the next start does not ask again.
-  const stored = JSON.parse(await readFile(join(manager.store.paths.state, 'manager-state.json'), 'utf8')) as { termsVersion: string; telemetryNoticeVersion: string; noticeAcknowledgedAt: string | null; setupAcceptedAt: string };
+  const stored = JSON.parse(await readFile(join(manager.store.paths.state, 'manager-state.json'), 'utf8')) as { termsVersion: string; telemetryNoticeVersion?: string; noticeAcknowledgedAt: string | null; setupAcceptedAt: string };
   assert.equal(stored.termsVersion, LEGAL_META.effective);
-  assert.equal(stored.telemetryNoticeVersion, LEGAL_META.effective);
+  assert.equal(stored.telemetryNoticeVersion, undefined);
   assert.ok(stored.noticeAcknowledgedAt);
   // The day this installation was set up is not the day it read a revision.
   assert.equal(stored.setupAcceptedAt, '2025-01-05T09:00:00.000Z');
@@ -2471,25 +2471,23 @@ test("a manager that cannot see its Worker usage keeps handing out fixed address
   assert.equal(status.easePolling, undefined);
 });
 
-test('the bell is behind the sign-in, carried on the console clock, and marked read', async (t) => {
+test('removed bell notification routes answer 404 while web push stays behind sign-in', async (t) => {
   const manager = await createServer({ bootstrapPassword: 'correct horse battery staple' });
   t.after(() => manager.close());
   const base = serverUrl(manager);
-  assert.equal((await fetch(`${base}/api/v1/notifications`)).status, 401);
+  assert.equal((await fetch(`${base}/api/v1/push`)).status, 401);
   const auth = await signIn(base);
   const headers = { cookie: auth.cookie };
 
-  const empty = await (await fetch(`${base}/api/v1/status`, { headers })).json() as ConsoleStatus;
-  assert.deepEqual(empty.notifications, { unread: 0, latestId: null });
-  assert.deepEqual(await (await fetch(`${base}/api/v1/notifications?locale=vi`, { headers })).json(), { items: [], unread: 0 });
+  const status = await (await fetch(`${base}/api/v1/status`, { headers })).json() as Record<string, unknown>;
+  assert.equal('notifications' in status, false);
+  assert.equal((await fetch(`${base}/api/v1/notifications`, { headers })).status, 404);
+  assert.equal((await fetch(`${base}/api/v1/notifications/read`, { method: 'POST', headers: { ...headers, 'content-type': 'application/json', 'x-csrf-token': auth.csrfToken }, body: '{}' })).status, 404);
+  assert.equal((await fetch(`${base}/api/v1/notifications`, { method: 'DELETE', headers: { ...headers, 'x-csrf-token': auth.csrfToken } })).status, 404);
 
-  // Marking read, and clearing, change the bell, so they need the CSRF token.
-  const unguarded = await fetch(`${base}/api/v1/notifications/read`, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: '{}' });
-  assert.equal(unguarded.status, 403);
-  const read = await fetch(`${base}/api/v1/notifications/read`, { method: 'POST', headers: { ...headers, 'content-type': 'application/json', 'x-csrf-token': auth.csrfToken }, body: '{}' });
-  assert.deepEqual(await read.json(), { unread: 0, latestId: null });
-  const cleared = await fetch(`${base}/api/v1/notifications`, { method: 'DELETE', headers: { ...headers, 'x-csrf-token': auth.csrfToken } });
-  assert.equal(cleared.status, 200);
+  const pushState = await (await fetch(`${base}/api/v1/push`, { headers })).json() as { publicKey: string; subscribed: boolean };
+  assert.ok(pushState.publicKey.length > 0);
+  assert.equal(pushState.subscribed, false);
 });
 
 test('backup health requires sign-in, is not swallowed by /backups/:id, and reflects schedule changes', async (t) => {

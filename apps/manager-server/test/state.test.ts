@@ -62,9 +62,10 @@ test('a legacy state file owned by a cloud account with no password requires res
   assert.equal(loaded.needsReset, true);
   assert.equal(await store.saveFirstAdminPassword(hashPassword('stranger-pass')), false);
 
-  // Legacy owner keys are dropped when rewritten, while needsReset stays true.
+  // Legacy owner and telemetry keys are dropped when rewritten, while needsReset stays true.
   const raw = await readFile(join(paths.state, 'manager-state.json'), 'utf8');
   assert.equal(raw.includes('ownerAccountId'), false);
+  assert.equal(raw.includes('telemetryNoticeVersion'), false);
   const reloaded = await new StateStore({ paths }).load();
   assert.equal(reloaded.needsReset, true);
 });

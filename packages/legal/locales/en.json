@@ -20,8 +20,7 @@
       "Backups can now go to Google Drive. The Privacy Notice gains a section on what the manager reads from your Google account, what passes through the project's token service on the way to Google, and how to take it all back.",
       "Notifications can now tell your phone or computer that a character replied, with the first words of the reply unless you hide them. The Privacy Notice says what they carry and who delivers them.",
       "The sign-in relay now also serves Google, and forwards on its own only to addresses on your own machine or network. Everywhere else it asks first.",
-      "A Cloudflare or Google account can now open the manager. Which account may do so is recorded on your machine and sent nowhere.",
-      "The daily report now says whether cloud backups go to Google Drive, and counts what is stored there with what is stored in R2."
+      "A Cloudflare or Google account can now open the manager. Which account may do so is recorded on your machine and sent nowhere."
     ]
   },
   "documents": {
@@ -91,19 +90,11 @@
             "Restoring replaces data. The manager takes a safety snapshot first and previews an archive before writing, but choosing the right archive and the right mode is your responsibility."
           ]
         },
-        "telemetry": {
-          "heading": "Usage telemetry",
-          "body": [
-            "The software sends the project a small, allowlisted summary of how much it is used: the platform, the application version, and for each model request the provider, model, endpoint hostname, token counts, status and duration.",
-            "It never sends prompts, chats, model responses, API keys, file names, file paths, IP addresses or URL query strings. This is how a free project learns which platforms, versions and providers to keep working.",
-            "Accepting these terms includes accepting that summary. The Privacy Notice sets out the complete list of what is and is not sent, and how to switch the sending off."
-          ]
-        },
         "availability": {
           "heading": "Availability, updates and endings",
           "body": [
             "The software is published as it is, when it is published. There is no release schedule, no support commitment, no service level, and no guarantee that a version will keep working, that a feature will be kept, or that the project will continue at all.",
-            "The project's website, the sign-in relay, the Google token service and the telemetry receiver are conveniences. They may change, move or be withdrawn without notice. An installation keeps working without them, with two exceptions. Signing in to Cloudflare through the project's OAuth client needs the relay, and you may register your own client and run your own relay, as the repository documents. Google Drive backups need the relay to connect and the token service to keep going; if either is withdrawn, backups to Drive stop, and the copies already in your Drive stay yours."
+            "The project's website, the sign-in relay and the Google token service are conveniences. They may change, move or be withdrawn without notice. An installation keeps working without them, with two exceptions. Signing in to Cloudflare through the project's OAuth client needs the relay, and you may register your own client and run your own relay, as the repository documents. Google Drive backups need the relay to connect and the token service to keep going; if either is withdrawn, backups to Drive stop, and the copies already in your Drive stay yours."
           ]
         },
         "licence": {
@@ -210,13 +201,13 @@
     "privacy": {
       "title": "Privacy Notice",
       "short": "Privacy",
-      "summary": "There is no account with this project and no copy of your data held by it. One small usage summary is sent, and you can switch it off.",
+      "summary": "There is no account with this project, no telemetry, and no copy of your data held by it.",
       "sections": {
         "summary": {
           "heading": "The short version",
           "body": [
             "There is no account with this project, and no copy of your data held by it. Chats, characters, prompts, settings, backups and API keys stay on machines you control, and in cloud storage of your own if you connect it.",
-            "The software sends the project one thing of its own accord: a small, allowlisted usage summary, described below, which contains nothing you wrote and nothing that identifies you. If you connect Google Drive, your Google sign-in tokens also pass through the project's token service on their way to Google, and are not kept."
+            "The software sends nothing to the project on its own. If you connect Google Drive, your Google sign-in tokens pass through the project's token service on their way to Google, and are not kept."
           ]
         },
         "local": {
@@ -228,17 +219,6 @@
             "Moving a SillyTavern from Termux into the Android app reads its folder through Android's own file picker, only after you allow it, and copies it on the phone. Nothing of it leaves the device."
           ]
         },
-        "sent": {
-          "heading": "What is sent to the project",
-          "body": [
-            "Once per installation: a random installation identifier, generated on your machine and connected to nothing else.",
-            "With each batch: the platform (Windows, Linux, Termux, the Android app, Docker, a hosted workspace or unknown) and the application version.",
-            "For each model request SillyTavern makes: the timestamp, provider name, completion API format, model name, endpoint hostname, whether streaming was used, the maximum token setting, input, output and total token counts, cache read and write tokens, reasoning tokens, the HTTP status, and the duration in milliseconds.",
-            "Once for each finished day: how long the manager ran, how long SillyTavern ran under it, how long the console was open and in view, how many times the manager started, whether cloud backups were off, set up with R2 keys, set up through a Cloudflare sign-in, or sent to Google Drive, and three sizes in bytes: the SillyTavern data in the profile in use, the backups kept on the machine, and what the manager has stored in R2 or Google Drive. No bucket name, account or file is included.",
-            "A few times a day the manager also asks the project for announcements to show in its notifications. That request carries the platform and the application version and nothing else: no installation identifier and nothing about you.",
-            "That is the complete list. The allowlist is in the source code, under packages/instrumentation and packages/telemetry, and you can read it."
-          ]
-        },
         "never": {
           "heading": "What is never sent",
           "body": [
@@ -246,14 +226,6 @@
             "API keys, authorization headers, cookies, session tokens and passwords.",
             "File names, file paths, folder contents, backup archives and anything inside them.",
             "IP addresses, URL query strings, the host names of your own machines, user names, e-mail addresses, and anything else that identifies you."
-          ]
-        },
-        "howsent": {
-          "heading": "How it is sent, and how to stop it",
-          "body": [
-            "Events are appended to a local outbox file and sent asynchronously, signed with a key belonging to that installation. A receiver that is down never blocks SillyTavern; the outbox is trimmed and its entries expire after 90 days.",
-            "To stop the sending completely, set STM_TELEMETRY_ENDPOINT to an empty value in your .env file or environment and restart the manager. Nothing leaves the machine after that.",
-            "It is free software: you can also read the collection code, change it, and run your own build."
           ]
         },
         "cloudflare": {
@@ -304,8 +276,8 @@
         "rights": {
           "heading": "Your choices and your rights",
           "body": [
-            "Because the project holds no personal data about you, there is usually nothing to access, correct, export or erase. If you believe an installation identifier or a telemetry record relates to you, write to the issue tracker and it will be deleted.",
-            "You can switch telemetry off with the setting above, disconnect Cloudflare or Google Drive at any time, turn notifications off in each browser, and delete the data folder to remove everything the software ever wrote."
+            "Because the project holds no personal data about you, there is nothing for the project to access, correct, export or erase.",
+            "You can disconnect Cloudflare or Google Drive at any time, turn notifications off in each browser, and delete the data folder to remove everything the software ever wrote."
           ]
         },
         "changes": {

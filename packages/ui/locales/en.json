@@ -908,7 +908,6 @@
       "stoppedTailscale": "SillyTavern Tailscale access on {host}:{port} is closed",
       "tailscaleFailed": "SillyTavern Tailscale access could not listen on {host}:{port}: {reason}",
       "stopped": "SillyTavern access is closed",
-      "toolBackup": "A backup ({target}) was started from SillyTavern’s tools window",
       "failed": "{reason}",
       "signedIn": "Signed in from {address}",
       "rejected": "Refused a sign-in from {address}",
@@ -943,12 +942,6 @@
     }
   },
   "notify": {
-    "title": "Notifications",
-    "open": "Notifications",
-    "empty": "Nothing new",
-    "clear": "Clear",
-    "push": "Notifications on this device",
-    "bubbles": "Chat bubbles",
     "jobs": {
       "backup": "The backup",
       "restore": "The restore",
@@ -1036,10 +1029,6 @@
     "cloudQuota": {
       "title": "The cloud backup is near its limit",
       "body": "{percent}% of this month's {what} is used."
-    },
-    "broadcast": {
-      "title": "News from SillyTavern Manager",
-      "body": ""
     },
     "reply": {
       "named": "{name} replied.",
