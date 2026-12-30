@@ -44,7 +44,6 @@ export function runtimeStatusView(options: {
   readonly installed: boolean;
   readonly installingNow: boolean;
   readonly installFailed: boolean;
-  readonly paused: boolean;
 }): { readonly tone: StatusTone; readonly stateKey: MessageKey } {
   if (options.process.status === 'running') {
     return { tone: 'online', stateKey: 'console.stateRunning' };
@@ -63,9 +62,6 @@ export function runtimeStatusView(options: {
   }
   if (options.process.status === 'error') {
     return { tone: 'attention', stateKey: 'console.stateError' };
-  }
-  if (options.paused) {
-    return { tone: 'offline', stateKey: 'console.statePaused' };
   }
   if (options.installed) {
     return { tone: 'offline', stateKey: 'console.stateStopped' };
