@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { BackupError, BackupStore, isJunk } from '../../../packages/backup/src/index.js';
 import type { Profile } from '../../../packages/contracts/src/index.js';
 import { getPlatformPaths } from '../../../packages/platform/src/index.js';
-import { capacityOf, checkFits, decideTrim, memoryGuard, RESTORE_FLOOR_BYTES, RESTORE_RESERVE_BYTES, roomCheck, type Headroom } from '../src/headroom.js';
+import { capacityOf, checkFits, decideTrim, memoryGuard, RESTORE_FLOOR_BYTES, RESTORE_RESERVE_BYTES, roomBeside, roomCheck, type Headroom } from '../src/headroom.js';
 
 const MB = 1_000_000;
 
@@ -142,4 +142,48 @@ test('with the old files gone the room is measured again, and a restore it does 
   await target.store.restore(target.profile, archivePath, { mode: 'replace', recheck: settling });
   assert.equal((await readFile(join(target.dataRoot, 'chats', 'new.jsonl'))).length, 3 * MB);
   assert.equal(later, 3);
+});
+
+test('roomBeside checks incoming bytes plus reserve, drops kept data once if tight, and lets estimate errors surface', async () => {
+  const profile = { id: 'p1', name: 'Main', dataPath: '/tmp/p1/data', layout: 'data' } as Profile;
+  const fakeBackups = (options: { incomingBytes?: number; estimateError?: Error; kept?: boolean; dropResult?: boolean }) => {
+    let drops = 0;
+    const store = {
+      estimate: async () => {
+        if (options.estimateError) throw options.estimateError;
+        return { incomingBytes: options.incomingBytes ?? 100 * MB, junkBytes: 0, junkFiles: 0, freedBytes: 0 };
+      },
+      kept: async () => options.kept ? { profileId: 'p1', keptAt: new Date().toISOString(), fileCount: 1, sizeBytes: 50 * MB, undone: false } : null,
+      dropKept: async () => { drops += 1; return options.dropResult ?? Boolean(options.kept); },
+    } as unknown as BackupStore;
+    return { store, drops: () => drops };
+  };
+
+  // Enough room on disk and unknown disk space (null) both allow staging beside.
+  assert.equal(await roomBeside(fakeBackups({ incomingBytes: 100 * MB }).store, profile, { archivePath: '/a.zip' }, 'replace', async () => RESTORE_RESERVE_BYTES + 100 * MB), true);
+  assert.equal(await roomBeside(fakeBackups({ incomingBytes: 100 * MB }).store, profile, { archivePath: '/a.zip' }, 'replace', async () => null), true);
+
+  // Too tight with nothing kept returns false without calling dropKept.
+  const noKept = fakeBackups({ incomingBytes: 100 * MB, kept: false });
+  assert.equal(await roomBeside(noKept.store, profile, { archivePath: '/a.zip' }, 'replace', async () => RESTORE_RESERVE_BYTES + 50 * MB), false);
+  assert.equal(noKept.drops(), 0);
+
+  // Too tight with kept data drops kept once and re-measures; succeeds once space frees up.
+  const freed = fakeBackups({ incomingBytes: 100 * MB, kept: true });
+  let reads = 0;
+  const grows = async () => { reads += 1; return reads === 1 ? RESTORE_RESERVE_BYTES + 50 * MB : RESTORE_RESERVE_BYTES + 120 * MB; };
+  assert.equal(await roomBeside(freed.store, profile, { archivePath: '/a.zip' }, 'replace', grows), true);
+  assert.equal(freed.drops(), 1);
+  assert.equal(reads, 2);
+
+  // Still too tight after dropping kept returns false.
+  const stillTight = fakeBackups({ incomingBytes: 100 * MB, kept: true });
+  let tightReads = 0;
+  assert.equal(await roomBeside(stillTight.store, profile, { archivePath: '/a.zip' }, 'replace', async () => { tightReads += 1; return RESTORE_RESERVE_BYTES + 50 * MB; }), false);
+  assert.equal(stillTight.drops(), 1);
+  assert.equal(tightReads, 2);
+
+  // Estimate failure is never swallowed into a false fallback.
+  const broken = fakeBackups({ estimateError: new BackupError('invalid_archive', 'corrupt zip') });
+  await assert.rejects(() => roomBeside(broken.store, profile, { archivePath: '/bad.zip' }, 'replace', async () => RESTORE_RESERVE_BYTES + 500 * MB), (error: unknown) => error instanceof BackupError && error.code === 'invalid_archive');
 });

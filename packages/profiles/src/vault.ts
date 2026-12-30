@@ -311,8 +311,15 @@ export class ProfileVault {
     // SillyTavern goes on writing while this packs; a file it deletes under
     // the packer fails the pack, and the next attempt does not meet it.
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      try { bytes = await packTree(this.local, join(this.durable, file), format); failure = undefined; break; }
-      catch (error: unknown) { failure = error; }
+      try {
+        const files = await hasTransientProfileDirs(this.local) && current.size > 0 ? [...current.keys()] : undefined;
+        bytes = await packTree(this.local, join(this.durable, file), format, files);
+        failure = undefined;
+        break;
+      } catch (error: unknown) {
+        failure = error;
+        current = await scan(this.local);
+      }
     }
     if (failure !== undefined) throw failure;
     const sourceBytes = [...current.values()].reduce((sum, stamp) => sum + stamp.size, 0);
@@ -405,16 +412,35 @@ export class ProfileVault {
   }
 }
 
+/** Swap staging, kept data and trash directories at `<local>/<profileId>/` stay local. */
+function isTransientProfileDir(name: string): boolean {
+  return name === '.stm-next' || name === '.stm-kept' || name.startsWith('.stm-trash-');
+}
+
+/** Whether any profile directory directly holds a transient swap directory to exclude from a base pack. */
+async function hasTransientProfileDirs(root: string): Promise<boolean> {
+  let profiles;
+  try { profiles = await readdir(root, { withFileTypes: true }); } catch { return false; }
+  for (const profile of profiles) {
+    if (!profile.isDirectory()) continue;
+    let children;
+    try { children = await readdir(join(root, profile.name), { withFileTypes: true }); } catch { continue; }
+    if (children.some((child) => child.isDirectory() && isTransientProfileDir(child.name))) return true;
+  }
+  return false;
+}
+
 /** Every regular file under `root`, by its path relative to it with forward slashes. */
 async function scan(root: string): Promise<Map<string, Stamp>> {
   const found = new Map<string, Stamp>();
-  const walk = async (directory: string, prefix: string): Promise<void> => {
+  const walk = async (directory: string, prefix: string, depth: number): Promise<void> => {
     let entries;
     try { entries = await readdir(directory, { withFileTypes: true }); } catch { return; }
     for (const entry of entries) {
+      if (depth === 1 && entry.isDirectory() && isTransientProfileDir(entry.name)) continue;
       const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
       const absolute = join(directory, entry.name);
-      if (entry.isDirectory()) await walk(absolute, relative);
+      if (entry.isDirectory()) await walk(absolute, relative, depth + 1);
       else if (entry.isFile()) {
         try {
           const details = await lstat(absolute);
@@ -423,7 +449,7 @@ async function scan(root: string): Promise<Map<string, Stamp>> {
       }
     }
   };
-  await walk(root, '');
+  await walk(root, '', 0);
   return found;
 }
 

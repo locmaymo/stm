@@ -5,7 +5,7 @@ import { createReadStream } from 'node:fs';
 import { hostname, networkInterfaces } from 'node:os';
 import { createSocket } from 'node:dgram';
 import { extname, join, relative, resolve, sep } from 'node:path';
-import { applyQuery, BACKUP_PURPOSES, isLogEvent, availableUpdate, backupSearchText, backupSortValue, installationSearchText, installationSortValue, pageInfo, parseTableQuery, snapshotSearchText, snapshotSortValue, logEvent, logLineText, isConsoleStatusSection, KEEP_ONLINE_DEFAULT_MINUTES, OPERATION_JOB_KINDS, SETUP_STEPS, type AccessGatewayState, type ApiErrorBody, type BackupHealth, type BackupManifest, type BackupPurpose, type ConfigUpdateInput, type ConsoleStatus, type ConsoleStatusSection, type HealthResponse, type Installation, type Job, type JobKind, type JobState, type LogEntry, type LogEvent, type LogLine, type LogPage, type LogSink, type LogSourceFilter, type LegalReview, type ManagerPorts, type ManagerUpdateStatus, type OnlineState, type PortSettings, type Profile, type ProfileLayout, type RestorePreview, type SetupChecklistState, type SetupStatus, type SetupStep, type StartupSettings, type TunnelState, type VersionSelector } from '../../../packages/contracts/src/index.js';
+import { applyQuery, BACKUP_PURPOSES, isLogEvent, availableUpdate, backupSearchText, backupSortValue, installationSearchText, installationSortValue, pageInfo, parseTableQuery, snapshotSearchText, snapshotSortValue, logEvent, logLineText, isConsoleStatusSection, KEEP_ONLINE_DEFAULT_MINUTES, OPERATION_JOB_KINDS, SETUP_STEPS, type AccessGatewayState, type ApiErrorBody, type BackupHealth, type BackupManifest, type BackupPurpose, type ConfigUpdateInput, type ConsoleStatus, type ConsoleStatusSection, type HealthResponse, type Installation, type Job, type JobKind, type JobState, type KeptData, type LogEntry, type LogEvent, type LogLine, type LogPage, type LogSink, type LogSourceFilter, type LegalReview, type ManagerPorts, type ManagerUpdateStatus, type OnlineState, type PortSettings, type Profile, type ProfileLayout, type RestorePreview, type SetupChecklistState, type SetupStatus, type SetupStep, type StartupSettings, type TunnelState, type VersionSelector } from '../../../packages/contracts/src/index.js';
 import { getPlatformPaths, onNetworkStorage, PROFILE_STORE_DIR, storageDurability, storageMedium, storageReport, workedFromLocalDisk, type PlatformPaths } from '../../../packages/platform/src/index.js';
 import { INSTALL_CANCELED, RuntimeError, RuntimeManager, type InstallationProgress } from '../../../packages/sillytavern-runtime/src/index.js';
 import { hashPassword, MIN_PASSWORD_LENGTH, validatePasscode, validatePassword, verifyPassword } from './password.js';
@@ -45,7 +45,7 @@ import { validSubscription, WebPush } from './web-push.js';
 import { AnnouncementFeed, DEFAULT_ANNOUNCEMENTS_URL } from './announcements.js';
 import { OnlineKeeper } from './online.js';
 import { formatGibibytes, SaverMode } from './saver.js';
-import { capacityFor, checkFits, decideTrim, diskSpace, memoryGuard, roomCheck } from './headroom.js';
+import { capacityFor, checkFits, decideTrim, diskSpace, memoryGuard, roomBeside, roomCheck, type RestoreSource } from './headroom.js';
 import { applyManagerSettings, foreignManagerSettings, managerSettingsOffer, restoreFromBucketIfBlank, saveManagerSettings, SettingsOfferWatch, settingsOfferKey, type ManagerSettingsDeps } from './manager-settings.js';
 import { isLocalHostname, machineName } from '../../../packages/contracts/src/index.js';
 import type { AccessLinkKind, AccessLinkPreference, AccessLinkTarget, ManagerSettingsOffer, ManagerSettingsRecord, OwnLinkState, ProcessState } from '../../../packages/contracts/src/index.js';
@@ -788,6 +788,13 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
     })();
   }, CHANGE_LOOK_MS);
   changeLook.unref();
+  // Kept data from an earlier replace expires after a week; sweep on an hourly
+  // tick so a long-running server does not hold it until the next restart.
+  const keptSweep = setInterval(() => {
+    if (backups.isOperationRunning() || jobs.activeOperation()) return;
+    void settleAllKept(profiles, backups, logger);
+  }, 60 * 60 * 1000);
+  keptSweep.unref();
   // Uploads interrupted by a closed tab leave gigabyte part files whose id no
   // longer exists anywhere. A day is long enough for a slow connection to
   // finish one and short enough that the volume does not fill up with them.
@@ -1300,7 +1307,10 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
   // After the ready installation below has had its chance to claim or make a
   // profile, so a machine that has one never gets a waiting one as well.
   const ensureWaitingProfile = async (): Promise<void> => { await profiles.ensureWaiting().catch(() => undefined); };
-  if (activeInstallation?.status !== 'ready') await ensureWaitingProfile();
+  if (activeInstallation?.status !== 'ready') {
+    await ensureWaitingProfile();
+    await settleAllKept(profiles, backups, logger);
+  }
   if (activeInstallation?.status === 'ready') {
     // There is one, however it got here, so the manager has no first install
     // left to do. Claiming it now is what stops an upgrade of the manager from
@@ -1311,6 +1321,9 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
     try {
       readyInstallation = await runtime.migrateLegacyInstallation?.(activeInstallation) ?? activeInstallation;
       await profiles.ensureDefault({ installationId: readyInstallation.id, runtimePath: readyInstallation.runtimePath });
+      // Finish or discard any interrupted swap before checking whether the
+      // profile is empty or starting SillyTavern on it.
+      await settleAllKept(profiles, backups, logger);
       const activeProfile = await profiles.getActive();
       // Before the config is written and before SillyTavern is started, so what
       // comes back is what gets configured and started rather than something
@@ -1382,7 +1395,7 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
     online,
     // The meter closes first, so the part of today that has just been spent is
     // written down before the transport looks for finished days.
-    close: async () => { clearInterval(changeLook); await sendBeforeClosing(); online.close(); notificationRules.close(); replyNotifier.close(); announcements?.close(); await activity.close(); await telemetry.close(); await scheduler.close(); await tunnel.close(); await managerTunnel.close(); await gateway.close(); await supervisor.close(); await backups.settle(); await profiles.close(); await closeServer(server); },
+    close: async () => { clearInterval(changeLook); clearInterval(keptSweep); await sendBeforeClosing(); online.close(); notificationRules.close(); replyNotifier.close(); announcements?.close(); await activity.close(); await telemetry.close(); await scheduler.close(); await tunnel.close(); await managerTunnel.close(); await gateway.close(); await supervisor.close(); await backups.settle(); await profiles.close(); await closeServer(server); },
   };
 }
 
@@ -2578,18 +2591,22 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
     const { job, signal } = jobs.createOperation('restore', logEvent('job.preparingRestore', 'Preparing restore'));
     const meter = new TransferMeter();
     void restoreWithProcess({
-      profile, backups, mode, ...(force ? { force: true } : {}), supervisor, signal,
+      profile, backups, source: { files }, mode, ...(force ? { force: true } : {}), supervisor, signal,
+      logger: (line) => jobs.append('backup', line),
       onProgress: (progress, step) => jobs.updateOperation(job.id, progress, step),
       safetyNet: saverSafetyNet(profile, backups, r2, (line) => jobs.append('backup', line)),
       write: (restoreOptions) => restoreSnapshotInPlace({
         profile, r2, backups, snapshot, mode, ...(force ? { force: true } : {}), ...(trim ? { trim: true } : {}), signal,
         logger: (line) => jobs.append('backup', line),
+        ...(restoreOptions.swap ? { swap: restoreOptions.swap } : {}),
         ...(restoreOptions.checkpoint ? { checkpoint: restoreOptions.checkpoint } : {}),
         ...(restoreOptions.recheck ? { recheck: restoreOptions.recheck } : {}),
         ...(restoreOptions.onStatus ? { onStatus: restoreOptions.onStatus } : {}),
         onProgress: (progress) => {
           const { percent, params } = meter.update(progress);
-          jobs.updateOperation(job.id, 25 + percent * 0.6, logEvent('job.fetchingChunks', `Fetching ${String(params.done)} of ${String(params.total)} - ${String(params.rate)}, ${String(params.eta)} left`, params));
+          const base = restoreOptions.swap ? 5 : 25;
+          const span = restoreOptions.swap ? 0.8 : 0.6;
+          jobs.updateOperation(job.id, base + percent * span, logEvent('job.fetchingChunks', `Fetching ${String(params.done)} of ${String(params.total)} - ${String(params.rate)}, ${String(params.eta)} left`, params));
         },
       }),
     })
@@ -2828,17 +2845,12 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
     if (!profile) { sendError(response, 404, 'profile_not_found', 'Profile not found'); return; }
     const installation = await runtime.getInstallation(profile.installationId);
     if (!installation || installation.status !== 'ready') { sendError(response, 409, 'installation_required', 'The profile installation is not ready'); return; }
-    const current = await profiles.getActive();
     const pause = await supervisor.pause('profileSwitch');
-    let snapshot: Awaited<ReturnType<BackupStore['create']>> | null = null;
     try {
-      // A switch leaves both profiles' files where they are; saver mode does
-      // without the extra copy of the one being left.
-      if (current && current.id !== profile.id && !backups.saving) snapshot = await backups.createSafetyCopy(current, { kind: 'before-switch' });
       await runtime.activateInstallation(installation.id);
       const activated = await profiles.activate(profile.id);
       const process = await pause.resume({ evenAfterCrash: true });
-      sendJson(response, 200, { profile: activated, process, safetySnapshot: snapshot });
+      sendJson(response, 200, { profile: activated, process, safetySnapshot: null });
     } catch (error: unknown) {
       if (error instanceof ProfileError) { sendError(response, 409, error.code, error.message); return; }
       throw error;
@@ -2966,11 +2978,12 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
     await checkFits(backups, profile, { stream }, mode, trim);
     const { job, signal } = jobs.createOperation('restore', logEvent('job.preparingRestore', 'Preparing restore'));
     void restoreWithProcess({
-      profile, backups, mode, ...(force ? { force: true } : {}), ...(trim ? { trim: true } : {}), supervisor, signal,
+      profile, backups, source: { stream }, mode, ...(force ? { force: true } : {}), ...(trim ? { trim: true } : {}), supervisor, signal,
+      logger: (line) => jobs.append('backup', line),
       onProgress: (progress, step) => jobs.updateOperation(job.id, progress, step),
       safetyNet: saverSafetyNet(profile, backups, r2, (line) => jobs.append('backup', line)),
       write: (restoreOptions) => {
-        jobs.updateOperation(job.id, 25, logEvent('job.receivingUpload', 'Receiving the upload'));
+        jobs.updateOperation(job.id, restoreOptions.swap ? 5 : 25, logEvent('job.receivingUpload', 'Receiving the upload'));
         return backups.restoreStream(profile, stream, restoreOptions);
       },
     })
@@ -3011,11 +3024,57 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
       const libraryPath = await backups.getArchivePath(imported.manifest.id);
       if (!libraryPath) { sendError(response, 500, 'backup_archive_missing', 'The uploaded archive could not be stored'); return; }
       const force = headerValue(request.headers['x-restore-force']) === 'yes';
-      const result = await restoreWithProcess({ profile, backups, archivePath: libraryPath, backupId: imported.manifest.id, mode, ...(force ? { force: true } : {}), supervisor, safetyNet: saverSafetyNet(profile, backups, r2, (line) => jobs.append('backup', line)) });
+      const result = await restoreWithProcess({ profile, backups, archivePath: libraryPath, backupId: imported.manifest.id, mode, ...(force ? { force: true } : {}), supervisor, logger: (line) => jobs.append('backup', line), safetyNet: saverSafetyNet(profile, backups, r2, (line) => jobs.append('backup', line)) });
       sendJson(response, 200, result);
     } finally {
       if (!retained) await backups.removeTemporary(archivePath);
     }
+    return;
+  }
+  if (pathname === '/api/v1/backups/kept' && method === 'GET') {
+    const profile = profiles.filling ? null : await profiles.getActive();
+    const kept = profile && !isWaitingProfile(profile) ? await backups.kept(profile) : null;
+    sendJson(response, 200, { kept });
+    return;
+  }
+  if (pathname === '/api/v1/backups/kept/restore' && method === 'POST') {
+    const profile = await profiles.getActive();
+    if (!profile) { sendError(response, 409, 'profile_required', 'Create or activate a profile before restoring a backup'); return; }
+    if (isWaitingProfile(profile)) { sendError(response, 409, 'installation_required', 'Install SillyTavern before restoring into its profile'); return; }
+    if (backups.isOperationRunning() || jobs.activeOperation()) {
+      sendError(response, 409, 'backup_busy', 'Another backup or restore is already running');
+      return;
+    }
+    if (!await backups.kept(profile)) {
+      sendError(response, 404, 'nothing_kept', 'There is no earlier data to put back');
+      return;
+    }
+    const { job } = jobs.createOperation('restore', logEvent('job.undoing', 'Putting the earlier data back'));
+    const release = backups.reserve();
+    void runExchangeWithPause({
+      profile, backups, supervisor,
+      onProgress: (progress, step) => jobs.updateOperation(job.id, progress, step),
+      stoppingProgress: 20,
+      swappingProgress: 50,
+      startingProgress: 80,
+      swappingStep: logEvent('job.undoing', 'Putting the earlier data back'),
+      exchange: async () => { await backups.exchangeKept(profile); },
+    })
+      .then(() => jobs.finishOperation(job.id, 'succeeded', null))
+      .catch((error: unknown) => jobs.finishOperation(job.id, 'failed', error instanceof Error ? error.message : 'Undo failed', { evenIfCanceled: error instanceof RestoreRollbackError, stepCode: error instanceof RestoreRollbackError ? 'job.rollbackFailed' : undefined }))
+      .finally(release);
+    sendJson(response, 202, { jobId: job.id, job });
+    return;
+  }
+  if (pathname === '/api/v1/backups/kept' && method === 'DELETE') {
+    if (backups.isOperationRunning() || jobs.activeOperation()) {
+      sendError(response, 409, 'backup_busy', 'Another backup or restore is already running');
+      return;
+    }
+    const profile = await profiles.getActive();
+    if (!profile) { sendError(response, 409, 'profile_required', 'Create or activate a profile first'); return; }
+    if (isWaitingProfile(profile)) { sendError(response, 409, 'installation_required', 'Install SillyTavern before managing its data'); return; }
+    sendJson(response, 200, { removed: await backups.dropKept(profile) });
     return;
   }
   const backupMatch = /^\/api\/v1\/backups\/([^/]+)(?:\/(preview|restore|download))?$/u.exec(pathname);
@@ -3079,7 +3138,7 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
       const keepSafetyFor = isRecord(body) && typeof body.keepSafetyFor === 'string' && (BACKUP_PURPOSES as readonly string[]).includes(body.keepSafetyFor) ? body.keepSafetyFor as BackupPurpose : null;
       await checkFits(backups, profile, { archivePath }, mode, trim);
       const { job, signal } = jobs.createOperation('restore', logEvent('job.preparingRestore', 'Preparing restore'));
-      void restoreWithProcess({ profile, backups, archivePath, backupId: id, mode, ...(force ? { force: true } : {}), ...(trim ? { trim: true } : {}), supervisor, signal, onProgress: (progress, step) => jobs.updateOperation(job.id, progress, step), safetyNet: saverSafetyNet(profile, backups, r2, (line) => jobs.append('backup', line)) })
+      void restoreWithProcess({ profile, backups, archivePath, backupId: id, mode, ...(force ? { force: true } : {}), ...(trim ? { trim: true } : {}), ...(keepSafetyFor ? { safetyCopy: true } : {}), supervisor, signal, logger: (line) => jobs.append('backup', line), onProgress: (progress, step) => jobs.updateOperation(job.id, progress, step), safetyNet: saverSafetyNet(profile, backups, r2, (line) => jobs.append('backup', line)) })
         .then(async ({ safetySnapshot }) => {
           if (keepSafetyFor && safetySnapshot) await backups.keep(safetySnapshot.id, keepSafetyFor).catch((error: unknown) => { const reason = error instanceof Error ? error.message : 'unknown error'; jobs.append('backup', logEvent('backup.keepFailed', `[backup] the copy from before the restore could not be kept: ${reason}`, { reason })); });
           if (discard) await backups.remove(id).catch((error: unknown) => { const reason = error instanceof Error ? error.message : 'unknown error'; jobs.append('backup', logEvent('backup.discardFailed', `[backup] the uploaded zip could not be removed after the restore: ${reason}`, { reason })); });
@@ -3757,31 +3816,121 @@ export class RestoreRollbackError extends Error {
   }
 }
 
+function isExchangeStuck(error: unknown): boolean {
+  return (error instanceof BackupError && error.code === 'exchange_stuck')
+    || (isRecord(error) && error.code === 'exchange_stuck');
+}
+
 /**
- * Stop SillyTavern, take the safety copy, restore, and start it again.
+ * Pause SillyTavern around an atomic directory exchange and bring it back.
  *
- * Stopped before any file is written, there is nothing to undo: the safety
- * copy is abandoned and the profile is untouched. Stopped while files are
- * being written, the profile is part old and part new, so the safety copy is
- * restored over it before SillyTavern comes back - a stop always leaves the
- * data the way it was before Restore was pressed. That undo is not itself
- * stoppable; stopping it would leave exactly the mixture it exists to remove.
+ * Used by both a staged restore's swap step and the Undo route. When an
+ * exchange gets stuck partway, SillyTavern is held off while one settle pass
+ * tries to put the directories back in order; failing that, the caller gets a
+ * rollback error while the pause hold is still released so future starts are
+ * not wedged.
+ */
+async function runExchangeWithPause(options: {
+  readonly profile: Profile;
+  readonly backups: BackupStore;
+  readonly supervisor: ProcessSupervisor;
+  readonly exchange: () => Promise<void>;
+  readonly onProgress?: ((progress: number, step: LogEvent) => void) | undefined;
+  readonly stoppingProgress: number;
+  readonly swappingProgress: number;
+  readonly startingProgress: number;
+  readonly swappingStep: LogEvent;
+  /** Stopping counts until the exchange begins, and not after. */
+  readonly signal?: AbortSignal | undefined;
+}): Promise<ProcessState> {
+  const { profile, backups, supervisor, exchange, onProgress } = options;
+  onProgress?.(options.stoppingProgress, logEvent('job.stoppingSillyTavern', 'Stopping SillyTavern'));
+  const pause = await supervisor.pause('restore');
+  const letGo = async (): Promise<void> => { await pause.resume({ evenAfterCrash: true }).catch(() => undefined); };
+  try {
+    options.signal?.throwIfAborted();
+    onProgress?.(options.swappingProgress, options.swappingStep);
+    await exchange();
+  } catch (error: unknown) {
+    let finished = false;
+    if (isExchangeStuck(error)) {
+      try {
+        finished = await backups.settleKept(profile) === 'finished';
+      } catch (settleError: unknown) {
+        await letGo();
+        throw new RestoreRollbackError(settleError instanceof Error ? settleError.message : 'unknown error');
+      }
+    }
+    if (!finished) {
+      await letGo();
+      throw error;
+    }
+  }
+  onProgress?.(options.startingProgress, logEvent('job.startingSillyTavern', 'Starting SillyTavern'));
+  return await pause.resume({ evenAfterCrash: true });
+}
+
+/**
+ * Finish or discard interrupted swap directories and expire week-old kept data
+ * across every data-layout profile. Best effort so startup is never blocked.
+ */
+async function settleAllKept(profiles: ProfileStore, backups: BackupStore, logger: LogSink): Promise<void> {
+  if (typeof backups.settleKept !== 'function') return;
+  let list: readonly Profile[];
+  try {
+    list = await profiles.list();
+  } catch (error: unknown) {
+    const reason = error instanceof Error ? error.message : 'unknown error';
+    logger(logEvent('backup.settleKeptFailed', `[backup] could not settle kept data for profiles: ${reason}`, { profile: 'profiles', reason }));
+    return;
+  }
+  for (const profile of list) {
+    if (profile.layout !== 'data' || isWaitingProfile(profile)) continue;
+    try {
+      const outcome = await backups.settleKept(profile);
+      if (outcome === 'finished') {
+        logger(logEvent('backup.settledFinished', `[backup] finished an interrupted restore exchange for ${profile.name}`, { profile: profile.name }));
+      } else if (outcome === 'discarded') {
+        logger(logEvent('backup.settledDiscarded', `[backup] discarded an unfinished staged restore for ${profile.name}`, { profile: profile.name }));
+      }
+    } catch (error: unknown) {
+      const reason = error instanceof Error ? error.message : 'unknown error';
+      logger(logEvent('backup.settleKeptFailed', `[backup] could not settle kept data for ${profile.name}: ${reason}`, { profile: profile.name, reason }));
+    }
+  }
+}
+
+/**
+ * Restore into a profile while keeping SillyTavern out of the way only for as
+ * long as needed.
+ *
+ * Outside saver mode, on a canonical `data` profile with enough free disk space
+ * beside it, files are staged while SillyTavern keeps running and swapped in
+ * during a brief pause; the earlier data is kept on disk for Undo. Otherwise
+ * this falls back to stopping SillyTavern first, taking a safety copy (or R2
+ * copy in saver mode), writing in place, and rolling back on cancel.
  */
 export async function restoreWithProcess(options: {
   readonly profile: Awaited<ReturnType<ProfileStore['getActive']>> & {};
   readonly backups: BackupStore;
   /** The archive to restore; or, for bytes not in an archive, `write`. */
   readonly archivePath?: string;
+  /** What `estimate` measures to decide whether the restore fits beside the profile. */
+  readonly source?: RestoreSource;
   /**
    * Write the data some other way than from an archive on this disk.
    *
    * Handed the options a restore of `archivePath` would have been given, and
-   * called at the moment it would have run - SillyTavern stopped, the safety
-   * copy or its stand-in taken.
+   * called at the moment it would have run.
    */
   readonly write?: (restoreOptions: RestoreOptions) => Promise<RestorePreview>;
   /** Leave the junk out; see `isJunk`. The caller has checked it fits. */
   readonly trim?: boolean;
+  /**
+   * Also write a local safety ZIP before staging a swap restore, for callers
+   * that keep that archive permanently (such as importing from Termux).
+   */
+  readonly safetyCopy?: boolean;
   /**
    * Which archive in the library this is, when it is one.
    *
@@ -3797,6 +3946,7 @@ export async function restoreWithProcess(options: {
   readonly force?: boolean;
   readonly supervisor: ProcessSupervisor;
   readonly signal?: AbortSignal;
+  readonly logger?: LogSink;
   readonly onProgress?: (progress: number, step: LogEvent) => void;
   /**
    * What stands in for the safety copy in saver mode, which writes none.
@@ -3806,8 +3956,9 @@ export async function restoreWithProcess(options: {
    * on, and a stop partway leaves the profile mixed.
    */
   readonly safetyNet?: (signal: AbortSignal | undefined, report: (fraction: number, step: LogEvent) => void) => Promise<void>;
-}): Promise<{ preview: Awaited<ReturnType<BackupStore['restore']>>; safetySnapshot: Awaited<ReturnType<BackupStore['create']>> | null; process: ReturnType<ProcessSupervisor['getState']> }> {
-  const { profile, backups, archivePath, mode, supervisor, signal, onProgress } = options;
+}): Promise<{ preview: Awaited<ReturnType<BackupStore['restore']>>; safetySnapshot: Awaited<ReturnType<BackupStore['create']>> | null; process: ReturnType<ProcessSupervisor['getState']>; kept: KeptData | null }> {
+  const { profile, backups, archivePath, mode, supervisor, signal, logger, onProgress } = options;
+  const source = options.source ?? (archivePath !== undefined ? { archivePath } : undefined);
   const write = options.write ?? ((restoreOptions: RestoreOptions) => {
     if (archivePath === undefined) throw new Error('A restore needs an archive or a way to write the data');
     return backups.restore(profile, archivePath, restoreOptions);
@@ -3817,75 +3968,125 @@ export async function restoreWithProcess(options: {
   // next tick sees an idle store and starts a full backup that the restore then
   // has to wait out.
   const releaseOperationSlot = backups.reserve();
-  onProgress?.(5, logEvent('job.stoppingSillyTavern', 'Stopping SillyTavern'));
-  const pause = await supervisor.pause('restore');
-  const letGo = async (): Promise<void> => { await pause.resume({ evenAfterCrash: true }).catch(() => undefined); };
-  let safetyCopy: Awaited<ReturnType<BackupStore['create']>> | null = null;
-  let writing = false;
   try {
-    // A safety copy has to exist before the restore overwrites anything, but it
-    // does not have to be a second copy of every file. Writing one compressed
-    // archive is a single large sequential write; copying the tree file by file
-    // measured 639 seconds on a hosted network volume for the same data. It only
-    // An unchanged profile can reuse the backup it already has.
-    let safetySnapshot: Awaited<ReturnType<BackupStore['create']>> | null = null;
-    if (backups.saving) {
-      // No second copy of the profile on this disk: that copy is what ran a
-      // small machine out of room. R2, where there is one, holds it instead.
-      await options.safetyNet?.(signal, (fraction, step) => onProgress?.(15 + fraction * 10, step));
-    } else {
-      onProgress?.(15, logEvent('job.creatingSafetySnapshot', 'Creating safety snapshot'));
-      safetySnapshot = safetyCopy = await backups.createSafetyCopy(profile, {
-        kind: 'before-restore',
-        ...(signal ? { signal } : {}),
-        onProgress: ({ completed, total }) => onProgress?.(15 + (total > 0 ? (completed / total) * 10 : 0), logEvent('job.backingUpCurrentData', `Backing up current data (${completed}/${total})`, { completed, total })),
-      });
-    }
-    onProgress?.(25, logEvent('job.restoringData', 'Restoring data'));
-    writing = true;
-    const preview = await write({
-      mode,
-      ...(options.trim ? { trim: true } : {}),
-      // Saver mode watches the room left while it writes, and stops before
-      // the machine runs out rather than after - and asks again once the old
-      // files are gone, before it writes anything.
-      ...(backups.saving ? { checkpoint: memoryGuard(profile.dataPath), recheck: roomCheck(profile.dataPath) } : {}),
-      ...(options.force ? { force: true } : {}),
-      ...(signal ? { signal } : {}),
-      onProgress: ({ completed, total }) => onProgress?.(25 + (total > 0 ? (completed / total) * 60 : 60), logEvent('job.restoringFiles', `Restoring files (${completed}/${total})`, { completed, total })),
-      onStatus: (step) => onProgress?.(RESTORE_STEP_PROGRESS[step.code] ?? 86, step),
-    });
-    onProgress?.(90, logEvent('job.startingSillyTavern', 'Starting SillyTavern'));
-    const process = await pause.resume({ evenAfterCrash: true });
-    onProgress?.(100, logEvent('job.restoreComplete', 'Restore complete'));
-    return { preview, safetySnapshot, process };
-  } catch (error) {
-    // Nothing was written, or what was written has been put back: the profile
-    // is what the safety copy holds, so the copy is no longer a safety copy.
-    const settle = async () => { if (safetyCopy) await backups.reclassifyAsScheduled(safetyCopy.id).catch(() => undefined); };
-    if (!writing) await settle();
-    // Saver mode kept no copy to put back, so a stop or a failure partway is
-    // said to be what it is: the profile holds some of each.
-    if (writing && !safetyCopy && (signal?.aborted || backups.saving)) {
-      await letGo();
-      throw new RestoreRollbackError(signal?.aborted ? 'saver mode keeps no local copy to put back' : error instanceof Error ? error.message : 'unknown error');
-    }
-    if (writing && signal?.aborted && safetyCopy) {
-      try {
-        onProgress?.(88, logEvent('job.rollingBack', 'Putting the data back as it was before the restore'));
-        const safetyPath = await backups.getArchivePath(safetyCopy.id);
-        if (!safetyPath) throw new Error('the safety copy is missing');
-        // The undo, never refused: this archive is the profile as it stood a
-        // moment ago, and whatever it holds is what the reader is owed back.
-        await backups.restore(profile, safetyPath, { mode: 'replace', force: true });
-        await settle();
-      } catch (rollbackError: unknown) {
-        await letGo();
-        throw new RestoreRollbackError(rollbackError instanceof Error ? rollbackError.message : 'unknown error');
+    let canSwap = false;
+    if (!backups.saving && profile.layout === 'data' && source !== undefined) {
+      canSwap = await roomBeside(backups, profile, source, mode);
+      if (!canSwap) {
+        logger?.(logEvent('backup.swapNoRoom', '[backup] not enough free disk space beside the profile to stage the restore; stopping SillyTavern and writing in place instead'));
       }
     }
-    await letGo();
-    throw error;
+    if (canSwap) {
+      let safetyCopy: Awaited<ReturnType<BackupStore['create']>> | null = null;
+      let swapped = false;
+      try {
+        if (options.safetyCopy) {
+          onProgress?.(2, logEvent('job.creatingSafetySnapshot', 'Creating safety snapshot'));
+          safetyCopy = await backups.createSafetyCopy(profile, {
+            kind: 'before-restore',
+            ...(signal ? { signal } : {}),
+            onProgress: ({ completed, total }) => onProgress?.(2 + (total > 0 ? (completed / total) * 3 : 0), logEvent('job.backingUpCurrentData', `Backing up current data (${completed}/${total})`, { completed, total })),
+          });
+        }
+        onProgress?.(5, logEvent('job.restoringData', 'Restoring data'));
+        let processState: ProcessState | null = null;
+        const preview = await write({
+          mode,
+          ...(options.trim ? { trim: true } : {}),
+          ...(options.force ? { force: true } : {}),
+          ...(signal ? { signal } : {}),
+          onProgress: ({ completed, total }) => onProgress?.(5 + (total > 0 ? (completed / total) * 80 : 80), logEvent('job.restoringFiles', `Restoring files (${completed}/${total})`, { completed, total })),
+          onStatus: (step) => onProgress?.(step.code === 'restore.restoringFiles' ? 5 : RESTORE_STEP_PROGRESS[step.code] ?? 86, step),
+          swap: async (exchange) => {
+            swapped = true;
+            processState = await runExchangeWithPause({
+              profile, backups, supervisor, exchange, onProgress, signal,
+              stoppingProgress: 87,
+              swappingProgress: 89,
+              startingProgress: 92,
+              swappingStep: logEvent('job.swappingData', 'Swapping in the restored data'),
+            });
+          },
+        });
+        onProgress?.(100, logEvent('job.restoreComplete', 'Restore complete'));
+        return { preview, safetySnapshot: safetyCopy, process: processState ?? supervisor.getState(), kept: await backups.kept(profile) };
+      } catch (error) {
+        if (!swapped && safetyCopy) await backups.reclassifyAsScheduled(safetyCopy.id).catch(() => undefined);
+        throw error;
+      }
+    }
+
+    onProgress?.(5, logEvent('job.stoppingSillyTavern', 'Stopping SillyTavern'));
+    const pause = await supervisor.pause('restore');
+    const letGo = async (): Promise<void> => { await pause.resume({ evenAfterCrash: true }).catch(() => undefined); };
+    let safetyCopy: Awaited<ReturnType<BackupStore['create']>> | null = null;
+    let writing = false;
+    try {
+      // A safety copy has to exist before the restore overwrites anything, but it
+      // does not have to be a second copy of every file. Writing one compressed
+      // archive is a single large sequential write; copying the tree file by file
+      // measured 639 seconds on a hosted network volume for the same data. It only
+      // An unchanged profile can reuse the backup it already has.
+      let safetySnapshot: Awaited<ReturnType<BackupStore['create']>> | null = null;
+      if (backups.saving) {
+        // No second copy of the profile on this disk: that copy is what ran a
+        // small machine out of room. R2, where there is one, holds it instead.
+        await options.safetyNet?.(signal, (fraction, step) => onProgress?.(15 + fraction * 10, step));
+      } else {
+        onProgress?.(15, logEvent('job.creatingSafetySnapshot', 'Creating safety snapshot'));
+        safetySnapshot = safetyCopy = await backups.createSafetyCopy(profile, {
+          kind: 'before-restore',
+          ...(signal ? { signal } : {}),
+          onProgress: ({ completed, total }) => onProgress?.(15 + (total > 0 ? (completed / total) * 10 : 0), logEvent('job.backingUpCurrentData', `Backing up current data (${completed}/${total})`, { completed, total })),
+        });
+      }
+      onProgress?.(25, logEvent('job.restoringData', 'Restoring data'));
+      writing = true;
+      const preview = await write({
+        mode,
+        ...(options.trim ? { trim: true } : {}),
+        // Saver mode watches the room left while it writes, and stops before
+        // the machine runs out rather than after - and asks again once the old
+        // files are gone, before it writes anything.
+        ...(backups.saving ? { checkpoint: memoryGuard(profile.dataPath), recheck: roomCheck(profile.dataPath) } : {}),
+        ...(options.force ? { force: true } : {}),
+        ...(signal ? { signal } : {}),
+        onProgress: ({ completed, total }) => onProgress?.(25 + (total > 0 ? (completed / total) * 60 : 60), logEvent('job.restoringFiles', `Restoring files (${completed}/${total})`, { completed, total })),
+        onStatus: (step) => onProgress?.(RESTORE_STEP_PROGRESS[step.code] ?? 86, step),
+      });
+      onProgress?.(90, logEvent('job.startingSillyTavern', 'Starting SillyTavern'));
+      const process = await pause.resume({ evenAfterCrash: true });
+      onProgress?.(100, logEvent('job.restoreComplete', 'Restore complete'));
+      return { preview, safetySnapshot, process, kept: null };
+    } catch (error) {
+      // Nothing was written, or what was written has been put back: the profile
+      // is what the safety copy holds, so the copy is no longer a safety copy.
+      const settle = async () => { if (safetyCopy) await backups.reclassifyAsScheduled(safetyCopy.id).catch(() => undefined); };
+      if (!writing) await settle();
+      // Saver mode kept no copy to put back, so a stop or a failure partway is
+      // said to be what it is: the profile holds some of each.
+      if (writing && !safetyCopy && (signal?.aborted || backups.saving)) {
+        await letGo();
+        throw new RestoreRollbackError(signal?.aborted ? 'saver mode keeps no local copy to put back' : error instanceof Error ? error.message : 'unknown error');
+      }
+      // Stopped or failed, a half-written profile is put back all the same.
+      if (writing && safetyCopy) {
+        try {
+          onProgress?.(88, logEvent('job.rollingBack', 'Putting the data back as it was before the restore'));
+          const safetyPath = await backups.getArchivePath(safetyCopy.id);
+          if (!safetyPath) throw new Error('the safety copy is missing');
+          // The undo, never refused: this archive is the profile as it stood a
+          // moment ago, and whatever it holds is what the reader is owed back.
+          await backups.restore(profile, safetyPath, { mode: 'replace', force: true });
+          await settle();
+        } catch (rollbackError: unknown) {
+          await letGo();
+          throw new RestoreRollbackError(rollbackError instanceof Error ? rollbackError.message : 'unknown error');
+        }
+      }
+      await letGo();
+      throw error;
+    }
   } finally {
     releaseArchive();
     releaseOperationSlot();
@@ -4663,55 +4864,38 @@ async function refillProfile(
       return;
     }
     const meter = new TransferMeter();
-    if (backups.saving) {
-      // Straight into the profile, with SillyTavern stopped for all of it and
-      // what was here pushed to R2 first; see `restoreSnapshotInPlace`.
-      const snapshot = await r2.readSnapshot(newest.profileId, newest.id);
-      // A press with no dialog behind it, so the fit is decided the way an
-      // unattended recovery decides it.
-      const fit = await decideTrim(backups, profile, { files: snapshot.files.map((file) => ({ name: file.name, sizeBytes: file.sizeBytes })) }, 'replace');
-      if (!fit) {
-        logger(logEvent('r2.recoveryTooLarge', '[r2] the newest recovery point is larger than this machine has room for, even without the files SillyTavern can do without, so it was not restored'));
-        return;
-      }
-      const { preview } = await restoreWithProcess({
-        profile, backups, mode: 'replace', force: true, supervisor, ...(fit.trim ? { trim: true } : {}),
-        signal: running.signal,
-        onProgress: (progress, step) => jobs.updateOperation(running.job.id, progress, step),
-        safetyNet: saverSafetyNet(profile, backups, r2, (line) => jobs.append('backup', line)),
-        write: (restoreOptions) => restoreSnapshotInPlace({
-          profile, r2, backups, snapshot, mode: 'replace', force: true, signal: running.signal,
-          ...(restoreOptions.trim ? { trim: true } : {}),
-          ...(restoreOptions.checkpoint ? { checkpoint: restoreOptions.checkpoint } : {}),
-          ...(restoreOptions.recheck ? { recheck: restoreOptions.recheck } : {}),
-          logger: (line) => jobs.append('backup', line),
-          ...(restoreOptions.onStatus ? { onStatus: restoreOptions.onStatus } : {}),
-          onProgress: (progress) => {
-            const { percent, params } = meter.update(progress);
-            jobs.updateOperation(running.job.id, 25 + percent * 0.6, logEvent('job.fetchingChunks', `Fetching ${String(params.done)} of ${String(params.total)} - ${String(params.rate)}, ${String(params.eta)} left`, params));
-          },
-        }),
-      });
-      await r2.recordRecovery({ createdAt: newest.createdAt, fileCount: preview.fileCount, sizeBytes: preview.totalBytes });
-      logger(logEvent('r2.recovered', `[r2] the recovery point from ${newest.createdAt} is back in this profile`, { createdAt: newest.createdAt }));
+    // Streamed straight into a staged copy beside the profile (or in place in
+    // saver mode); decideTrim returns no trim outside saver mode.
+    const snapshot = await r2.readSnapshot(newest.profileId, newest.id);
+    const files = snapshot.files.map((file) => ({ name: file.name, sizeBytes: file.sizeBytes }));
+    const fit = await decideTrim(backups, profile, { files }, 'replace');
+    if (!fit) {
+      logger(logEvent('r2.recoveryTooLarge', '[r2] the newest recovery point is larger than this machine has room for, even without the files SillyTavern can do without, so it was not restored'));
       return;
     }
-    const { manifest } = await fetchSnapshotToLibrary({
-      profile, r2, backups, snapshotId: newest.id, sourceProfileId: newest.profileId, signal: running.signal,
-      logger: (line) => jobs.append('backup', line),
-      onProgress: (progress) => {
-        const { percent, params } = meter.update(progress);
-        jobs.updateOperation(running.job.id, percent, logEvent('job.fetchingChunks', `Fetching ${String(params.done)} of ${String(params.total)} - ${String(params.rate)}, ${String(params.eta)} left`, params));
-      },
-    });
-    const archivePath = await backups.getArchivePath(manifest.id);
-    if (!archivePath) throw new Error('the fetched recovery point could not be found in the backup library');
-    await restoreWithProcess({
-      profile, backups, archivePath, backupId: manifest.id, mode: 'replace', force: true, supervisor,
+    const { preview } = await restoreWithProcess({
+      profile, backups, source: { files }, mode: 'replace', force: true, supervisor, ...(fit.trim ? { trim: true } : {}),
       signal: running.signal,
+      logger: (line) => jobs.append('backup', line),
       onProgress: (progress, step) => jobs.updateOperation(running.job.id, progress, step),
+      safetyNet: saverSafetyNet(profile, backups, r2, (line) => jobs.append('backup', line)),
+      write: (restoreOptions) => restoreSnapshotInPlace({
+        profile, r2, backups, snapshot, mode: 'replace', force: true, signal: running.signal,
+        ...(restoreOptions.trim ? { trim: true } : {}),
+        ...(restoreOptions.swap ? { swap: restoreOptions.swap } : {}),
+        ...(restoreOptions.checkpoint ? { checkpoint: restoreOptions.checkpoint } : {}),
+        ...(restoreOptions.recheck ? { recheck: restoreOptions.recheck } : {}),
+        logger: (line) => jobs.append('backup', line),
+        ...(restoreOptions.onStatus ? { onStatus: restoreOptions.onStatus } : {}),
+        onProgress: (progress) => {
+          const { percent, params } = meter.update(progress);
+          const base = restoreOptions.swap ? 5 : 25;
+          const span = restoreOptions.swap ? 0.8 : 0.6;
+          jobs.updateOperation(running.job.id, base + percent * span, logEvent('job.fetchingChunks', `Fetching ${String(params.done)} of ${String(params.total)} - ${String(params.rate)}, ${String(params.eta)} left`, params));
+        },
+      }),
     });
-    await r2.recordRecovery({ createdAt: newest.createdAt, fileCount: manifest.fileCount, sizeBytes: manifest.sizeBytes });
+    await r2.recordRecovery({ createdAt: newest.createdAt, fileCount: preview.fileCount, sizeBytes: preview.totalBytes });
     logger(logEvent('r2.recovered', `[r2] the recovery point from ${newest.createdAt} is back in this profile`, { createdAt: newest.createdAt }));
   } finally {
     release();

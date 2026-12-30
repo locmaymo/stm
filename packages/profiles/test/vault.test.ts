@@ -323,3 +323,36 @@ test('while the data is still coming back, the profiles can be shown but not tou
   await listing;
   assert.equal(store.filling, false);
 });
+
+test('transient swap directories at <local>/<profileId>/ are excluded from scan, rebase, and empty-disk check', async (t) => {
+  const { root, durable, vault } = await setup();
+  t.after(async () => { await rm(root, { recursive: true, force: true }); });
+  const first = vault();
+  await first.restore();
+  await put(first.local, 'p1/data/default-user/settings.json', '{"live":true}');
+  await put(first.local, 'p1/config.yaml', 'port: 8000');
+  // Transient swap directories sit beside data/ inside <local>/<profileId>/.
+  await put(first.local, 'p1/.stm-next/default-user/settings.json', '{"staged":true}');
+  await put(first.local, 'p1/.stm-kept/default-user/settings.json', '{"kept":true}');
+  await put(first.local, 'p1/.stm-trash-abc/default-user/settings.json', '{"trash":true}');
+  await first.flush();
+  assert.ok((await readdir(durable)).some((name) => name.startsWith('base-')), 'first flush writes a base');
+
+  // Unpacking onto a fresh machine brings back only real profile files, none of the transient dirs.
+  const second = vault();
+  await second.restore();
+  assert.deepEqual(await tree(second.local), {
+    'p1/data/default-user/settings.json': '{"live":true}',
+    'p1/config.yaml': 'port: 8000',
+  });
+
+  // A machine whose local directory only has transient swap directories counts as empty and restores from the pack.
+  const onlyTransientLocal = join(root, 'machine-only-transient');
+  await put(onlyTransientLocal, 'p1/.stm-next/partial.txt', 'abandoned');
+  await put(onlyTransientLocal, 'p1/.stm-kept/old.txt', 'old');
+  await put(onlyTransientLocal, 'p1/.stm-trash-1/del.txt', 'del');
+  const third = vault(onlyTransientLocal);
+  await third.restore();
+  assert.equal(await readFile(join(onlyTransientLocal, 'p1/data/default-user/settings.json'), 'utf8'), '{"live":true}');
+  assert.equal(await readFile(join(onlyTransientLocal, 'p1/config.yaml'), 'utf8'), 'port: 8000');
+});
