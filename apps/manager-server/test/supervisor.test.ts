@@ -177,7 +177,8 @@ test('SillyTavern is given the heap asked for, and running out of it is said as 
   while (!ended() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
   const text = lines.map(logLineText);
   const limit = Number(/heap limit (\d+)/u.exec(text.join('\n'))?.[1]);
-  assert.ok(limit > 0 && limit < 200, `the heap asked for is the one it got (${limit} MiB)`);
+  // Node adds room of its own for new objects: 192 MiB in 24, less before.
+  assert.ok(limit > 0 && limit < 512, `the heap asked for is the one it got (${limit} MiB)`);
   assert.equal(lines.filter(isLogEvent).find((event) => event.code === 'sillytavern.heap')?.params?.heap, 64);
   const starved = lines.filter(isLogEvent).find((event) => event.code === 'sillytavern.outOfMemory');
   assert.equal(starved?.params?.heap, 64, text.slice(-6).join('\n'));
