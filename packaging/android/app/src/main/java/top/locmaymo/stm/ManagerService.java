@@ -30,6 +30,7 @@ import java.net.ServerSocket;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -61,9 +62,13 @@ public class ManagerService extends Service {
 
     /** Read by the activity: where the console is, and what is happening. */
     static volatile int port = DEFAULT_PORT;
+    /** Per-run secret passed via STM_APP_TOKEN so the app's WebView opens signed in; kept in memory only. */
+    static volatile String appToken = "";
     static volatile String status = "";
     static volatile boolean failed = false;
     static volatile boolean running = false;
+    /** True once the manager process has been started for the current port and appToken. */
+    static volatile boolean started = false;
     /**
      * Stopped from the notification: the reader asked for it, so the screen
      * says so rather than that something went wrong, and opening the app
@@ -140,12 +145,15 @@ public class ManagerService extends Service {
 
     private void runManager() {
         running = true;
+        started = false;
         try {
             Map<String, String> env = Payload.prepare(this, this::setStatus);
             stopStaleManager();
             int chosen = freePort(DEFAULT_PORT);
+            String token = randomHex(24);
+            String nextAppToken = randomHex(32);
             port = chosen;
-            String token = randomToken();
+            appToken = nextAppToken;
             writeText(new File(getFilesDir(), "shutdown-token"), chosen + "\n" + token);
 
             // Stopped while unpacking: there is nothing to start.
@@ -155,10 +163,12 @@ public class ManagerService extends Service {
             builder.environment().putAll(env);
             builder.environment().put("STM_PORT", String.valueOf(chosen));
             builder.environment().put("STM_SHUTDOWN_TOKEN", token);
+            builder.environment().put("STM_APP_TOKEN", nextAppToken);
             builder.directory(new File(getFilesDir(), "manager"));
             builder.redirectErrorStream(true);
             acquireWakeLock();
             process = builder.start();
+            started = true;
             // Stopped in the moment between the check above and the start.
             if (stopping) requestShutdown(chosen, token);
             updateNotification(getString(R.string.notification_running));
@@ -174,8 +184,10 @@ public class ManagerService extends Service {
             failed = true;
             setStatus(getString(R.string.status_failed, String.valueOf(error.getMessage())));
         } finally {
+            started = false;
             running = false;
             process = null;
+            appToken = "";
             releaseWakeLock();
             if (restartRequested) {
                 restartRequested = false;
@@ -415,11 +427,11 @@ public class ManagerService extends Service {
         return saved.length >= 2 ? saved[1].trim() : null;
     }
 
-    private static String randomToken() {
-        byte[] bytes = new byte[24];
+    private static String randomHex(int byteCount) {
+        byte[] bytes = new byte[byteCount];
         new SecureRandom().nextBytes(bytes);
-        StringBuilder text = new StringBuilder();
-        for (byte value : bytes) text.append(String.format("%02x", value));
+        StringBuilder text = new StringBuilder(byteCount * 2);
+        for (byte value : bytes) text.append(String.format(Locale.ROOT, "%02x", value));
         return text.toString();
     }
 
