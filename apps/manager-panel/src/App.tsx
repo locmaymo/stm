@@ -4642,7 +4642,6 @@ interface R2KeysForm {
 
 interface R2ScheduleForm {
   readonly hotIntervalMinutes: number;
-  readonly coldIntervalHours: number;
   readonly keepRecent: number;
   readonly keepDaily: number;
   readonly keepWeekly: number;
@@ -4660,7 +4659,6 @@ function r2KeysFrom(config: R2Config | null): R2KeysForm {
 function r2ScheduleFrom(config: R2Config | null): R2ScheduleForm {
   return {
     hotIntervalMinutes: config?.schedule.hotIntervalMinutes ?? 5,
-    coldIntervalHours: config?.schedule.coldIntervalHours ?? 6,
     keepRecent: config?.retention.keepRecent ?? 24,
     keepDaily: config?.retention.keepDaily ?? 30,
     keepWeekly: config?.retention.keepWeekly ?? 0,
@@ -4680,9 +4678,9 @@ function r2ScheduleFrom(config: R2Config | null): R2ScheduleForm {
  */
 const CUSTOM_CHOICE = 'custom';
 const R2_UPLOAD_CHOICES = [
-  { id: '5m', label: 'console.every5Minutes', hotIntervalMinutes: 5, coldIntervalHours: 6 },
-  { id: '15m', label: 'console.every15Minutes', hotIntervalMinutes: 15, coldIntervalHours: 12 },
-  { id: '1h', label: 'console.everyHour', hotIntervalMinutes: 60, coldIntervalHours: 24 },
+  { id: '5m', label: 'console.every5Minutes', hotIntervalMinutes: 5 },
+  { id: '15m', label: 'console.every15Minutes', hotIntervalMinutes: 15 },
+  { id: '1h', label: 'console.everyHour', hotIntervalMinutes: 60 },
 ] as const;
 const R2_HISTORY_CHOICES = [
   { id: '7d', label: 'console.r2Back7Days', keepRecent: 24, keepDaily: 7, keepWeekly: 0 },
@@ -4698,8 +4696,8 @@ const LOCAL_BACKUP_CHOICES = [
   { id: '6h', label: 'console.every6Hours', intervalMinutes: 360 },
   { id: '1d', label: 'console.everyDay', intervalMinutes: 1440 },
 ] as const;
-function uploadChoice(hotIntervalMinutes: number, coldIntervalHours: number) {
-  return R2_UPLOAD_CHOICES.find((choice) => choice.hotIntervalMinutes === hotIntervalMinutes && choice.coldIntervalHours === coldIntervalHours);
+function uploadChoice(hotIntervalMinutes: number) {
+  return R2_UPLOAD_CHOICES.find((choice) => choice.hotIntervalMinutes === hotIntervalMinutes);
 }
 
 function historyChoice(keepRecent: number, keepDaily: number, keepWeekly: number) {
@@ -4708,7 +4706,7 @@ function historyChoice(keepRecent: number, keepDaily: number, keepWeekly: number
 
 /** The schedule in one line, for the card: "Every 5 minutes · 30 days back". */
 function r2ScheduleSummary(t: Translate, config: R2Config): string {
-  const upload = uploadChoice(config.schedule.hotIntervalMinutes, config.schedule.coldIntervalHours);
+  const upload = uploadChoice(config.schedule.hotIntervalMinutes);
   const history = historyChoice(config.retention.keepRecent, config.retention.keepDaily, config.retention.keepWeekly);
   return `${upload ? t(upload.label) : t('console.r2Custom')} · ${history ? t('console.r2BackFor', { period: t(history.label) }) : t('console.r2Custom')}`;
 }
@@ -7302,11 +7300,10 @@ function R2ScheduleDialog({ t, open, onOpenChange, config, onSave }: { t: Transl
     } finally { setBusy(false); }
   };
 
-  const upload = uploadChoice(form.hotIntervalMinutes, form.coldIntervalHours);
+  const upload = uploadChoice(form.hotIntervalMinutes);
   const history = historyChoice(form.keepRecent, form.keepDaily, form.keepWeekly);
   const exact: Array<{ label: string; value: number; apply: (value: number) => Partial<R2ScheduleForm>; min: number }> = [
     { label: t('console.r2HotEvery'), value: form.hotIntervalMinutes, apply: (value) => ({ hotIntervalMinutes: value }), min: 1 },
-    { label: t('console.r2ColdEvery'), value: form.coldIntervalHours, apply: (value) => ({ coldIntervalHours: value }), min: 1 },
     { label: t('console.r2KeepRecent'), value: form.keepRecent, apply: (value) => ({ keepRecent: value }), min: 1 },
     { label: t('console.r2KeepDaily'), value: form.keepDaily, apply: (value) => ({ keepDaily: value }), min: 0 },
     { label: t('console.r2KeepWeekly'), value: form.keepWeekly, apply: (value) => ({ keepWeekly: value }), min: 0 },
@@ -7325,7 +7322,7 @@ function R2ScheduleDialog({ t, open, onOpenChange, config, onSave }: { t: Transl
           value={upload?.id ?? CUSTOM_CHOICE}
           choices={R2_UPLOAD_CHOICES.map((choice) => ({ id: choice.id, text: t(choice.label) }))}
           customLabel={t('console.r2Custom')}
-          onChange={(id) => { const choice = R2_UPLOAD_CHOICES.find((item) => item.id === id); if (choice) set({ hotIntervalMinutes: choice.hotIntervalMinutes, coldIntervalHours: choice.coldIntervalHours }); }}
+          onChange={(id) => { const choice = R2_UPLOAD_CHOICES.find((item) => item.id === id); if (choice) set({ hotIntervalMinutes: choice.hotIntervalMinutes }); }}
         />
         <div className="grid gap-1.5">
           <ChoiceSelect

@@ -91,7 +91,7 @@ function makeR2Config(overrides: Partial<R2Config> = {}): R2Config {
   };
 }
 
-const CLEAN_SCHEDULER: SchedulerHealth = { failing: null, waiting: null, missing: 0 };
+const CLEAN_SCHEDULER: SchedulerHealth = { failing: null, waiting: null };
 
 function deps(overrides: Partial<BackupHealthDeps> = {}): BackupHealthDeps {
   return {
@@ -102,6 +102,7 @@ function deps(overrides: Partial<BackupHealthDeps> = {}): BackupHealthDeps {
     saving: () => false,
     cloud: async () => makeR2Config(),
     scheduler: () => CLEAN_SCHEDULER,
+    cloudMissing: async () => 0,
     ...overrides,
   };
 }
@@ -181,7 +182,6 @@ test('trouble priority is reconnect_required > waiting_for_answer > failing > no
   const troubledScheduler: SchedulerHealth = {
     waiting: { since: '2026-09-28T09:10:00.000Z', label: 'laptop' },
     failing: { since: '2026-09-28T09:20:00.000Z', reason: 'disk full' },
-    missing: 5,
   };
 
   // 1. reconnect_required wins over everything else.
@@ -237,8 +237,8 @@ test('trouble priority is reconnect_required > waiting_for_answer > failing > no
   // 5. incomplete takes max(localMissing, cloudMissing) when nothing higher is active.
   const fifth = await backupHealth(deps({
     backups: async () => [incompleteManifest],
-    cloud: async () => makeR2Config({ lastUploadAt: '2026-09-28T09:30:00.000Z' }),
-    scheduler: () => ({ failing: null, waiting: null, missing: 5 }),
+    cloud: async () => makeR2Config({ enabled: true, configured: true, lastUploadAt: '2026-09-28T09:30:00.000Z' }),
+    cloudMissing: async () => 5,
   }));
   assert.deepEqual(fifth.trouble, { code: 'incomplete', since: '2026-09-28T09:30:00.000Z', detail: '5' });
 });
@@ -283,7 +283,7 @@ test('incomplete uses max(local, cloud) missing files while local.lastAt points 
       configured: true,
       lastUploadAt: '2026-09-28T10:05:00.000Z',
     }),
-    scheduler: () => ({ failing: null, waiting: null, missing: 2 }),
+    cloudMissing: async () => 2,
   }));
   assert.equal(cloudOnly.local.lastAt, '2026-09-28T09:00:00.000Z');
   assert.deepEqual(cloudOnly.trouble, { code: 'incomplete', since: '2026-09-28T10:05:00.000Z', detail: '2' });

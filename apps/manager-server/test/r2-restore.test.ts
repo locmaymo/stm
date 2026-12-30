@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { getPlatformPaths } from '../../../packages/platform/src/index.js';
 import { BackupStore } from '../../../packages/backup/src/index.js';
 import { R2Manager } from '../../../packages/r2/src/index.js';
-import { CHUNK_BYTES } from '../../../packages/r2/src/sync.js';
+import { CHUNK_BYTES, encodeBlob, encodeSnapshot, blobKey, snapshotKey, type R2Snapshot } from '../../../packages/r2/src/sync.js';
 import { REMOTE_NAME_SLUG, type Profile } from '../../../packages/contracts/src/index.js';
 import { fetchSnapshotToLibrary, recoverProfileFromR2, restoreSnapshotInPlace } from '../src/r2-restore.js';
 import { syncProfileToR2 } from '../src/r2-scheduler.js';
@@ -299,4 +299,34 @@ test('in saver mode an unattended recovery writes in place and falls back past a
   // What the broken point had written before it failed is gone with it.
   await assert.rejects(() => readFile(join(second.dataRoot, 'chats', 'new.jsonl')), { code: 'ENOENT' });
   assert.deepEqual(await second.backups.list(), []);
+});
+
+test('a legacy snapshot without contents lists and restores cleanly', async () => {
+  const { profile, backups, r2, dataRoot, objects } = await createWorld();
+  const raw = Buffer.from('{"theme":"classic"}', 'utf8');
+  const { createHash } = await import('node:crypto');
+  const hash = createHash('sha256').update(raw).digest('hex');
+  objects.set(blobKey('sillytavern-manager/', hash), await encodeBlob(raw, true));
+  const legacyId = '2026-08-01T10-00-00-000Z.f1.b19';
+  const legacy: R2Snapshot = {
+    schemaVersion: 1,
+    id: legacyId,
+    createdAt: '2026-08-01T10:00:00.000Z',
+    profileId: profile.id,
+    profileName: profile.name,
+    layout: 'data',
+    fingerprint: 'legacy',
+    files: [{ name: 'settings.json', sizeBytes: raw.byteLength, mtimeMs: 1000, chunks: [{ hash, offset: 0, length: raw.byteLength }] }],
+  };
+  objects.set(snapshotKey('sillytavern-manager/', profile.id, legacyId), await encodeSnapshot(legacy));
+
+  const [listed] = await r2.listSnapshots(profile.id);
+  assert.equal(listed?.id, legacyId);
+  assert.equal(listed?.contents, undefined);
+  const fetched = await fetchSnapshotToLibrary({ profile, r2, backups, snapshotId: legacyId });
+  const archivePath = await backups.getArchivePath(fetched.manifest.id);
+  assert.ok(archivePath);
+  await rm(dataRoot, { recursive: true, force: true });
+  await backups.restore(profile, archivePath, { mode: 'replace' });
+  assert.equal(await readFile(join(dataRoot, 'settings.json'), 'utf8'), '{"theme":"classic"}');
 });

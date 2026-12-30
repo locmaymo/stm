@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
-import { open, type FileHandle } from 'node:fs/promises';
+import fs, { type FileHandle } from 'node:fs/promises';
 import { gunzip, gzip } from 'node:zlib';
 import { promisify } from 'node:util';
-import type { ProfileLayout } from '../../contracts/src/index.js';
+import type { BackupContents, ProfileLayout } from '../../contracts/src/index.js';
 
 const gzipAsync = promisify(gzip);
 const gunzipAsync = promisify(gunzip);
@@ -75,6 +75,8 @@ export interface R2Snapshot {
   /** The profile fingerprint this was taken at, so an unchanged profile is skipped. */
   readonly fingerprint: string;
   readonly files: readonly HashedFile[];
+  /** Absent on a snapshot written before contents were recorded. */
+  readonly contents?: BackupContents;
 }
 
 export class SyncError extends Error {
@@ -150,6 +152,7 @@ export function parseSnapshot(value: unknown): R2Snapshot {
   if (value.schemaVersion !== SNAPSHOT_SCHEMA_VERSION) throw new SyncError('unsupported_snapshot', 'A stored snapshot uses a schema this manager cannot read');
   const files = value.files;
   if (!Array.isArray(files)) throw new SyncError('unreadable_snapshot', 'A stored snapshot carries no file list');
+  const contents = parseContents(value.contents);
   return {
     schemaVersion: SNAPSHOT_SCHEMA_VERSION,
     id: requireString(value.id, 'id'),
@@ -159,6 +162,7 @@ export function parseSnapshot(value: unknown): R2Snapshot {
     layout: value.layout === 'public' ? 'public' : 'data',
     fingerprint: typeof value.fingerprint === 'string' ? value.fingerprint : '',
     files: files.map((file) => parseHashedFile(file)),
+    ...(contents ? { contents } : {}),
   };
 }
 
@@ -173,7 +177,7 @@ export function parseSnapshot(value: unknown): R2Snapshot {
 export async function hashFile(name: string, path: string): Promise<HashedFile | null> {
   let handle: FileHandle;
   try {
-    handle = await open(path, 'r');
+    handle = await fs.open(path, 'r');
   } catch (error: unknown) {
     if (isFileNotFound(error)) return null;
     throw error;
@@ -263,6 +267,35 @@ function requireString(value: unknown, field: string): string {
 function requireNumber(value: unknown, field: string): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw new SyncError('unreadable_snapshot', `A stored snapshot has an invalid ${field}`);
   return value;
+}
+
+function parseContents(value: unknown): BackupContents | undefined {
+  if (!isRecord(value)) return undefined;
+  const missing = isRecord(value.missing) ? value.missing : null;
+  if (
+    !isNonNegativeInt(value.chats)
+    || !isNonNegativeInt(value.characters)
+    || !isNonNegativeInt(value.worlds)
+    || !isNonNegativeInt(value.backgrounds)
+    || !isNonNegativeInt(value.extensions)
+    || !isNonNegativeInt(value.users)
+    || !missing
+    || !isNonNegativeInt(missing.count)
+    || !Array.isArray(missing.names)
+  ) return undefined;
+  return {
+    chats: value.chats,
+    characters: value.characters,
+    worlds: value.worlds,
+    backgrounds: value.backgrounds,
+    extensions: value.extensions,
+    users: value.users,
+    missing: { count: missing.count, names: missing.names.filter((name): name is string => typeof name === 'string') },
+  };
+}
+
+function isNonNegativeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

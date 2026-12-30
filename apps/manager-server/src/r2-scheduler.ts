@@ -1,11 +1,13 @@
 import { logEvent, logLineText, type BackupManifest, type LogSink, type Profile, type TransferProgress } from '../../../packages/contracts/src/index.js';
 import { BackupStore, type ArchiveSource } from '../../../packages/backup/src/index.js';
+import { parseOtherUserName } from '../../../packages/backup/src/contents.js';
 import { isWaitingProfile, ProfileStore } from '../../../packages/profiles/src/index.js';
 import { R2Error, R2Manager, type SyncSource } from '../../../packages/r2/src/index.js';
 import type { R2Config } from '../../../packages/contracts/src/index.js';
-import { hashFile, looksUnchanged, type HashedFile } from '../../../packages/r2/src/sync.js';
+import { hashFile, looksUnchanged, type HashedFile, type R2Snapshot } from '../../../packages/r2/src/sync.js';
 import { ioConcurrency, runPooled } from '../../../packages/platform/src/index.js';
-import { lstat } from 'node:fs/promises';
+import type { Stats } from 'node:fs';
+import fs from 'node:fs/promises';
 
 /**
  * Trees that are rebuilt from what is beside them.
@@ -17,26 +19,9 @@ import { lstat } from 'node:fs/promises';
  */
 const REGENERABLE = ['backups/', 'thumbnails/', 'vectors/', '_webpack/', '_cache/', 'node_modules/', '.git/'];
 
-/**
- * The part of a profile worth sending every few minutes.
- *
- * These are small and are what an hour of use actually changes: the chats
- * themselves, the character cards, the lorebooks, the settings. Everything
- * else - backgrounds, uploaded images, extension payloads - is large, is
- * touched rarely, and rides on the slow clock instead. Both end up in the same
- * recovery point either way; the tier decides how often it is looked at, not
- * whether it is kept. A device that shares its data with others looks at
- * everything on every run; see `syncProfileToR2`.
- */
-const HOT_PREFIXES = [
-  'chats/', 'characters/', 'groups/', 'group chats/', 'worlds/',
-  // SillyTavern keeps presets in one directory per backend, spelled out, with
-  // spaces. An earlier list guessed `presets/`, which exists in no version, so
-  // editing a preset waited for the slow clock instead of the fast one.
-  'OpenAI Settings/', 'TextGen Settings/', 'NovelAI Settings/', 'KoboldAI Settings/',
-  'context/', 'instruct/', 'sysprompt/', 'reasoning/', 'QuickReplies/', 'themes/', 'movingUI/',
-];
-const HOT_FILES = ['settings.json', 'secrets.json', 'stats.json', 'config.yaml', 'config.yml'];
+/** Brief retries for transient file locks (EACCES, EPERM, EBUSY, EIO) before marking a file missing. */
+const UNREADABLE_RETRIES = 2;
+const UNREADABLE_RETRY_BASE_MS = 25;
 
 /**
  * How often the usage log is allowed to go up, at the most.
@@ -111,7 +96,6 @@ const HANDOVER_RECHECK_MS = 2 * 60 * 1000;
 export interface SchedulerHealth {
   readonly failing: { readonly since: string; readonly reason: string } | null;
   readonly waiting: { readonly since: string; readonly label: string } | null;
-  readonly missing: number;
 }
 
 /** Small, bounded scheduler. It only runs after the manager is ready and never blocks requests. */
@@ -135,8 +119,6 @@ export class BackupScheduler {
   private failingState: { readonly since: string; readonly reason: string } | null = null;
   /** Standing handover wait, kept separate from failures so neither masks the other. */
   private waitingState: { readonly since: string; readonly label: string } | null = null;
-  /** Missing file count from the newest cloud backup, recorded when cloud sync reports it. */
-  private lastCloudMissing = 0;
   /** When the frequent tier last went up, so its clock survives a tick that did nothing. */
   private lastHotUploadAt: number | null = null;
   /** The same, for the usage log, which now has a clock rather than a tier. */
@@ -147,6 +129,8 @@ export class BackupScheduler {
   private readonly sharing: BackupSchedulerOptions['sharing'] | null;
   /** Set when something asked for the next run not to wait for the clock. */
   private pushRequested = false;
+  /** Fingerprint of the last run that had unreadable files, so pushNow does not spin every few seconds. */
+  private lastMissingFingerprint: string | null = null;
   /** When storage was last asked whether other devices share it; see `lookForSharing`. */
   private lookedForSharingAt: number | null = null;
   /** The last answer about a waiting handover, and when it was given. */
@@ -185,6 +169,12 @@ export class BackupScheduler {
       if (!profile || isWaitingProfile(profile)) return;
       const fingerprint = await this.backups.fingerprint(profile);
       if (config.lastFingerprint === fingerprint) return;
+      const interval = Math.min(config.schedule.hotIntervalMinutes, SHARED_HOT_INTERVAL_MINUTES);
+      if (
+        this.lastMissingFingerprint === fingerprint
+        && this.lastHotUploadAt !== null
+        && this.now().getTime() - this.lastHotUploadAt < interval * 60 * 1000
+      ) return;
       await this.sendChanges(profile, fingerprint, 'hot');
     } catch (error: unknown) {
       const reason = error instanceof Error ? error.message : 'unknown error';
@@ -195,11 +185,22 @@ export class BackupScheduler {
   }
 
   /** One backup to storage, with the answer "another device is in use now" acted on. */
-  private async sendChanges(profile: Profile, fingerprint: string, tier: 'hot' | 'cold'): Promise<Awaited<ReturnType<typeof syncProfileToR2>> | null> {
+  private async sendChanges(
+    profile: Profile,
+    fingerprint: string,
+    tier: 'hot' | 'cold',
+    ledgerVerified = false,
+  ): Promise<Awaited<ReturnType<typeof syncProfileToR2>> | null> {
     try {
-      const result = await syncProfileToR2({ profile, backups: this.backups, r2: this.r2, tier, fingerprint, logger: this.logger });
+      const result = await syncProfileToR2({
+        profile, backups: this.backups, r2: this.r2, tier, fingerprint, logger: this.logger,
+        ...(ledgerVerified ? { ledgerVerified: true } : {}),
+      });
       this.lastHotUploadAt = this.now().getTime();
-      this.logger(logEvent('backup.r2Synced', `[backup] ${tier === 'cold' ? 'full' : 'frequent'} R2 backup: ${result.uploadedChunks} chunk(s) sent, ${result.fileCount} file(s) recorded`, { tier, chunks: result.uploadedChunks, files: result.fileCount }));
+      this.lastMissingFingerprint = result.unreadable > 0 ? fingerprint : null;
+      if (result.written !== false || result.uploadedChunks > 0) {
+        this.logger(logEvent('backup.r2Synced', `[backup] ${tier === 'cold' ? 'full' : 'frequent'} R2 backup: ${result.uploadedChunks} chunk(s) sent, ${result.fileCount} file(s) recorded`, { tier, chunks: result.uploadedChunks, files: result.fileCount }));
+      }
       return result;
     } catch (error: unknown) {
       // Another device took the number this one reached for: it is the one in use now.
@@ -218,17 +219,12 @@ export class BackupScheduler {
     this.timer.unref();
   }
 
-  /** What the scheduler knows about its own standing trouble and newest cloud missing count. */
+  /** What the scheduler knows about its own standing trouble. */
   public health(): SchedulerHealth {
     return {
       failing: this.failingState ? { ...this.failingState } : null,
       waiting: this.waitingState ? { ...this.waitingState } : null,
-      missing: this.lastCloudMissing,
     };
-  }
-
-  private recordCloudMissing(count: number): void {
-    this.lastCloudMissing = Math.max(0, Math.floor(count));
   }
 
   private clearFailure(): void {
@@ -340,7 +336,7 @@ export class BackupScheduler {
          * copy taken now is a ZIP with nothing in it, written as the newest
          * backup - the one a restore reaches for first.
          */
-        if (!await lstat(profile.dataPath).then(() => true, () => false)) throw new Error(`the profile's data is not at ${profile.dataPath}, so there is nothing to copy from there`);
+        if (!await fs.lstat(profile.dataPath).then(() => true, () => false)) throw new Error(`the profile's data is not at ${profile.dataPath}, so there is nothing to copy from there`);
         // Safety copies expire on a clock, not only when something new is written.
         await this.backups.pruneCreated(profile.id);
         const fingerprint = await this.backups.fingerprint(profile);
@@ -471,12 +467,24 @@ export class BackupScheduler {
     const asked = this.pushRequested;
     this.pushRequested = false;
     const hotDue = asked || this.lastHotUploadAt === null || this.now().getTime() - this.lastHotUploadAt >= interval * 60 * 1000;
-    // Nothing has changed and the slow clock is not up: the cheapest tick there
-    // is, and the common one. No further request is made at all.
+    // Nothing has changed and the verification clock is not up: the cheapest
+    // tick there is, and the common one. No further request is made at all.
     if (!coldDue && (!hotDue || config.lastFingerprint === fingerprint)) return;
 
     const tier = coldDue ? 'cold' : 'hot';
-    if (!await this.sendChanges(profile, fingerprint, tier)) return;
+    // On a weekly verification pass, run a due reconcile first so its listing
+    // refreshes the blob ledger and the cold run does not list blobs twice.
+    let ledgerVerified = false;
+    if (tier === 'cold' && await this.r2.reconcileDue()) {
+      if (await this.r2.pruneDue()) await this.r2.pruneSnapshots(profile.id);
+      try {
+        await this.r2.reconcile();
+        ledgerVerified = true;
+      } catch {
+        // Let the cold backup proceed and list blobs directly.
+      }
+    }
+    if (!await this.sendChanges(profile, fingerprint, tier, ledgerVerified)) return;
 
     // Thinning needs a listing, which is charged. Asking for one after every
     // upload spent it on being told there was nothing to thin.
@@ -496,7 +504,7 @@ export interface SyncProfileOptions {
   readonly profile: Profile;
   readonly backups: BackupStore;
   readonly r2: R2Manager;
-  /** `cold` walks the whole profile; `hot` only the part worth reading every few minutes. */
+  /** `cold` re-hashes every file and verifies stored chunks; `hot` hashes only what stat says moved. */
   readonly tier: 'hot' | 'cold';
   readonly fingerprint?: string;
   readonly logger?: LogSink;
@@ -504,6 +512,8 @@ export interface SyncProfileOptions {
   readonly onProgress?: (progress: TransferProgress) => void;
   /** False for the copy a device takes of itself before catching up; see `R2SyncInput.generation`. */
   readonly generation?: boolean;
+  /** True when the caller already reconciled the blob ledger right before a cold run. */
+  readonly ledgerVerified?: boolean;
 }
 
 /** The files a device shares but cannot hold, as the list it agreed on names them. */
@@ -518,16 +528,25 @@ export function unheldFiles(place: { readonly files: readonly HashedFile[] | nul
  * may have changed since `known` was true.
  */
 export async function hashProfile(profile: Profile, backups: BackupStore, known: ReadonlyMap<string, HashedFile>): Promise<{ hashed: SyncSource[]; carried: HashedFile[] }> {
-  const sources = (await backups.sources(profile)).filter((source) => !isRegenerable(source.name));
-  return await hashChanged(sources, known);
+  const inventory = await backups.inventory(profile);
+  const sources = inventory.sources.filter((source) => !isRegenerable(source.name));
+  const invMissing = inventory.missing.filter((name) => !isRegenerable(name));
+  const { hashed, carried, missing } = await hashChanged(sources, known, false);
+  // What a device takes in replaces what is on its disk. A file that is there
+  // and cannot be read would count as unchanged, or as absent, and be replaced
+  // with nobody having seen what was in it; the next look is a minute away.
+  if (missing.length > 0) throw new Error(`${missing.length} file(s) cannot be read right now, starting with ${missing[0]}, so nothing is taken in yet`);
+  const seen = new Set<string>([...hashed.map((source) => source.file.name), ...carried.map((file) => file.name)]);
+  const carriedMissing = carryMissing(invMissing, [...known.values()], seen);
+  return { hashed, carried: [...carried, ...carriedMissing] };
 }
 
 /**
  * Send one recovery point to R2, sharing everything the bucket already holds.
  *
- * The scheduler calls this on its clock and the panel calls it on demand; the
- * only difference is the tier, so both write the same shape of recovery point
- * and neither can drift from the other.
+ * Every run walks the full profile via `inventory`, stats every file, and reads
+ * only what changed (`hot`) or re-hashes everything (`cold`). An unreadable
+ * previous snapshot only means reading more files, never writing a partial one.
  */
 export async function syncProfileToR2(options: SyncProfileOptions): Promise<Awaited<ReturnType<R2Manager['syncProfile']>>> {
   const { profile, backups, r2, tier } = options;
@@ -540,30 +559,35 @@ export async function syncProfileToR2(options: SyncProfileOptions): Promise<Awai
    */
   const place = await r2.syncPlace();
   const shared = place !== null && place.profileId === profile.id && place.files !== null ? place : null;
-  const previous = shared ? { files: shared.files ?? [] } : await previousSnapshot(r2, profile.id, options.logger);
-  const known = new Map((previous?.files ?? []).map((file) => [file.name, file]));
-  const sources = (await backups.sources(profile)).filter((source) => !isRegenerable(source.name));
-  /*
-   * A device that shares its data looks at every file on every run.
-   *
-   * What it sends is what the next device starts on, and the slow clock is six
-   * hours: an extension installed here, or a background added, did not reach
-   * the other device for that long. Worse, the fast run recorded the whole
-   * profile's fingerprint as sent, so nothing looked again until the slow one.
-   * A file whose size and time have not moved costs one stat, so looking at
-   * all of them is cheap; only what changed is read.
-   */
-  const complete = tier === 'cold' || shared !== null;
-  const considered = complete ? sources : sources.filter((source) => isHot(source.name));
-  const { hashed, carried } = await hashChanged(considered, known);
-  // A hot run names the cold files from the last recovery point rather than
-  // re-reading them, so what it writes is still a complete profile.
-  const untouched = complete ? [] : (previous?.files ?? []).filter((file) => !isHot(file.name));
+  let previous = shared ? null : await previousSnapshot(r2, profile.id, options.logger);
+  const previousFiles = shared ? (shared.files ?? []) : (previous?.files ?? []);
+  const known = new Map(previousFiles.map((file) => [file.name, file]));
+  const inventory = await backups.inventory(profile);
+  const sources = inventory.sources.filter((source) => !isRegenerable(source.name));
+  const invMissing = inventory.missing.filter((name) => !isRegenerable(name));
+  const { hashed, carried, missing: readMissing } = await hashChanged(sources, known, tier === 'cold');
+  const seen = new Set<string>([...hashed.map((source) => source.file.name), ...carried.map((file) => file.name)]);
+  // Keep previously known entries for files or folders that could not be read,
+  // so another device never mistakes a transient lock for a deletion.
+  const carriedMissing = carryMissing(invMissing, previousFiles, seen);
   // Files this device's file system cannot hold are on no disk walk, and
   // leaving them out would read to the other devices as deleting them.
-  const unheld = shared ? unheldFiles(shared, new Set(sources.map((source) => source.name))) : [];
+  const unheld = shared ? unheldFiles(shared, new Set([...sources.map((source) => source.name), ...seen])) : [];
+  const missing = [...new Set([...invMissing, ...readMissing])].sort();
+  // A file that stays locked is tried again on every run; without the last
+  // recovery point to compare with, each try would write the same one again.
+  if (shared && missing.length > 0) previous = await previousSnapshot(r2, profile.id, options.logger);
   return await r2.syncProfile({
-    profile, sources: hashed, carried: [...carried, ...untouched, ...unheld], fingerprint, tier,
+    profile,
+    sources: hashed,
+    carried: [...carried, ...carriedMissing, ...unheld],
+    missing,
+    linked: inventory.linked,
+    known: previousFiles,
+    previous,
+    fingerprint,
+    tier,
+    ...(options.ledgerVerified ? { ledgerVerified: true } : {}),
     ...(options.generation === false ? { generation: false } : {}),
     ...(options.signal ? { signal: options.signal } : {}),
     ...(options.onProgress ? { onProgress: options.onProgress } : {}),
@@ -573,31 +597,85 @@ export async function syncProfileToR2(options: SyncProfileOptions): Promise<Awai
 /**
  * Hash what a stat says may have moved, and carry the rest forward untouched.
  *
- * Reading eleven thousand chat files to find the three that changed is the
- * expensive part of any incremental backup, and on a hosted volume it is the
- * only expensive part. Size and modification time answer it with one stat, and
- * a file whose answer has not moved keeps the chunk list it already had.
+ * When `rehashAll` is true (a `cold` pass), `looksUnchanged` is bypassed so
+ * edits that preserved size and modification time are still caught. Files that
+ * vanish (ENOENT) leave the snapshot; files that fail with another error are
+ * retried briefly, then carried from `known` (if available) and listed in
+ * `missing`.
  */
-async function hashChanged(sources: readonly ArchiveSource[], known: ReadonlyMap<string, HashedFile>): Promise<{ hashed: SyncSource[]; carried: HashedFile[] }> {
+async function hashChanged(
+  sources: readonly ArchiveSource[],
+  known: ReadonlyMap<string, HashedFile>,
+  rehashAll: boolean,
+): Promise<{ hashed: SyncSource[]; carried: HashedFile[]; missing: string[] }> {
   const hashed: SyncSource[] = [];
   const carried: HashedFile[] = [];
+  const missing: string[] = [];
   await runPooled(sources, ioConcurrency(), async (source) => {
-    let details;
-    try {
-      details = await lstat(source.path);
-    } catch {
-      // Gone since the walk. It simply leaves this recovery point.
+    const previous = known.get(source.name);
+    const details = await statWithRetry(source.path);
+    if (details === 'gone') return;
+    if (details === 'unreadable') {
+      if (previous) carried.push(previous);
+      missing.push(source.name);
       return;
     }
-    const previous = known.get(source.name);
-    if (looksUnchanged(previous, details.size, details.mtimeMs)) { carried.push(previous); return; }
-    const file = await hashFile(source.name, source.path);
-    if (file) hashed.push({ file, path: source.path });
+    if (!rehashAll && looksUnchanged(previous, details.size, details.mtimeMs)) { carried.push(previous); return; }
+    const file = await hashWithRetry(source.name, source.path);
+    if (file === 'gone') return;
+    if (file === 'unreadable') {
+      if (previous) carried.push(previous);
+      missing.push(source.name);
+      return;
+    }
+    hashed.push({ file, path: source.path });
   });
-  return { hashed, carried };
+  return { hashed, carried, missing };
 }
 
-async function previousSnapshot(r2: R2Manager, profileId: string, logger?: LogSink): Promise<{ files: readonly HashedFile[] } | null> {
+async function statWithRetry(path: string): Promise<Stats | 'gone' | 'unreadable'> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await fs.lstat(path);
+    } catch (error: unknown) {
+      if (isVanished(error)) return 'gone';
+      if (attempt >= UNREADABLE_RETRIES) return 'unreadable';
+      await new Promise((resolve) => { setTimeout(resolve, UNREADABLE_RETRY_BASE_MS * (attempt + 1)); });
+    }
+  }
+}
+
+async function hashWithRetry(name: string, path: string): Promise<HashedFile | 'gone' | 'unreadable'> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const file = await hashFile(name, path);
+      return file ?? 'gone';
+    } catch (error: unknown) {
+      if (isVanished(error)) return 'gone';
+      if (attempt >= UNREADABLE_RETRIES) return 'unreadable';
+      await new Promise((resolve) => { setTimeout(resolve, UNREADABLE_RETRY_BASE_MS * (attempt + 1)); });
+    }
+  }
+}
+
+function isVanished(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && (error.code === 'ENOENT' || error.code === 'EISDIR');
+}
+
+function carryMissing(missingNames: readonly string[], previousFiles: readonly HashedFile[], seen: Set<string>): HashedFile[] {
+  if (missingNames.length === 0) return [];
+  const carried: HashedFile[] = [];
+  for (const file of previousFiles) {
+    if (seen.has(file.name)) continue;
+    if (missingNames.some((name) => file.name === name || file.name.startsWith(`${name}/`))) {
+      carried.push(file);
+      seen.add(file.name);
+    }
+  }
+  return carried;
+}
+
+async function previousSnapshot(r2: R2Manager, profileId: string, logger?: LogSink): Promise<R2Snapshot | null> {
   try {
     return await r2.latestSnapshot(profileId);
   } catch (error: unknown) {
@@ -610,11 +688,8 @@ async function previousSnapshot(r2: R2Manager, profileId: string, logger?: LogSi
 }
 
 function isRegenerable(name: string): boolean {
-  return REGENERABLE.some((prefix) => name === prefix.slice(0, -1) || name.startsWith(prefix));
-}
-
-function isHot(name: string): boolean {
-  return HOT_FILES.includes(name) || HOT_PREFIXES.some((prefix) => name.startsWith(prefix));
+  const inner = parseOtherUserName(name)?.inner ?? name;
+  return REGENERABLE.some((prefix) => inner === prefix.slice(0, -1) || inner.startsWith(prefix));
 }
 
 function elapsed(now: Date, timestamp: string): number {

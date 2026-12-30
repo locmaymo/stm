@@ -446,10 +446,14 @@ export class BackupStore {
     return (await this.inventory(profile)).sources;
   }
 
-  /** `sources`, with the files that are there and cannot be put in a backup named beside them. */
-  public async inventory(profile: Profile): Promise<{ readonly sources: ArchiveSource[]; readonly missing: string[] }> {
-    const { sources, missing } = await collectInventory(profile);
-    return { sources, missing };
+  /**
+   * `sources`, with the files that are there and cannot be put in a backup
+   * named beside them. `linked` are the ones among those that are links: no
+   * later try will read them, so they are no reason to try again.
+   */
+  public async inventory(profile: Profile): Promise<{ readonly sources: ArchiveSource[]; readonly missing: string[]; readonly linked: string[] }> {
+    const { sources, missing, linked } = await collectInventory(profile);
+    return { sources, missing, linked: [...linked] };
   }
 
   /** Where a name from a backup of this profile lives on this disk, another user's included. */

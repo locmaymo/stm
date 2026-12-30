@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import fs, { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { getPlatformPaths } from '../../../packages/platform/src/index.js';
@@ -479,4 +479,67 @@ test('a device that cannot reach storage starts on what it has, and what it chan
   await onPhone.dismissOutcome();
   assert.equal(await onPhone.outcome(), null);
   assert.equal(typeof reach, 'function');
+});
+
+test('files under _users/ sync into sibling user folders and not inside default-user', async () => {
+  const { desk, phone } = await pair();
+  const deskAlice = join(desk.profile.dataPath, 'alice', 'chats', 'Bob', 'hi.jsonl');
+  const deskStorage = join(desk.profile.dataPath, '_storage', 'users.json');
+  await mkdir(dirname(deskAlice), { recursive: true });
+  await mkdir(dirname(deskStorage), { recursive: true });
+  await writeFile(deskAlice, 'hello alice\n', 'utf8');
+  await writeFile(deskStorage, '{"alice":{}}', 'utf8');
+  await desk.send();
+
+  const caught = await phone.catchUp();
+  assert.equal(caught.outcome?.taken, 2);
+  const phoneAlice = join(phone.profile.dataPath, 'alice', 'chats', 'Bob', 'hi.jsonl');
+  const phoneStorage = join(phone.profile.dataPath, '_storage', 'users.json');
+  assert.equal(await readFile(phoneAlice, 'utf8'), 'hello alice\n');
+  assert.equal(await readFile(phoneStorage, 'utf8'), '{"alice":{}}');
+  // Never placed inside default-user/_users/.
+  assert.equal(await phone.read('_users/alice/chats/Bob/hi.jsonl'), null);
+
+  // Deleting on the desk removes it on the phone and prunes empty directories up to dataPath.
+  await rm(deskAlice);
+  await desk.send();
+  const removed = await phone.catchUp();
+  assert.equal(removed.outcome?.removed, 1);
+  await assert.rejects(() => readFile(phoneAlice, 'utf8'), { code: 'ENOENT' });
+});
+
+/** Make one file on this disk refuse to be read, the way a program holding it does. */
+async function whileLocked<T>(path: string, run: () => Promise<T>): Promise<T> {
+  const original = fs.lstat;
+  fs.lstat = (async (target: Parameters<typeof fs.lstat>[0], options?: Parameters<typeof fs.lstat>[1]) => {
+    if (String(target) === path) throw Object.assign(new Error('resource busy'), { code: 'EBUSY' });
+    return await original(target, options);
+  }) as typeof fs.lstat;
+  try { return await run(); } finally { fs.lstat = original; }
+}
+
+test('a file locked on a shared device is not sent as deleted, nor as a new recovery point on every run', async () => {
+  const { desk, phone } = await pair();
+  await desk.write('settings.json', '{"theme":"light"}');
+  await whileLocked(join(desk.data, 'chats', 'Seraphina', 'first.jsonl'), async () => {
+    await desk.send();
+    const points = (await desk.r2.listSnapshots(desk.profile.id)).length;
+    await desk.send();
+    await desk.send();
+    assert.equal((await desk.r2.listSnapshots(desk.profile.id)).length, points);
+  });
+  await phone.catchUp();
+  assert.equal(await phone.read('settings.json'), '{"theme":"light"}');
+  assert.equal(await phone.read('chats/Seraphina/first.jsonl'), 'hello\n');
+});
+
+test('nothing is taken in over a file this device cannot read', async () => {
+  const { desk, phone } = await pair();
+  await desk.write('chats/Seraphina/first.jsonl', 'hello\nfrom the desk\n');
+  await desk.send();
+  await phone.write('chats/Seraphina/first.jsonl', 'only on the phone\n');
+  await whileLocked(join(phone.data, 'chats', 'Seraphina', 'first.jsonl'), async () => {
+    await assert.rejects(phone.catchUp(), /cannot be read right now/u);
+  });
+  assert.equal(await phone.read('chats/Seraphina/first.jsonl'), 'only on the phone\n');
 });

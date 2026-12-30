@@ -17,6 +17,8 @@ export interface BackupHealthDeps {
   readonly cloud: () => Promise<R2Config>;
   /** Standing state reported directly by BackupScheduler. */
   readonly scheduler: () => SchedulerHealth;
+  /** Files the newest cloud backup is short of, whoever asked for it. */
+  readonly cloudMissing: () => Promise<number>;
 }
 
 /**
@@ -30,10 +32,11 @@ export interface BackupHealthDeps {
  *   5. `incomplete`         — the newest local or cloud backup missed unreadable files.
  */
 export async function backupHealth(deps: BackupHealthDeps): Promise<BackupHealth> {
-  const [profile, schedule, config] = await Promise.all([
+  const [profile, schedule, config, cloudMissing] = await Promise.all([
     deps.profile(),
     deps.localSchedule(),
     deps.cloud(),
+    deps.cloudMissing(),
   ]);
   const readyProfile = profile && !isWaitingProfile(profile) ? profile : null;
   const [hasData, manifests] = readyProfile
@@ -59,6 +62,7 @@ export async function backupHealth(deps: BackupHealthDeps): Promise<BackupHealth
     localOn,
     hasData,
     scheduler: deps.scheduler(),
+    cloudMissing: cloudOn ? cloudMissing : 0,
     newestLocal,
   });
 
@@ -86,6 +90,7 @@ function pickTrouble(input: {
   readonly localOn: boolean;
   readonly hasData: boolean;
   readonly scheduler: SchedulerHealth;
+  readonly cloudMissing: number;
   readonly newestLocal: BackupManifest | null;
 }): { readonly code: BackupTroubleCode; readonly since: string | null; readonly detail: string | null } | null {
   if (input.reconnectProvider !== null) {
@@ -109,7 +114,7 @@ function pickTrouble(input: {
     return { code: 'nowhere', since: null, detail: null };
   }
   const localMissing = input.newestLocal?.contents?.missing.count ?? 0;
-  const cloudMissing = Math.max(0, input.scheduler.missing);
+  const { cloudMissing } = input;
   const missingCount = Math.max(localMissing, cloudMissing);
   if (missingCount > 0) {
     const since = cloudMissing > localMissing

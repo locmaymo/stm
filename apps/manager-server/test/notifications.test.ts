@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp } from 'node:fs/promises';
+import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { logEvent, type BackupHealth, type Job, type ManagerNotification, type R2Config } from '../../../packages/contracts/src/index.js';
@@ -32,6 +32,14 @@ function rules(bell: NotificationCenter, overrides: Partial<NotificationRulesDep
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+/** Until everything the bell was told is in its file, for a second one to read. */
+const saved = async (paths: { readonly state: string }, count: number) => {
+  for (;;) {
+    const items = await readFile(join(paths.state, 'notifications.json'), 'utf8').then((text) => (JSON.parse(text) as { items: unknown[] }).items.length, () => 0);
+    if (items >= count) return;
+    await settle();
+  }
+};
 
 test('the bell keeps what it was told across a restart, and counts what is unread', async () => {
   const { center: bell, paths } = await center();
@@ -197,6 +205,7 @@ test('cloud sign-out notifies immediately, reminds every 24h while unresolved, a
   assert.equal(calls, 1, 'look() reads backupHealth once');
   assert.equal((await bell.list()).items.length, 1);
 
+  await saved(paths, 1);
   const restartedBell = new NotificationCenter({ paths, now: () => new Date(clock) });
   const restartedWatch = rules(restartedBell, {
     now: () => new Date(clock),
@@ -390,6 +399,7 @@ test('a network failure followed by a clean no-op tick clears health and emits e
     saving: () => false,
     cloud: async () => r2Config,
     scheduler: () => scheduler.health(),
+    cloudMissing: async () => 0,
   });
 
   // Network failure on tick 1 & tick 2.

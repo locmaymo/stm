@@ -1015,6 +1015,7 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
     saving: () => backups.saving,
     cloud: () => r2.getConfig(),
     scheduler: () => scheduler.health(),
+    cloudMissing: () => r2.newestMissing(),
   });
   const notifications = new NotificationCenter({ paths, locale: env.LANG?.toLowerCase().startsWith('vi') ? 'vi' : 'en' });
   await notifications.load();
@@ -1989,7 +1990,7 @@ async function startCloudBackup(deps: {
       ? logEvent('r2.uploadNowMetrics', `[r2] the usage history is up to date in the bucket (${String(metricsSent.uploadedChunks)} chunk(s) sent)`, { chunks: metricsSent.uploadedChunks })
       : logEvent('r2.uploadNowMetricsSame', '[r2] the bucket already holds this usage history'));
     await syncProfileToR2({
-      profile, backups, r2, tier: 'cold', signal,
+      profile, backups, r2, tier: await r2.coldDue() ? 'cold' : 'hot', signal,
       logger: (line) => jobs.append('backup', line),
       onProgress: (progress) => {
         const { percent, params } = meter.update(progress);
@@ -3907,12 +3908,13 @@ function saverSafetyNet(profile: Profile, backups: BackupStore, r2: R2Manager, l
     }
     report(0, logEvent('job.savingToR2First', 'Saving the current data to R2 first'));
     try {
-      await syncProfileToR2({
-        profile, backups, r2, tier: 'cold',
+      const saved = await syncProfileToR2({
+        profile, backups, r2, tier: 'hot',
         ...(signal ? { signal } : {}),
         logger: log,
         onProgress: (progress) => report(progress.totalBytes > 0 ? progress.completedBytes / progress.totalBytes : 0, logEvent('job.savingToR2First', 'Saving the current data to R2 first')),
       });
+      if (saved.unreadable > 0) throw new Error(`${saved.unreadable} file(s) could not be read`);
     } catch (error: unknown) {
       if (signal?.aborted) throw error;
       throw new Error(`The current data could not be saved to R2 first, so nothing was restored: ${error instanceof Error ? error.message : 'unknown error'}`);

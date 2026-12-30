@@ -147,12 +147,15 @@ test('Start pressed during the work waits for it, and two pieces of work wait fo
 });
 
 test('a pause waits for a start that is still writing into the profile', async (t) => {
-  const { supervisor } = await rig(t, { prepareMs: 200 });
-  const asked = Date.now();
+  let writing: 'not yet' | 'now' | 'done' = 'not yet';
+  const { supervisor } = await rig(t, { more: { profileLifecycle: {
+    prepare: async () => { writing = 'now'; await wait(200); writing = 'done'; return 'data'; },
+    persist: async () => undefined,
+  } } });
   void supervisor.start();
-  await wait(20);
+  while ((writing as string) !== 'now') await wait(5);
   const pause = await supervisor.pause('restore');
-  assert.ok(Date.now() - asked >= 190);
+  assert.equal(writing, 'done');
   assert.equal((await pause.resume()).status, 'running');
 });
 
