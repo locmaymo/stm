@@ -443,9 +443,10 @@ test('the gateway rebinds between this machine and the whole network', async (t)
 });
 
 test('client address resolves loopback, private proxy with X-Forwarded-For, and public peers', () => {
-  const from = (remoteAddress: string, forwardedFor?: string, cfIp?: string) =>
+  const from = (remoteAddress: string, forwardedFor?: string, cfIp?: string, host = 'chat.example') =>
     clientAddress({
       headers: {
+        host,
         ...(forwardedFor !== undefined ? { 'x-forwarded-for': forwardedFor } : {}),
         ...(cfIp !== undefined ? { 'cf-connecting-ip': cfIp } : {}),
       },
@@ -457,6 +458,9 @@ test('client address resolves loopback, private proxy with X-Forwarded-For, and 
   assert.equal(from('127.0.0.1', '198.51.100.1', '203.0.113.5'), '203.0.113.5');
   assert.equal(from('::ffff:127.0.0.1', '203.0.113.9'), '203.0.113.9');
   assert.equal(from('127.0.0.1'), '127.0.0.1');
+  // Asked for by this machine's own name, nothing is in front to speak for anybody.
+  assert.equal(from('127.0.0.1', '203.0.113.9', '203.0.113.5', 'localhost:8001'), '127.0.0.1');
+  assert.equal(from('127.0.0.1', '203.0.113.9', undefined, '127.0.0.1:8001'), '127.0.0.1');
 
   // Private addresses (10/8, 172.16/12, 192.168/16, fc00::/7) with XFF key by peer|lastXff.
   assert.equal(from('10.0.0.2', '198.51.100.1, 203.0.113.9'), '10.0.0.2|203.0.113.9');
@@ -634,7 +638,7 @@ test('five wrong tries shut the door on that client only, leaving the owner free
     return fetch(`${base}/__stm/login`, {
       method: 'POST',
       redirect: 'manual',
-      headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: form.cookie, 'x-forwarded-for': ip },
+      headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: form.cookie, 'x-forwarded-host': 'chat.example', 'x-forwarded-for': ip },
       body: new URLSearchParams({ password, token: form.token }).toString(),
     });
   };

@@ -33,7 +33,9 @@ import { DEFAULT_SILLYTAVERN_PORT, portRefusal } from './ports.js';
 import { isLocalHostname, isThisMachine, mustLeaveFrame, ownLinkView, type OwnLinkView } from './hosting.js';
 import { availableUpdate, readDismissedManagerRelease, readDismissedUpdate, saveDismissedManagerRelease, saveDismissedUpdate, shouldShowManagerRelease } from './updates.js';
 import { readDismissedRecovery, readDismissedSettings, saveDismissedRecovery, saveDismissedSettings, shouldOfferSettings, shouldShowRecovery } from './settings-offer.js';
-import { apiFetch, onSessionExpired, resetSessionWatch, sessionToken, setSessionToken } from './session.js';
+import { apiFetch, onSessionActive, onSessionExpired, resetSessionWatch, sessionToken, setSessionToken } from './session.js';
+import { appToken, chooseEntryScreen, createAppReauth, exchangeAppToken, takeAppTokenFromLocation, type EntryScreen } from './auth-entry.js';
+import { resolveDataConnect, resolveFirstRunConnect, resolveLinksConnect, resumeCloudConnects, startCloudConnect, type CloudProvider } from './cloud-connect.js';
 import {
   AheadDeviceCard, DeviceTakeDialog, OtherDevicesSection, RestorePreviewDetails,
   defaultTakeMode, latestProfileChats, restorePreviewLimits, selectAheadDeviceView, selectDisconnectView, snapshotDeviceLabel,
@@ -46,7 +48,7 @@ import type { DevicesStatus, OtherDevice } from '../../../packages/contracts/src
 import { NotificationBell, PushOfferDialog, PushToggle } from './notification-bell.js';
 import { answerTermuxOffer, appFeatures, bubbleRequest, hasAppChannel, importZipFromApp, openInApp, updateApp, type AppFeatures, type AppUpdateEvent, type BubbleState, type ImportSource } from './app-bridge.js';
 import { BUBBLE_OFFER_KEY, bubbleOfferWanted, offerAccepted, offerDue, offerSnoozed, readOffer, writeOffer } from './offers.js';
-import { collectCloudflareResult, forgetSignIn, framed, inPhoneApp, inStmApp, openReturnWindow, popupsBlocked, rememberSignIn, waitingSignIns, whenAbandoned, type CollectedResult, type WaitingSignIn } from './oauth.js';
+import { framed, inPhoneApp, popupsBlocked } from './oauth.js';
 import type { OwnLinkState } from '../../../packages/contracts/src/index.js';
 import type { AccessGatewayState, AccessLinkKind, AccessLinkPreference, AccessLinkTarget, BackupManifest, CloudflareAccountProblem, ConfigDocument, ConsoleStatus, ConfigSettings, ConfigSettingsInput, ConfigUpdateInput, Installation, Job, KeptData, LocalBackupSchedule, LegalReview, LogEntry, LogSourceFilter, ManagerRelease, ManagerSettingsOffer, ManagerUpdateStatus, NotificationSummary, OnlineState, MetricsBucket, SetupStatus, MetricsSnapshot, PortSettings, ProcessState, Profile, R2CheckResult, R2CloudflareUsage, R2Config, R2ConnectionMode, R2SnapshotSummary, R2Transfer, R2UsageResponse, R2UsageWarning, RestoreMode, RestorePreview, SaverState, SetupChecklistState, SetupStep, StartupSettings, StorageDurabilityReport, SystemSnapshot, TunnelState, VersionOption } from '../../../packages/contracts/src/index.js';
 import { BACKUP_KINDS, backupKind, backupSearchText, backupSortValue, formatBytes, isCloudJob, type BackupKind, metricsSearchText, metricsSortValue, snapshotSortValue } from '../../../packages/contracts/src/index.js';
@@ -221,7 +223,7 @@ export function App() {
   return <AuthGate />;
 }
 
-type AuthMode = 'checking' | 'setup' | 'login' | 'ready';
+type AuthMode = 'checking' | EntryScreen | 'ready';
 
 /**
  * The screen in front of the console, and the one place that owns the session.
@@ -235,39 +237,24 @@ type AuthMode = 'checking' | 'setup' | 'login' | 'ready';
 function AuthGate() {
   const [mode, setMode] = useState<AuthMode>('checking');
   /*
-   * Whether the session that is open was opened by setting the password for
-   * the first time, rather than by signing in.
+   * Whether the session that is open was opened for the first time, rather
+   * than by an ordinary sign-in.
    *
-   * It is the one moment where offering a Cloudflare account is not an
-   * interruption: nothing has been set up yet, there is nothing to lose, and
-   * connecting now is what makes the machine's data outlive the machine - and
-   * what makes a machine set up on this account before hand everything back.
+   * It is the one moment where offering cloud backup is not an interruption:
+   * nothing has been set up yet, there is nothing to lose, and connecting now
+   * is what makes the machine's data outlive the machine.
    */
   const [firstRun, setFirstRun] = useState(false);
-  /*
-   * Whether the console that is open may have no password of its own.
-   *
-   * Opened with a Google or Cloudflare account, it has none until somebody
-   * sets one - and then the account is the only way in. The day that sign-in
-   * fails, for whatever reason, nobody gets in at all. So the console asks for
-   * a password before anything else; see `PasswordGate`, which finds out
-   * whether one is really missing and asks only then.
-   */
-  const [passwordCheck, setPasswordCheck] = useState(false);
-  /**
-   * Whether this manager can be opened with a Cloudflare account, and whose it
-   * already is.
-   *
-   * Null until the first answer, and on a build with no OAuth client at all -
-   * both of which mean the screen shows the password field and nothing else.
-   */
-  const [cloudflareSignIn, setCloudflareSignIn] = useState<SetupStatus['cloudflareSignIn'] | null>(null);
-  const [googleSignIn, setGoogleSignIn] = useState<SetupStatus['googleSignIn'] | null>(null);
+  const [fromApp, setFromApp] = useState(false);
+  const [initialManagerPassword, setInitialManagerPassword] = useState<boolean | null>(null);
+  const [initialDataIntent, setInitialDataIntent] = useState<DataIntent | null>(null);
   const [csrfToken, setCsrfToken] = useState<string | null>(null);
   const [signedOut, setSignedOut] = useState(false);
   const [preferences, setPreferences] = useState(() => readPreferences(browserStorage(), browserEnvironment()));
   const t = translator(preferences.locale);
   const changePreferences = (update: Partial<Preferences>) => setPreferences((current) => ({ ...current, ...update }));
+  const reauth = useRef(createAppReauth());
+  const lastStatus = useRef<Pick<SetupStatus, 'setupRequired' | 'app' | 'needsReset'>>({ setupRequired: false });
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', preferences.theme === 'dark');
@@ -276,71 +263,118 @@ function AuthGate() {
     savePreferences(preferences, browserStorage());
   }, [preferences]);
 
-  // The console polls the runtime every second and a half. When the session
-  // ends it has to be taken down, or those calls go on being refused with
-  // nobody reading the refusal and nothing on screen saying why.
-  useEffect(() => onSessionExpired(() => {
-    setCsrfToken(null);
-    setSignedOut(true);
-    setMode('login');
-  }), []);
+  const readSetupStatus = async (): Promise<Pick<SetupStatus, 'setupRequired' | 'app' | 'needsReset'>> => {
+    try {
+      const response = await fetch('/api/v1/setup/status', { credentials: 'same-origin' });
+      if (response.ok) {
+        const status = await response.json() as SetupStatus;
+        lastStatus.current = status;
+        return status;
+      }
+    } catch {
+      // Fall back to the last known status.
+    }
+    return lastStatus.current;
+  };
 
-  /*
-   * Coming back from a Cloudflare sign-in.
-   *
-   * The session is already set by the time the browser gets here, so a success
-   * needs nothing but tidying the address. A refusal does need saying: the
-   * reader pressed a button, went to Cloudflare, came back, and would
-   * otherwise be looking at the same sign-in screen with no idea why.
-   *
-   * Only the sign-in outcomes are taken here. Connecting storage answers on
-   * the Data page, which is where that was started from.
-   */
-  const [signInError, setSignInError] = useState<string | null>(null);
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    // Google's sign-in comes back the same way, under its own name.
-    const provider = params.get('cloudflare') ? 'cloudflare' : 'google';
-    const outcome = params.get(provider);
-    if (outcome !== 'signed_in' && outcome !== 'error') return;
-    const code = params.get(`${provider}_error`) ?? '';
-    const key = authErrorKey(code);
-    /*
-     * A failure this screen has no sentence for is still said, with its code.
-     *
-     * It used to be dropped, which is how a sign-in that failed for a reason
-     * nobody had written words for - Cloudflare refusing to make a bucket, a
-     * Drive box left unticked - came back to the same sign-in screen with
-     * nothing on it at all. Connecting storage lands on the Data page, which
-     * answers for itself, so only a sign-in's failures are taken here.
-     */
-    if (outcome === 'error' && !key && window.location.hash === '#data') return;
-    window.history.replaceState(null, '', `${window.location.pathname}${window.location.hash}`);
-    if (outcome === 'error') setSignInError(key ? t(key) : t('setup.signInIncomplete', { code: code || 'unknown' }));
-  }, []);
+    if (mode !== 'ready') return undefined;
+    return onSessionActive(() => { reauth.current.markHealthy(); });
+  }, [mode]);
+
+  // The console polls the runtime every second and a half. When the session
+  // ends, an app session tries exchanging its held token once before showing
+  // the login screen.
+  useEffect(() => onSessionExpired(() => {
+    void (async () => {
+      const recovered = await reauth.current.tryRecover();
+      if (recovered) {
+        if (recovered.token) setSessionToken(recovered.token);
+        resetSessionWatch();
+        setFromApp(true);
+        if (recovered.managerPassword !== null) setInitialManagerPassword(recovered.managerPassword);
+        setCsrfToken(recovered.csrfToken);
+        setSignedOut(false);
+        return;
+      }
+      const status = await readSetupStatus();
+      setCsrfToken(null);
+      setSignedOut(true);
+      setMode(chooseEntryScreen(status));
+    })();
+  }), []);
 
   useEffect(() => {
     let cancelled = false;
-    void apiFetch('/api/v1/setup/status').then(async (response) => response.json() as Promise<SetupStatus>).then(async (status) => {
+    void (async () => {
+      // Take `#app=<token>` off the address bar immediately and try `/auth/app`
+      // before drawing any login screen.
+      const hashToken = takeAppTokenFromLocation(window.location, window.history);
+      if (hashToken) {
+        const opened = await exchangeAppToken(hashToken);
+        if (cancelled) return;
+        if (opened) {
+          if (opened.token) setSessionToken(opened.token);
+          resetSessionWatch();
+          reauth.current.markHealthy();
+          setFromApp(true);
+          setInitialManagerPassword(opened.managerPassword);
+          setFirstRun(opened.firstRun);
+          setCsrfToken(opened.csrfToken);
+          setMode('ready');
+          return;
+        }
+      }
+
+      const status = await readSetupStatus();
       if (cancelled) return;
-      setCloudflareSignIn(status.cloudflareSignIn ?? null);
-      setGoogleSignIn(status.googleSignIn ?? null);
-      if (status.setupRequired) { setMode('setup'); return; }
-      // The session probe and the sign-in form are the calls where a refusal
-      // is an ordinary answer rather than a session running out, so they go
-      // straight to `fetch`. Routed through the watch, a first visit would be
-      // met by a notice saying the reader had been signed out of something,
-      // and a mistyped password would say the same.
+
+      // The session probe goes straight to `fetch` so an unauthenticated visit
+      // does not trip the session-expired notice.
       const held = sessionToken();
-      const response = await fetch('/api/v1/auth/session', { credentials: 'same-origin', ...(held ? { headers: { authorization: `Bearer ${held}` } } : {}) });
-      if (!response.ok) { setSessionToken(null); if (!cancelled) setMode('login'); return; }
-      const payload = await response.json() as { session: { csrfToken: string }; token?: string; managerPassword?: boolean };
-      // Held for the calls after this one, which may be the only thing keeping
-      // a console inside another site's page signed in; see session.ts.
-      if (payload.token) setSessionToken(payload.token);
-      forgetSignIn();
-      if (!cancelled) { setPasswordCheck(payload.managerPassword === false); setCsrfToken(payload.session.csrfToken); setMode('ready'); }
-    }).catch(() => { if (!cancelled) setMode('login'); });
+      try {
+        const response = await fetch('/api/v1/auth/session', {
+          credentials: 'same-origin',
+          ...(held ? { headers: { authorization: `Bearer ${held}` } } : {}),
+        });
+        if (response.ok) {
+          const payload = await response.json() as {
+            session: { csrfToken: string; fromApp?: boolean };
+            token?: string;
+            managerPassword?: boolean;
+            fromApp?: boolean;
+          };
+          if (payload.token) setSessionToken(payload.token);
+          if (!cancelled) {
+            reauth.current.markHealthy();
+            setFromApp(payload.fromApp === true || payload.session.fromApp === true);
+            setInitialManagerPassword(typeof payload.managerPassword === 'boolean' ? payload.managerPassword : null);
+            setCsrfToken(payload.session.csrfToken);
+            setMode('ready');
+          }
+          return;
+        }
+      } catch {
+        // Fall through to app-token retry or entry screen.
+      }
+
+      setSessionToken(null);
+      if (!hashToken && appToken()) {
+        const recovered = await reauth.current.tryRecover();
+        if (cancelled) return;
+        if (recovered) {
+          if (recovered.token) setSessionToken(recovered.token);
+          resetSessionWatch();
+          setFromApp(true);
+          setInitialManagerPassword(recovered.managerPassword);
+          setFirstRun(recovered.firstRun);
+          setCsrfToken(recovered.csrfToken);
+          setMode('ready');
+          return;
+        }
+      }
+      if (!cancelled) setMode(chooseEntryScreen(status));
+    })();
     return () => { cancelled = true; };
   }, []);
 
@@ -357,18 +391,20 @@ function AuthGate() {
     resetSessionWatch();
     setSignedOut(false);
     setCsrfToken(null);
-    setMode('login');
+    setFromApp(false);
+    const status = await readSetupStatus();
+    setMode(chooseEntryScreen(status));
   };
 
-  const signedIn = (token: string, setUp = false, withAccount = false) => {
+  const signedIn = (token: string, setUp = false) => {
     // Arm the watch again: the session that expired is not the session now held.
     resetSessionWatch();
-    forgetSignIn();
+    reauth.current.markHealthy();
     setSignedOut(false);
+    setFromApp(false);
+    setInitialManagerPassword(true);
     setCsrfToken(token);
     setFirstRun(setUp);
-    // A password sign-in has a password; an account's may not.
-    setPasswordCheck(withAccount);
     setMode('ready');
   };
 
@@ -380,22 +416,34 @@ function AuthGate() {
     ? waiting
     : mode === 'ready'
       ? csrfToken
-        // The password before anything else, the cloud offer included: it is
-        // the one step that, skipped, can leave the owner outside for good.
-        ? passwordCheck
-          ? <PasswordGate t={t} csrfToken={csrfToken} preferences={preferences} onPreferencesChange={changePreferences} onDone={() => setPasswordCheck(false)} />
-          : firstRun
-            ? <FirstRun t={t} csrfToken={csrfToken} preferences={preferences} onPreferencesChange={changePreferences} onDone={() => setFirstRun(false)} />
-            : <ConsoleApp csrfToken={csrfToken} preferences={preferences} onPreferencesChange={changePreferences} onSignOut={signOut} />
+        ? firstRun
+          ? <FirstRun
+            t={t}
+            csrfToken={csrfToken}
+            fromApp={fromApp}
+            preferences={preferences}
+            onPreferencesChange={changePreferences}
+            onDone={(next) => {
+              if (next?.openConnect) setInitialDataIntent({ kind: 'connect' });
+              setFirstRun(false);
+            }}
+          />
+          : <ConsoleApp
+            csrfToken={csrfToken}
+            fromApp={fromApp}
+            initialManagerPassword={initialManagerPassword}
+            initialDataIntent={initialDataIntent}
+            onInitialDataIntentHandled={() => setInitialDataIntent(null)}
+            preferences={preferences}
+            onPreferencesChange={changePreferences}
+            onSignOut={signOut}
+          />
         : waiting
       : <AuthScreen
         t={t}
         mode={mode}
         signedOut={signedOut}
         preferences={preferences}
-        cloudflare={cloudflareSignIn}
-        google={googleSignIn}
-        refusal={signInError}
         onPreferencesChange={changePreferences}
         onSignedIn={signedIn}
       />;
@@ -412,16 +460,11 @@ function AuthGate() {
   return <Toaster closeLabel={t('common.close')}>{body}</Toaster>;
 }
 
-function AuthScreen({ t, mode, signedOut, preferences, cloudflare, google, refusal, onPreferencesChange, onSignedIn }: { t: Translate; mode: 'setup' | 'login'; signedOut: boolean; preferences: Preferences; onPreferencesChange: (value: Partial<Preferences>) => void; cloudflare: SetupStatus['cloudflareSignIn'] | null; google: SetupStatus['googleSignIn'] | null; refusal: string | null; onSignedIn: (csrfToken: string, setUp: boolean, withAccount?: boolean) => void }) {
+function AuthScreen({ t, mode, signedOut, preferences, onPreferencesChange, onSignedIn }: { t: Translate; mode: EntryScreen; signedOut: boolean; preferences: Preferences; onPreferencesChange: (value: Partial<Preferences>) => void; onSignedIn: (csrfToken: string, setUp: boolean) => void }) {
   const [password, setPassword] = useState('');
-  const [cloudflareBusy, setCloudflareBusy] = useState(false);
-  const [googleBusy, setGoogleBusy] = useState(false);
-  /** Set when this page could not open Google's sign-in and handed it over. */
-  const [googleHandOverUrl, setGoogleHandOverUrl] = useState<string | null>(null);
-  /** Set when this page could not open Cloudflare's sign-in and handed it over. */
-  const [handOverUrl, setHandOverUrl] = useState<string | null>(null);
   const [confirmPassword, setConfirmPassword] = useState('');
   const [accepted, setAccepted] = useState(false);
+  const [forgotOpen, setForgotOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [legalOpen, setLegalOpen] = useState(false);
@@ -442,21 +485,12 @@ function AuthScreen({ t, mode, signedOut, preferences, cloudflare, google, refus
    * given up only when there is no link to send anybody to - see `OwnLinkStage`.
    */
   const [leaving, setLeaving] = useState(() => mustLeaveFrame({ hostname: window.location.hostname, framed: framed() }));
+  const showOwnLink = leaving && (mode === 'setup' || mode === 'login');
   const fail = failures(preferences.locale);
   // Shown once the second field stops being a prefix of the first, rather than
   // the moment the two differ - a mismatch warning under a half-typed password
   // is noise that goes away on its own.
   const mismatch = setup && confirmPassword.length > 0 && !password.startsWith(confirmPassword);
-  /*
-   * The two passwords, which is all that decides whether the buttons are live.
-   *
-   * The box is deliberately not part of this. A greyed-out button says "not
-   * yet" and nothing else - so somebody who had typed a password twice and was
-   * looking at a dead Cloudflare button had no way of learning that the reason
-   * was a checkbox further down the card, and the obvious reading is that the
-   * sign-in is broken. Pressing now points at the sentence instead, which
-   * answers the question being asked.
-   */
   const ready = password.length >= MIN_MANAGER_PASSWORD
     && (!setup || password === confirmPassword);
   /**
@@ -483,11 +517,7 @@ function AuthScreen({ t, mode, signedOut, preferences, cloudflare, google, refus
       const payload = await response.json() as { session?: { csrfToken: string }; token?: string; firstRun?: boolean; error?: { code?: string; message?: string } };
       if (!response.ok || !payload.session) {
         const key = authErrorKey(payload.error?.code);
-        // No password was ever set because an account opens this manager, so
-        // reloading brings no form to set one: the account is the way in.
-        const owner = google?.owner ? 'Google Drive' : cloudflare?.owner ? 'Cloudflare' : null;
-        if (payload.error?.code === 'setup_required' && owner) setError(t('setup.noPasswordUseAccount', { provider: owner }));
-        else setError(key ? t(key) : fail.body(payload, t('setup.authError')));
+        setError(key ? t(key) : fail.body(payload, t('setup.authError')));
         return;
       }
       if (payload.token) setSessionToken(payload.token);
@@ -497,213 +527,18 @@ function AuthScreen({ t, mode, signedOut, preferences, cloudflare, google, refus
     } catch { setError(t('setup.connectionError')); } finally { setBusy(false); }
   };
 
-  /**
-   * Open the console with a Cloudflare account instead of a password.
-   *
-   * Nothing is typed and nothing comes back here: Cloudflare sends the browser
-   * to the callback, which starts the session and reloads onto the console. On
-   * a machine that has just been wiped it also brings the settings, the
-   * passcode and the chats back on its own - which is the reason this exists.
-   */
-  /*
-   * The sign-ins this screen is waiting on, by name.
-   *
-   * Kept so they stop when this screen goes away. A second press adds to them
-   * rather than replacing the first: both pages may be open in the browser,
-   * and the reader finishes whichever they are looking at.
-   */
-  const collecting = useRef(new Map<string, () => void>());
-  const stopCollecting = (handoff: string) => {
-    collecting.current.get(handoff)?.();
-    collecting.current.delete(handoff);
-    forgetSignIn(handoff);
-  };
-  const collect = (signIn: WaitingSignIn) => {
-    collecting.current.set(signIn.handoff, collectCloudflareResult(signIn.handoff, (result) => {
-      stopCollecting(signIn.handoff);
-      collected(result, signIn.setup);
-    }, {
-      lost: () => {
-        stopCollecting(signIn.handoff);
-        // Said only once there is nothing left that could still finish.
-        if (collecting.current.size > 0) return;
-        setCloudflareBusy(false);
-        setGoogleBusy(false);
-        setError(t('setup.cloudExpired'));
-      },
-    }));
-  };
-  // Sign-ins started before this page was made again; see `waitingSignIns`.
-  useEffect(() => {
-    for (const signIn of waitingSignIns()) collect(signIn);
-    const active = collecting.current;
-    return () => { for (const stop of active.values()) stop(); active.clear(); };
-  }, []);
-
-  const collected = (result: CollectedResult, startedInSetup: boolean) => {
-    setCloudflareBusy(false);
-    setGoogleBusy(false);
-    if (result.outcome === 'error') {
-      const key = authErrorKey(result.code);
-      setError(key ? t(key) : t('setup.signInIncomplete', { code: result.code || 'unknown' }));
-      return;
-    }
-    // A sign-in that ended anywhere but signed in - an account still to be
-    // chosen, say - is not this screen's to finish, and saying nothing would
-    // leave the reader watching a spinner that has stopped meaning anything.
-    if (!result.session) { setError(t('setup.signInIncomplete', { code: result.outcome })); return; }
-    setSessionToken(result.session.token);
-    onSignedIn(result.session.csrfToken, startedInSetup, true);
-  };
-
-  const signInWithCloudflare = async () => {
-    setHandOverUrl(null);
-    /*
-     * Cloudflare's sign-in will not load in a frame, so a console inside
-     * another site's page sends the reader to a window of its own - opened
-     * now, while the click is still a click, or the browser takes it for a
-     * pop-up. That window cannot answer back, so the answer is collected from
-     * the manager instead; see oauth.ts.
-     *
-     * A browser that has already refused this console a window is not asked
-     * again. The refusal is a property of the frame rather than of the press,
-     * so trying costs a second pop-up warning and buys nothing - and the thing
-     * that does work is a press on an ordinary link, which is what the button
-     * turns into below.
-     */
-    const inFrame = framed();
-    const inApp = inStmApp();
-    const opened = inFrame && !popupsBlocked() ? openReturnWindow() : null;
-    setCloudflareBusy(true); setError(null);
-    try {
-      // Inside a frame, or in the phone/desktop app, the answer is always collected
-      // from the manager: the page the sign-in comes home to is not this one,
-      // and cannot carry the answer here by itself.
-      const response = await fetch(`/api/v1/auth/cloudflare${inFrame || inApp ? '?handoff=1' : ''}`, { method: 'POST', credentials: 'same-origin' });
-      const payload = await response.json() as { url?: string; handoff?: string; error?: { code?: string; message?: string } };
-      if (!response.ok || !payload.url) { opened?.close(); setCloudflareBusy(false); setError(fail.body(payload, t('setup.cloudSignInFailed'))); return; }
-      if (!inFrame && !inApp) { window.location.assign(payload.url); return; }
-      if (payload.handoff) {
-        const signIn: WaitingSignIn = { handoff: payload.handoff, setup, startedAt: Date.now() };
-        rememberSignIn(signIn);
-        collect(signIn);
-        if (opened) whenAbandoned(opened, () => { stopCollecting(signIn.handoff); setCloudflareBusy(false); });
-      }
-      if (opened) { opened.location.href = payload.url; return; }
-      // The app hands this address to the system browser and this page stays
-      // where it is, collecting; the button is free again in case the reader
-      // comes back without finishing.
-      if (inApp) { setCloudflareBusy(false); window.location.assign(payload.url); return; }
-      /*
-       * No window, so the reader opens it: the same button, one more press,
-       * now an ordinary link that no browser blocks.
-       *
-       * This used to be a banner carrying the whole address, a Copy button and
-       * an Open button - which was a lot of screen for something that ends in
-       * one press on a link, and the link it offered was the very thing the
-       * reader had already pressed a button for. The sign-in is already
-       * started and already being collected; all that is missing is the press.
-       */
-      setCloudflareBusy(false);
-      setHandOverUrl(payload.url);
-    } catch { opened?.close(); setCloudflareBusy(false); setError(t('setup.connectionError')); }
-  };
-  /** The same as `signInWithCloudflare`, for the Google account whose Drive holds the backups. */
-  const signInWithGoogle = async () => {
-    setGoogleHandOverUrl(null);
-    const inFrame = framed();
-    const inApp = inStmApp();
-    const opened = inFrame && !popupsBlocked() ? openReturnWindow() : null;
-    setGoogleBusy(true); setError(null);
-    try {
-      const response = await fetch(`/api/v1/auth/google${inFrame || inApp ? '?handoff=1' : ''}`, { method: 'POST', credentials: 'same-origin' });
-      const payload = await response.json() as { url?: string; handoff?: string; error?: { code?: string; message?: string } };
-      if (!response.ok || !payload.url) { opened?.close(); setGoogleBusy(false); setError(fail.body(payload, t('setup.googleSignInFailed'))); return; }
-      if (!inFrame && !inApp) { window.location.assign(payload.url); return; }
-      if (payload.handoff) {
-        const signIn: WaitingSignIn = { handoff: payload.handoff, setup, startedAt: Date.now() };
-        rememberSignIn(signIn);
-        collect(signIn);
-        if (opened) whenAbandoned(opened, () => { stopCollecting(signIn.handoff); setGoogleBusy(false); });
-      }
-      if (opened) { opened.location.href = payload.url; return; }
-      if (inApp) { setGoogleBusy(false); window.location.assign(payload.url); return; }
-      setGoogleBusy(false);
-      setGoogleHandOverUrl(payload.url);
-    } catch { opened?.close(); setGoogleBusy(false); setError(t('setup.connectionError')); }
-  };
-  /*
-   * The other ways in, where this build has them.
-   *
-   * On a first run they sit above the terms rather than below the password,
-   * because an account is the way in this project recommends: on a machine
-   * that is wiped between runs a password set here is gone with everything
-   * else by tomorrow, and the account that comes back with the chats and the
-   * settings is not. A password is still asked for straight after, inside the
-   * console, so the account is never the only key; see `PasswordGate`.
-   *
-   * Google Drive first, with the tag: every Google account has it, free, and
-   * nothing is asked for on the way. Cloudflare will not turn R2 on without a
-   * payment card, which is where many Cloudflare sign-ups used to stop. Both
-   * are outline buttons with their own marks, the way Google's sign-in buttons
-   * look, so the reader decides whether to trust each by recognising it.
-   *
-   * Nothing is written underneath them. A paragraph explaining what a sign-in
-   * is for is read by nobody standing in front of two buttons; the tag on the
-   * corner says the one thing that changes which one they press.
-   */
-  const googleWay = google?.available ? <div className="cloud-way">
-    {googleHandOverUrl
-      ? <Button asChild size="lg" variant="outline" className="w-full">
-        <a href={googleHandOverUrl} target="_blank" rel="noopener noreferrer"><GoogleDriveMark />{t('setup.googleSignIn')}</a>
-      </Button>
-      : <Button
-        type="button"
-        size="lg"
-        variant="outline"
-        className="w-full"
-        disabled={busy}
-        loading={googleBusy}
-        // Live whether or not the box is ticked. Signing in this way is what
-        // sets the manager up, so the agreement is still required first - it
-        // is asked for by pointing at it, not by refusing to respond.
-        onClick={() => { if (consented()) void signInWithGoogle(); }}
-      >
-        <GoogleDriveMark />{t('setup.googleSignIn')}
-      </Button>}
-    <span className="cloud-way-tag" aria-hidden="true">{t('setup.cloudRecommended')}</span>
-  </div> : null;
-  // Cloudflare under it, without the tag.
-  const cloudflareWay = cloudflare?.available ? <>
-    {/* One line, because there is one thing left to do and the button under it
-        is the thing. */}
-    {handOverUrl ? <Alert><CloudflareMark /><AlertDescription>{t('console.cfConnectPopupBlocked')}</AlertDescription></Alert> : null}
-    {handOverUrl
-      ? <Button asChild size="lg" variant="outline" className="w-full">
-        <a href={handOverUrl} target="_blank" rel="noopener noreferrer"><span style={{ color: CLOUDFLARE_ORANGE }} aria-hidden="true"><CloudflareMark /></span>{t('setup.cloudSignIn')}</a>
-      </Button>
-      : <Button
-        type="button"
-        size="lg"
-        variant="outline"
-        className="w-full"
-        disabled={busy}
-        loading={cloudflareBusy}
-        onClick={() => { if (consented()) void signInWithCloudflare(); }}
-      >
-        <span style={{ color: CLOUDFLARE_ORANGE }} aria-hidden="true"><CloudflareMark /></span>{t('setup.cloudSignIn')}
-      </Button>}
-  </> : null;
-  const accountWays = googleWay || cloudflareWay ? <>
-    <div className="auth-divider"><span>{t('setup.or')}</span></div>
-    {googleWay}
-    {cloudflareWay}
-  </> : null;
+  const subtitle = showOwnLink
+    ? t('setup.ownLinkBody')
+    : setup
+      ? t('setup.subtitle')
+      : mode === 'login'
+        ? t('setup.loginSubtitle')
+        : '';
 
   return (
     <AuthLayout
-      title={leaving ? t('setup.ownLinkTitle') : setup ? t('setup.title') : t('setup.loginTitle')}
-      subtitle={leaving ? t('setup.ownLinkBody') : setup ? t('setup.subtitle') : t('setup.loginSubtitle')}
+      title={showOwnLink ? t('setup.ownLinkTitle') : setup ? t('setup.title') : t('setup.loginTitle')}
+      subtitle={subtitle}
       // The credit is on both screens. On the first run it answers "what is
       // this and who wrote it?" before anything is typed into it; afterwards
       // it is the fastest way to read off the version a fault report needs.
@@ -718,56 +553,71 @@ function AuthScreen({ t, mode, signedOut, preferences, cloudflare, google, refus
         </Button>
       </>}
     >
-      {leaving ? <OwnLinkStage t={t} setup={setup} onStay={() => setLeaving(false)} /> : <Card className="rounded-2xl">
-        <CardContent className="p-6">
-          <form className="grid gap-5" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-            {signedOut ? <Alert><Clock3 /><AlertDescription>{t('setup.signedOut')}</AlertDescription></Alert> : null}
-            <Field label={t('setup.password')} hint={setup ? t('setup.passwordHint') : null}>
-              <PasswordInput
-                revealLabel={t('setup.reveal')}
-                hideLabel={t('setup.hide')}
-                autoComplete={setup ? 'new-password' : 'current-password'}
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                minLength={MIN_MANAGER_PASSWORD}
-                required
-              />
-            </Field>
-            {setup ? (
-              <Field label={t('console.confirmPassword')} error={mismatch ? t('setup.mismatch') : null}>
-                <PasswordInput
-                  revealLabel={t('setup.reveal')}
-                  hideLabel={t('setup.hide')}
-                  autoComplete="new-password"
-                  value={confirmPassword}
-                  onChange={(event) => setConfirmPassword(event.target.value)}
-                  required
-                />
-              </Field>
-            ) : null}
-            {setup ? accountWays : null}
-            {setup ? (
-              <TermsConsent
-                t={t}
-                locale={preferences.locale}
-                nudges={nudges}
-                id={termsId}
-                checked={accepted}
-                onCheckedChange={setAccepted}
-                onOpenDocument={(document) => { setLegalDocument(document); setLegalOpen(true); }}
-              />
-            ) : null}
-            {/* A refusal from this form, or one that came back through the
-                Cloudflare redirect - which the reader has no other way of
-                being told about. */}
-            {error ?? refusal ? <Alert variant="destructive"><AlertDescription>{error ?? refusal}</AlertDescription></Alert> : null}
-            <Button type="submit" size="lg" className="w-full" disabled={cloudflareBusy || !ready} loading={busy}>
-              {setup ? t('setup.createAdmin') : t('setup.signIn')}
-            </Button>
-            {!setup ? accountWays : null}
-          </form>
-        </CardContent>
-      </Card>}
+      {showOwnLink
+        ? <OwnLinkStage t={t} setup={setup} onStay={() => setLeaving(false)} />
+        : mode === 'app'
+          ? <Card className="rounded-2xl">
+            <CardContent className="p-6">
+              <p className="text-sm leading-relaxed text-foreground">{t('setup.appOnlyBody')}</p>
+            </CardContent>
+          </Card>
+          : mode === 'needsReset'
+            ? <Card className="rounded-2xl">
+              <CardContent className="p-6">
+                <p className="text-sm leading-relaxed text-foreground">{t('setup.forgotPasswordBody')}</p>
+              </CardContent>
+            </Card>
+            : <Card className="rounded-2xl">
+              <CardContent className="p-6">
+                <form className="grid gap-5" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+                  {signedOut ? <Alert><Clock3 /><AlertDescription>{t('setup.signedOut')}</AlertDescription></Alert> : null}
+                  <Field label={t('setup.password')} hint={setup ? t('setup.passwordHint') : null}>
+                    <PasswordInput
+                      revealLabel={t('setup.reveal')}
+                      hideLabel={t('setup.hide')}
+                      autoComplete={setup ? 'new-password' : 'current-password'}
+                      value={password}
+                      onChange={(event) => setPassword(event.target.value)}
+                      minLength={MIN_MANAGER_PASSWORD}
+                      required
+                    />
+                  </Field>
+                  {setup ? (
+                    <Field label={t('console.confirmPassword')} error={mismatch ? t('setup.mismatch') : null}>
+                      <PasswordInput
+                        revealLabel={t('setup.reveal')}
+                        hideLabel={t('setup.hide')}
+                        autoComplete="new-password"
+                        value={confirmPassword}
+                        onChange={(event) => setConfirmPassword(event.target.value)}
+                        required
+                      />
+                    </Field>
+                  ) : null}
+                  {setup ? (
+                    <TermsConsent
+                      t={t}
+                      locale={preferences.locale}
+                      nudges={nudges}
+                      id={termsId}
+                      checked={accepted}
+                      onCheckedChange={setAccepted}
+                      onOpenDocument={(document) => { setLegalDocument(document); setLegalOpen(true); }}
+                    />
+                  ) : null}
+                  {error ? <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert> : null}
+                  <Button type="submit" size="lg" className="w-full" disabled={!ready} loading={busy}>
+                    {setup ? t('setup.createAdmin') : t('setup.signIn')}
+                  </Button>
+                  {!setup ? <div className="grid gap-2 text-center">
+                    <Button type="button" variant="link" size="sm" className="mx-auto h-auto p-0 text-muted-foreground" aria-expanded={forgotOpen} onClick={() => setForgotOpen((open) => !open)}>
+                      {t('setup.forgotPassword')}
+                    </Button>
+                    {forgotOpen ? <p className="text-left text-xs leading-relaxed text-muted-foreground">{t('setup.forgotPasswordBody')}</p> : null}
+                  </div> : null}
+                </form>
+              </CardContent>
+            </Card>}
       <LegalDialog
         t={t}
         locale={preferences.locale}
@@ -983,150 +833,37 @@ function splitOnPlaceholders(template: string): Array<{ text: string; placeholde
 }
 
 /**
- * A password for a console that was opened with an account and has none.
+ * The one step before the console on a first run.
  *
- * Signing in with Google or Cloudflare sets a manager up without a password,
- * which leaves the account as the only way in - and readers were locked out
- * the day that sign-in failed, with no screen anywhere that would take a
- * password instead. So the console asks for one first, before the cloud offer
- * and before the console itself, and does not open without it.
- *
- * It asks only when one is really missing. On a machine that was wiped and has
- * just been signed back in to, the password set before is on its way back
- * with the settings; asking for a new one a moment before it lands reads as
- * being made to start over. So this waits for that first - a short while, not
- * forever: a password typed here is never written over by the one coming back,
- * so asking a little early costs nothing worse than choosing again.
- *
- * Nothing is shown until the first answer, so a console that has a password
- * never flashes this screen on its way in.
+ * Offered once, when nothing has been set up yet, so connecting Google Drive or
+ * Cloudflare takes one press. In the phone and desktop apps the OAuth flow runs
+ * in the system browser, so this uses the same shared `startCloudConnect` and
+ * `resumeCloudConnects` helper as the Data page and waits for the result.
  */
-const PASSWORD_RESTORE_WAIT_MS = 20_000;
-const PASSWORD_RESTORE_POLL_MS = 1500;
-
-function PasswordGate({ t, csrfToken, preferences, onPreferencesChange, onDone }: { t: Translate; csrfToken: string; preferences: Preferences; onPreferencesChange: (value: Partial<Preferences>) => void; onDone: () => void }) {
-  const [view, setView] = useState<'unknown' | 'restoring' | 'form'>('unknown');
-  const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const fail = failures(preferences.locale);
-  const mismatch = confirmPassword.length > 0 && !password.startsWith(confirmPassword);
-  const ready = password.length >= MIN_MANAGER_PASSWORD && password === confirmPassword;
-
-  useEffect(() => {
-    let cancelled = false;
-    let timer = 0;
-    const giveUpAt = Date.now() + PASSWORD_RESTORE_WAIT_MS;
-    const ask = async (): Promise<void> => {
-      let answer: { managerPassword?: boolean; passwordRestoring?: boolean } | null = null;
-      try {
-        const response = await apiFetch('/api/v1/auth/session', { credentials: 'same-origin' });
-        if (response.ok) answer = await response.json() as { managerPassword?: boolean; passwordRestoring?: boolean };
-      } catch {
-        // Asked again below, or the form is shown: a password set twice is
-        // harmless, and a console nobody can get past is not.
-      }
-      if (cancelled) return;
-      if (answer?.managerPassword === true) { onDone(); return; }
-      if (answer?.passwordRestoring === true && Date.now() < giveUpAt) {
-        setView('restoring');
-        timer = window.setTimeout(() => void ask(), PASSWORD_RESTORE_POLL_MS);
-        return;
-      }
-      setView('form');
-    };
-    void ask();
-    return () => { cancelled = true; window.clearTimeout(timer); };
-  }, []);
-
-  const submit = async () => {
-    if (!ready || busy) return;
-    setBusy(true); setError(null);
-    try {
-      const response = await apiFetch('/api/v1/auth/password', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-csrf-token': csrfToken }, body: JSON.stringify({ password, confirmPassword }) });
-      if (!response.ok) {
-        const payload = await response.json().catch(() => ({})) as { error?: { code?: string; message?: string } };
-        const key = authErrorKey(payload.error?.code);
-        setError(key ? t(key) : fail.body(payload, t('setup.passwordAfterFailed')));
-        return;
-      }
-      onDone();
-    } catch { setError(t('setup.connectionError')); } finally { setBusy(false); }
-  };
-
-  if (view === 'unknown') return <div className="auth-shell" role="status" aria-busy="true" />;
-  return (
-    <AuthLayout
-      title={t('setup.passwordAfterTitle')}
-      subtitle={t('setup.passwordAfterSubtitle')}
-      controls={<>
-        <LanguageControl t={t} preferences={preferences} onChange={onPreferencesChange} />
-        <Button variant="ghost" size="icon-sm" className="size-9" aria-label={preferences.theme === 'dark' ? t('console.useLight') : t('console.useDark')} onClick={() => onPreferencesChange({ theme: preferences.theme === 'dark' ? 'light' : 'dark' })}>
-          {preferences.theme === 'dark' ? <Sun /> : <Moon />}
-        </Button>
-      </>}
-      footer={<LegalCredit t={t} />}
-    >
-      <Card className="rounded-2xl">
-        <CardContent className="p-6">
-          {view === 'restoring'
-            ? <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status"><LoaderCircle className="size-4 animate-spin" aria-hidden="true" />{t('setup.passwordAfterChecking')}</p>
-            : <form className="grid gap-5" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-              <Field label={t('setup.password')} hint={t('setup.passwordHint')}>
-                <PasswordInput
-                  revealLabel={t('setup.reveal')}
-                  hideLabel={t('setup.hide')}
-                  autoComplete="new-password"
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                  minLength={MIN_MANAGER_PASSWORD}
-                  required
-                  autoFocus
-                />
-              </Field>
-              <Field label={t('console.confirmPassword')} error={mismatch ? t('setup.mismatch') : null}>
-                <PasswordInput
-                  revealLabel={t('setup.reveal')}
-                  hideLabel={t('setup.hide')}
-                  autoComplete="new-password"
-                  value={confirmPassword}
-                  onChange={(event) => setConfirmPassword(event.target.value)}
-                  required
-                />
-              </Field>
-              {error ? <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert> : null}
-              <Button type="submit" size="lg" className="w-full" disabled={!ready} loading={busy}>{t('setup.passwordAfterSave')}</Button>
-            </form>}
-        </CardContent>
-      </Card>
-    </AuthLayout>
-  );
-}
-
-/**
- * The one step between setting a password and the console, on a first run.
- *
- * Backing up to a Cloudflare account has always been on the settings page,
- * which is where somebody goes once they have a problem - by which time the
- * chats worth keeping are on a machine with no copy of them anywhere else.
- * Offered here it costs one decision, at the only moment when there is nothing
- * to lose by saying yes and nothing to undo by saying no.
- *
- * It is also how a machine set up on an account that already has one hands
- * everything back: signing in brings the recovery points and the settings the
- * other machine left, which is what the Data page says as soon as this ends.
- *
- * Skipped without being shown where signing in to Cloudflare is not available
- * at all - no OAuth client configured, or a build set up for S3 keys only -
- * because an offer that cannot be accepted is a step that wastes a click.
- */
-function FirstRun({ t, csrfToken, preferences, onPreferencesChange, onDone }: { t: Translate; csrfToken: string; preferences: Preferences; onPreferencesChange: (value: Partial<Preferences>) => void; onDone: () => void }) {
+function FirstRun({ t, csrfToken, fromApp, preferences, onPreferencesChange, onDone }: { t: Translate; csrfToken: string; fromApp: boolean; preferences: Preferences; onPreferencesChange: (value: Partial<Preferences>) => void; onDone: (next?: { openConnect?: boolean }) => void }) {
   const [available, setAvailable] = useState<boolean | null>(null);
   const [offers, setOffers] = useState({ cloudflare: false, google: false });
-  const [busy, setBusy] = useState<'cloudflare' | 'google' | null>(null);
+  const [busy, setBusy] = useState<CloudProvider | null>(null);
+  const [handOver, setHandOver] = useState<{ readonly provider: CloudProvider; readonly url: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [legalOpen, setLegalOpen] = useState(false);
+  const [legalDocument, setLegalDocument] = useState<LegalDocumentId>('terms');
+  const collecting = useRef<Array<() => void>>([]);
   const fail = failures(preferences.locale);
+  const bundle = legalBundle(preferences.locale);
+  const titleOf = (document: ConsentDocument): string =>
+    bundle.documents.find((entry) => entry.id === document)?.title ?? document;
+
+  const finishConnect = (provider: CloudProvider, result: { readonly outcome: 'signed_in' | 'connected' | 'choose_account' | 'links' | 'error'; readonly code: string }) => {
+    setBusy(null);
+    setHandOver(null);
+    const outcome = resolveFirstRunConnect(provider, result);
+    if (outcome.kind === 'done') {
+      onDone({ openConnect: outcome.openConnect });
+      return;
+    }
+    setError(outcome.provider === 'google' ? googleErrorText(t, outcome.code) : cloudflareErrorText(t, outcome.code));
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -1144,21 +881,39 @@ function FirstRun({ t, csrfToken, preferences, onPreferencesChange, onDone }: { 
     return () => { cancelled = true; };
   }, []);
 
-  const connect = async (provider: 'cloudflare' | 'google') => {
+  useEffect(() => {
+    const stopResumed = resumeCloudConnects({
+      match: (signIn) => signIn.setup,
+      onResult: (signIn, result) => finishConnect(signIn.provider ?? 'cloudflare', result),
+      onLost: () => { setBusy(null); setError(t('setup.cloudExpired')); },
+    });
+    return () => {
+      stopResumed();
+      for (const stop of collecting.current) stop();
+      collecting.current = [];
+    };
+  }, []);
+
+  const connect = async (provider: CloudProvider) => {
     setBusy(provider);
+    setHandOver(null);
     setError(null);
     const failedText = provider === 'google' ? t('console.gdConnectFailed') : t('console.cfConnectFailed');
-    try {
-      // In the phone or desktop app the browser's last page sends the reader back
-      // to the app rather than opening a second console there; see oauth.ts.
-      const response = await apiFetch(`/api/v1/r2/${provider}/connect${inStmApp() ? '?handoff=1' : ''}`, { method: 'POST', credentials: 'same-origin', headers: { 'x-csrf-token': csrfToken } });
-      const payload = await response.json() as { url?: string; error?: { message?: string } };
-      if (!response.ok || !payload.url) { setError(fail.body(payload, failedText)); return; }
-      // Either one answers back to the console's own address, which lands on
-      // the Data page with the connection made; see handleCloudflareCallback
-      // and handleGoogleCallback.
-      window.location.assign(payload.url);
-    } catch { setError(failedText); } finally { setBusy(null); }
+    const stop = await startCloudConnect({
+      provider,
+      purpose: 'backup',
+      setup: true,
+      csrfToken,
+      onResult: (result) => finishConnect(provider, result),
+      onLost: () => { setBusy(null); setError(t('setup.cloudExpired')); },
+      onAbandoned: () => { setBusy(null); },
+      onHandOver: (url) => { setBusy(null); setHandOver({ provider, url }); },
+      onError: (payload) => { setBusy(null); setError(payload ? fail.body(payload, failedText) : failedText); },
+    });
+    if (stop) {
+      collecting.current.push(stop);
+      setBusy(null);
+    }
   };
 
   if (available !== true) return <div className="auth-shell" role="status" aria-busy="true" />;
@@ -1203,6 +958,7 @@ function FirstRun({ t, csrfToken, preferences, onPreferencesChange, onDone }: { 
             <li className="cloud-offer-point"><History /><span>{t('setup.cloudPointRestore')}</span></li>
           </ul>
           {error ? <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert> : null}
+          {handOver ? <Alert><CloudflareMark /><AlertDescription>{t('console.cfConnectPopupBlocked')}</AlertDescription></Alert> : null}
           {/* The Drive first, tagged as the recommended way: free with any
               Google account and nothing asked for on the way. Cloudflare under
               it for whoever wants R2, which Cloudflare turns on only once a
@@ -1210,24 +966,52 @@ function FirstRun({ t, csrfToken, preferences, onPreferencesChange, onDone }: { 
               the way Google's own sign-in buttons look. */}
           <div className="grid gap-2">
             {offers.google ? <div className="cloud-way">
-              <Button size="lg" variant="outline" className="w-full" loading={busy === 'google'} disabled={busy !== null} onClick={() => connect('google')}>
-                <GoogleDriveMark />{t('console.gdConnect')}
-              </Button>
+              {handOver?.provider === 'google'
+                ? <Button size="lg" variant="outline" className="w-full" asChild>
+                  <a href={handOver.url} target="_blank" rel="noopener noreferrer"><GoogleDriveMark />{t('console.gdConnect')}</a>
+                </Button>
+                : <Button size="lg" variant="outline" className="w-full" loading={busy === 'google'} disabled={busy !== null} onClick={() => void connect('google')}>
+                  <GoogleDriveMark />{t('console.gdConnect')}
+                </Button>}
               <span className="cloud-way-tag" aria-hidden="true">{t('setup.cloudRecommended')}</span>
             </div> : null}
             {offers.cloudflare && offers.google ? <div className="auth-divider"><span>{t('setup.or')}</span></div> : null}
-            {offers.cloudflare ? <Button size="lg" variant="outline" className="w-full" loading={busy === 'cloudflare'} disabled={busy !== null} onClick={() => connect('cloudflare')}>
-              <span style={{ color: CLOUDFLARE_ORANGE }} aria-hidden="true"><CloudflareMark /></span>{t('setup.cloudConnect')}
-            </Button> : null}
-            <Button variant="ghost" size="lg" className="w-full" disabled={busy !== null} onClick={onDone}>{t('setup.cloudSkip')}</Button>
+            {offers.cloudflare ? (handOver?.provider === 'cloudflare'
+              ? <Button size="lg" variant="outline" className="w-full" asChild>
+                <a href={handOver.url} target="_blank" rel="noopener noreferrer"><span style={{ color: CLOUDFLARE_ORANGE }} aria-hidden="true"><CloudflareMark /></span>{t('setup.cloudConnect')}</a>
+              </Button>
+              : <Button size="lg" variant="outline" className="w-full" loading={busy === 'cloudflare'} disabled={busy !== null} onClick={() => void connect('cloudflare')}>
+                <span style={{ color: CLOUDFLARE_ORANGE }} aria-hidden="true"><CloudflareMark /></span>{t('setup.cloudConnect')}
+              </Button>) : null}
+            <Button variant="ghost" size="lg" className="w-full" disabled={busy !== null} onClick={() => onDone()}>{t('setup.cloudSkip')}</Button>
           </div>
+          {fromApp ? <p className="text-center text-xs leading-relaxed text-muted-foreground">
+            {splitOnPlaceholders(t('setup.appTermsLine')).map((piece, index) => (piece.placeholder === null
+              ? <span key={index}>{piece.text}</span>
+              : <button
+                key={index}
+                type="button"
+                className="terms-link"
+                aria-haspopup="dialog"
+                title={t('setup.termsOpen', { name: titleOf(piece.placeholder as ConsentDocument) })}
+                onClick={() => { setLegalDocument(piece.placeholder as LegalDocumentId); setLegalOpen(true); }}
+              >{titleOf(piece.placeholder as ConsentDocument)}<ArrowUpRight /></button>))}
+          </p> : null}
         </CardContent>
       </Card>
+      <LegalDialog
+        t={t}
+        locale={preferences.locale}
+        open={legalOpen}
+        onOpenChange={setLegalOpen}
+        document={legalDocument}
+        onDocumentChange={setLegalDocument}
+      />
     </AuthLayout>
   );
 }
 
-function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: { csrfToken: string; preferences: Preferences; onPreferencesChange: (value: Partial<Preferences>) => void; onSignOut: () => Promise<void> }) {
+function ConsoleApp({ csrfToken, fromApp, initialManagerPassword, initialDataIntent, onInitialDataIntentHandled, preferences, onPreferencesChange, onSignOut }: { csrfToken: string; fromApp: boolean; initialManagerPassword: boolean | null; initialDataIntent: DataIntent | null; onInitialDataIntentHandled: () => void; preferences: Preferences; onPreferencesChange: (value: Partial<Preferences>) => void; onSignOut: () => Promise<void> }) {
   const [page, setPage] = useState<PageId>(pageFromHash);
   const [version, setVersion] = useState('latest');
   const [versions, setVersions] = useState<VersionOption[]>([]);
@@ -1367,7 +1151,7 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
   const [reviewLegalOpen, setReviewLegalOpen] = useState(false);
   const [reviewLegalDocument, setReviewLegalDocument] = useState<LegalDocumentId>('terms');
   const [securityLoaded, setSecurityLoaded] = useState(false);
-  const [accessSecurity, setAccessSecurity] = useState<AccessGatewayState>({ status: 'stopped', host: null, port: 8001, lan: false, passwordConfigured: false, passcode: false, sessions: 0, error: null });
+  const [accessSecurity, setAccessSecurity] = useState<AccessGatewayState>({ status: 'stopped', host: null, port: 8001, lan: false, passwordConfigured: false, passcode: false, error: null });
   const t = translator(preferences.locale);
   const catalog = logCatalog(preferences.locale);
   const fail = failures(preferences.locale);
@@ -1580,33 +1364,40 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
   /**
    * Connect Cloudflare for the fixed links, from beside a link.
    *
-   * Not the backup dialog: the backups stay where they go, and an account with
-   * no R2 still gets its addresses; see `completeCloudflareForLinks`. The same
-   * tab-and-collect as every other sign-in where this console is in a frame,
-   * and the backup dialog where this browser refuses to open the tab.
+   * Uses the shared connect helper so pending handoffs are remembered and
+   * collected across external-browser returns in the phone and desktop apps.
    */
+  const linksCollecting = useRef<Array<() => void>>([]);
+  const settleLinks = (outcome: 'signed_in' | 'connected' | 'choose_account' | 'links' | 'error', code: string): void => {
+    const resolved = resolveLinksConnect({ outcome, code });
+    if (resolved.kind === 'links') toast({ title: t('console.cfLinksReady'), tone: 'success', duration: 8000 });
+    else toast({ title: cloudflareErrorText(t, resolved.code), tone: 'destructive' });
+  };
   const createFixedLinks = async (): Promise<void> => {
-    const inFrame = framed();
-    const inApp = inStmApp();
-    if (inFrame && popupsBlocked()) { openConnect(); return; }
-    const tab = inFrame ? openReturnWindow() : null;
-    try {
-      const response = await apiFetch(`/api/v1/r2/cloudflare/connect?for=links${inFrame || inApp ? '&handoff=1' : ''}`, { method: 'POST', credentials: 'same-origin', headers: { 'x-csrf-token': csrfToken } });
-      const payload = await response.json() as { url?: string; handoff?: string; error?: { message?: string } };
-      if (!response.ok || !payload.url) { tab?.close(); toast({ title: fail.body(payload, t('console.cfConnectFailed')), tone: 'destructive' }); return; }
-      if (!inFrame && !inApp) { window.location.assign(payload.url); return; }
-      if (payload.handoff) {
-        const stop = collectCloudflareResult(payload.handoff, (result) => settleLinks(result.outcome, result.code));
-        if (tab) whenAbandoned(tab, stop);
-      }
-      if (tab) { tab.location.href = payload.url; return; }
-      window.location.assign(payload.url);
-    } catch { tab?.close(); toast({ title: t('console.cfConnectFailed'), tone: 'destructive' }); }
+    if (framed() && popupsBlocked()) { openConnect(); return; }
+    const stop = await startCloudConnect({
+      provider: 'cloudflare',
+      purpose: 'links',
+      setup: false,
+      csrfToken,
+      onResult: (result) => settleLinks(result.outcome, result.code),
+      onLost: () => { toast({ title: t('setup.cloudExpired'), tone: 'destructive' }); },
+      onHandOver: () => { openConnect(); },
+      onError: (payload) => { toast({ title: payload ? fail.body(payload, t('console.cfConnectFailed')) : t('console.cfConnectFailed'), tone: 'destructive' }); },
+    });
+    if (stop) linksCollecting.current.push(stop);
   };
-  const settleLinks = (outcome: string, code: string): void => {
-    if (outcome === 'links') toast({ title: t('console.cfLinksReady'), tone: 'success', duration: 8000 });
-    else toast({ title: cloudflareErrorText(t, code), tone: 'destructive' });
-  };
+  useEffect(() => {
+    const stopResumed = resumeCloudConnects({
+      match: (signIn) => signIn.purpose === 'links',
+      onResult: (_signIn, result) => settleLinks(result.outcome, result.code),
+    });
+    return () => {
+      stopResumed();
+      for (const stop of linksCollecting.current) stop();
+      linksCollecting.current = [];
+    };
+  }, []);
   // Back from making the links, said once; the Data page answers its own.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -2199,18 +1990,46 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
     window.setTimeout(() => { window.location.reload(); }, failed > 0 ? 4000 : 1200);
     return null;
   };
+  const [sessionFromApp, setSessionFromApp] = useState<boolean>(fromApp);
+  const [managerPasswordSet, setManagerPasswordSet] = useState<boolean | null>(initialManagerPassword);
+  useEffect(() => { if (fromApp) setSessionFromApp(true); }, [fromApp]);
+  useEffect(() => {
+    if (initialManagerPassword !== null) setManagerPasswordSet(initialManagerPassword);
+  }, [initialManagerPassword]);
   const changeManagerPassword = async (password: string, confirmPassword: string): Promise<string | null> => {
     const response = await apiFetch('/api/v1/auth/password', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-csrf-token': csrfToken }, body: JSON.stringify({ password, confirmPassword }) });
-    const payload = await response.json() as { error?: { message?: string } };
-    return response.ok ? null : fail.body(payload, t('console.managerPasswordSaveFailed'));
+    const payload = await response.json().catch(() => null) as { error?: { message?: string } } | null;
+    if (!response.ok) return fail.body(payload, t('console.managerPasswordSaveFailed'));
+    setManagerPasswordSet(true);
+    return null;
   };
+  const removeManagerPassword = async (): Promise<string | null> => {
+    const response = await apiFetch('/api/v1/auth/password', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-csrf-token': csrfToken }, body: JSON.stringify({ password: null }) });
+    const payload = await response.json().catch(() => null) as { error?: { message?: string } } | null;
+    if (!response.ok) return fail.body(payload, t('console.managerPasswordRemoveFailed'));
+    setManagerPasswordSet(false);
+    return null;
+  };
+  // Read session details on mount so Settings knows whether a password is set
+  // and whether this session came from the app even when opened directly on #config.
+  useEffect(() => {
+    let cancelled = false;
+    void apiFetch('/api/v1/auth/session', { credentials: 'same-origin' })
+      .then(async (response) => (response.ok ? await response.json() as { managerPassword?: boolean; fromApp?: boolean; session?: { fromApp?: boolean } } : null))
+      .then((payload) => {
+        if (cancelled || !payload) return;
+        if (typeof payload.managerPassword === 'boolean') setManagerPasswordSet(payload.managerPassword);
+        if (payload.fromApp === true || payload.session?.fromApp === true) setSessionFromApp(true);
+      })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, []);
   /*
    * What the checklist on the overview needs that the status does not carry:
    * whether the console has a password of its own, and how far the cloud
    * connection has got. Both are local reads, asked when the overview is
    * opened and again when the account's R2 problem comes or goes.
    */
-  const [managerPasswordSet, setManagerPasswordSet] = useState<boolean | null>(null);
   const [checklistR2, setChecklistR2] = useState<R2Config | null>(null);
   const [checklistPinOpen, setChecklistPinOpen] = useState(false);
   // The steps the manager has written down as done, and whether the reads
@@ -2224,7 +2043,11 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
       try {
         const [session, r2, remembered] = await Promise.all([apiFetch('/api/v1/auth/session', { credentials: 'same-origin' }), apiFetch('/api/v1/r2', { credentials: 'same-origin' }), apiFetch('/api/v1/checklist', { credentials: 'same-origin' })]);
         if (cancelled) return;
-        if (session.ok) setManagerPasswordSet((await session.json() as { managerPassword?: boolean }).managerPassword ?? true);
+        if (session.ok) {
+          const payload = await session.json() as { managerPassword?: boolean; fromApp?: boolean; session?: { fromApp?: boolean } };
+          setManagerPasswordSet(payload.managerPassword ?? true);
+          if (payload.fromApp === true || payload.session?.fromApp === true) setSessionFromApp(true);
+        }
         if (r2.ok) setChecklistR2((await r2.json() as { config: R2Config }).config);
         if (remembered.ok) setRememberedSteps((await remembered.json() as SetupChecklistState).done);
       } catch {
@@ -2253,11 +2076,17 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
   };
   const [checklistPasswordOpen, setChecklistPasswordOpen] = useState(false);
   // The data page opens its connection form once it has read the settings.
-  const [dataIntent, setDataIntent] = useState<DataIntent | null>(null);
+  const [dataIntent, setDataIntent] = useState<DataIntent | null>(initialDataIntent);
   // What the data page has under way; while it holds anything, the page is
   // kept, hidden, when the reader goes elsewhere. See `DataActivity`.
   const [dataActivity, setDataActivity] = useState<DataActivity | null>(null);
   const openConnect = () => { setDataIntent({ kind: 'connect' }); navigate('data'); };
+  useEffect(() => {
+    if (!initialDataIntent) return;
+    setDataIntent(initialDataIntent);
+    onInitialDataIntentHandled();
+    navigate('data');
+  }, [initialDataIntent]);
   const overviewHealthHandlers: BackupHealthHandlers = {
     onReconnect: openConnect,
     onOpenLogs: () => setLogsExpanded(true),
@@ -2532,7 +2361,7 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
             {page !== 'data' && dataActivity?.label
               ? <DataActivityStrip t={t} label={dataActivity.label} step={dataActivity.step} percent={dataActivity.percent} onOpen={() => navigate('data')} />
               : null}
-            {page === 'overview' ? <div className="grid min-w-0 gap-(--section-gap)">{termuxOffer ? <TermuxOfferCard t={t} onStart={openTermuxImport} onDismiss={() => { answerTermuxOffer(true); setTermuxOfferAnswered(true); }} /> : activeInstallation?.status === 'ready' ? <BubbleOfferCard t={t} /> : null}{hero}{checklist}<AccessPanel t={t} process={processState} tunnel={tunnelState} config={configDocument} security={accessSecurity} sillyTavernPort={sillyTavernPort} hostAddress={shownHostAddress(online?.hostAddress ?? null)} onAction={updateRuntime} onSetLan={setAccessLan} onSetPassword={setAccessPassword} onSetAccessLink={setAccessLink} onConnectCloudflare={() => void createFixedLinks()} /><CardGrid columns={2}><DataPanel t={t} locale={preferences.locale} fail={fail} navigate={navigate} latestBackup={backups.at(-1) ?? null} snapshot={systemSnapshot} onRemeasure={remeasure} canBackUp={activeProfileId !== null && saver?.enabled !== true} onBackup={openBackup} onUpload={openUpload} onUploadFromPhone={phoneImport ? openPhoneUpload : undefined} healthHandlers={overviewHealthHandlers} /><SystemPanel t={t} snapshot={systemSnapshot} />{logs}</CardGrid></div> : page === 'data' ? null : page === 'metrics' ? <MetricsPage t={t} /> : page === 'config' ? <ConfigPage t={t} onConnectCloudflare={() => void createFixedLinks()} locale={preferences.locale} config={configDocument} security={accessSecurity} ports={portSettings} managerTunnel={managerTunnelState} onSetManagerTunnel={setManagerTunnel} onSetAccessLink={setAccessLink} startup={startup} saver={saver} online={online} onSetAutoStart={setAutoStartSillyTavern} onSetSaver={setSaverMode} onSetKeepOnline={setKeepOnline} onPortChange={updateSillyTavernPort} onConfigUpdate={updateConfig} onConfigReset={resetConfig} process={processState} catalog={catalog} onChangeManagerPassword={changeManagerPassword} onSetPassword={setAccessPassword} onSignOut={onSignOut} onSignOutDevices={signOutAccessDevices} onEraseEverything={eraseEverything} /> : <ResourcePanel page={page} t={t} />}
+            {page === 'overview' ? <div className="grid min-w-0 gap-(--section-gap)">{termuxOffer ? <TermuxOfferCard t={t} onStart={openTermuxImport} onDismiss={() => { answerTermuxOffer(true); setTermuxOfferAnswered(true); }} /> : activeInstallation?.status === 'ready' ? <BubbleOfferCard t={t} /> : null}{hero}{checklist}<AccessPanel t={t} process={processState} tunnel={tunnelState} config={configDocument} security={accessSecurity} sillyTavernPort={sillyTavernPort} hostAddress={shownHostAddress(online?.hostAddress ?? null)} onAction={updateRuntime} onSetLan={setAccessLan} onSetPassword={setAccessPassword} onSetAccessLink={setAccessLink} onConnectCloudflare={() => void createFixedLinks()} /><CardGrid columns={2}><DataPanel t={t} locale={preferences.locale} fail={fail} navigate={navigate} latestBackup={backups.at(-1) ?? null} snapshot={systemSnapshot} onRemeasure={remeasure} canBackUp={activeProfileId !== null && saver?.enabled !== true} onBackup={openBackup} onUpload={openUpload} onUploadFromPhone={phoneImport ? openPhoneUpload : undefined} healthHandlers={overviewHealthHandlers} /><SystemPanel t={t} snapshot={systemSnapshot} />{logs}</CardGrid></div> : page === 'data' ? null : page === 'metrics' ? <MetricsPage t={t} /> : page === 'config' ? <ConfigPage t={t} onConnectCloudflare={() => void createFixedLinks()} locale={preferences.locale} config={configDocument} security={accessSecurity} ports={portSettings} managerTunnel={managerTunnelState} onSetManagerTunnel={setManagerTunnel} onSetAccessLink={setAccessLink} startup={startup} saver={saver} online={online} onSetAutoStart={setAutoStartSillyTavern} onSetSaver={setSaverMode} onSetKeepOnline={setKeepOnline} onPortChange={updateSillyTavernPort} onConfigUpdate={updateConfig} onConfigReset={resetConfig} process={processState} catalog={catalog} fromApp={sessionFromApp} managerPasswordSet={managerPasswordSet} onChangeManagerPassword={changeManagerPassword} onRemoveManagerPassword={removeManagerPassword} onSetPassword={setAccessPassword} onSignOut={onSignOut} onSignOutDevices={signOutAccessDevices} onEraseEverything={eraseEverything} /> : <ResourcePanel page={page} t={t} />}
             {/* Kept, hidden, while it has work under way, so leaving for another
                 page does not take the work's progress and its last question
                 with it; the strip above stands in for it meanwhile. */}
@@ -5031,24 +4860,23 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
   }, [intent, loaded, r2Config === null]);
 
   /*
-   * Coming back from Cloudflare, by either of the two ways back.
-   *
-   * The server finishes the sign-in before the browser gets here and says how
-   * it went. Where this page sent itself, that arrives in its own address;
-   * where it could not - a console inside another site's page, which has to
-   * open a window because Cloudflare refuses to be framed - it arrives as a
-   * message from that window. Both end up here.
+   * Coming back from Cloudflare or Google, either by direct redirect or via
+   * handoff polling started in the shared connect helper.
    */
-  // Stopped when this page goes away, so a console left on another tab is not
-  // still asking about a sign-in nobody is waiting for.
-  const collecting = useRef<(() => void) | null>(null);
-  useEffect(() => () => collecting.current?.(), []);
-  const settleCloudflare = (outcome: string, code: string) => {
-    if (outcome === 'connected') {
+  const collecting = useRef<Array<() => void>>([]);
+  const settleConnect = (provider: CloudProvider, outcome: 'signed_in' | 'connected' | 'choose_account' | 'links' | 'error', code: string) => {
+    const resolved = resolveDataConnect(provider, { outcome, code });
+    if (resolved.kind === 'connected') {
       void apiFetch('/api/v1/r2', { credentials: 'same-origin' })
         .then(async (response) => (response.ok ? (await response.json() as { config: R2Config }).config : null))
         .then((config) => {
-          toast({ title: t('console.cfConnected', { bucket: config?.cloudflare?.bucket ?? '' }), tone: 'success', duration: 8000 });
+          toast({
+            title: resolved.provider === 'google'
+              ? t('console.gdConnected', { email: config?.google?.email ?? '' })
+              : t('console.cfConnected', { bucket: config?.cloudflare?.bucket ?? '' }),
+            tone: 'success',
+            duration: 8000,
+          });
           if (config) setR2Config(config);
           // Reading the bucket is how anyone finds out whether the connection
           // they just made actually works, and it was left as a button to
@@ -5057,35 +4885,32 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
           void checkAfterConnect(config);
         })
         .catch(() => undefined);
-    } else if (outcome === 'links') {
+    } else if (resolved.kind === 'links') {
       toast({ title: t('console.cfLinksReady'), tone: 'success', duration: 8000 });
-    } else if (outcome === 'choose_account') {
-      // The sign-in worked and the only thing left is a choice, so the form
-      // that holds that choice opens rather than being described in a message
-      // the reader then has to go and act on.
+    } else if (resolved.kind === 'choose_account') {
+      void apiFetch('/api/v1/r2', { credentials: 'same-origin' })
+        .then(async (response) => (response.ok ? (await response.json() as { config: R2Config }).config : null))
+        .then((config) => { if (config) setR2Config(config); })
+        .catch(() => undefined);
       toast({ title: t('console.cfChooseNow'), tone: 'success', duration: 8000 });
       setDestinationOpen(true);
     } else {
-      failed(cloudflareErrorText(t, code));
+      failed(resolved.provider === 'google' ? googleErrorText(t, resolved.code) : cloudflareErrorText(t, resolved.code));
     }
   };
 
-  /** Coming back from Google: the same two ways back as from Cloudflare. */
-  const settleGoogle = (outcome: string, code: string) => {
-    if (outcome === 'signed_in') return;
-    if (outcome === 'connected') {
-      void apiFetch('/api/v1/r2', { credentials: 'same-origin' })
-        .then(async (response) => (response.ok ? (await response.json() as { config: R2Config }).config : null))
-        .then((config) => {
-          toast({ title: t('console.gdConnected', { email: config?.google?.email ?? '' }), tone: 'success', duration: 8000 });
-          if (config) setR2Config(config);
-          void checkAfterConnect(config);
-        })
-        .catch(() => undefined);
-    } else {
-      failed(googleErrorText(t, code));
-    }
-  };
+  useEffect(() => {
+    const stopResumed = resumeCloudConnects({
+      match: (signIn) => !signIn.setup && signIn.purpose !== 'links',
+      onResult: (signIn, result) => settleConnect(signIn.provider ?? 'cloudflare', result.outcome, result.code),
+      onLost: () => { failed(t('setup.cloudExpired')); },
+    });
+    return () => {
+      stopResumed();
+      for (const stop of collecting.current) stop();
+      collecting.current = [];
+    };
+  }, []);
 
   // Said once, then taken out of the address so a reload does not say it again.
   useEffect(() => {
@@ -5094,8 +4919,12 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
     const google = params.get('google');
     if (!outcome && !google) return;
     window.history.replaceState(null, '', `${window.location.pathname}${window.location.hash}`);
-    if (outcome) settleCloudflare(outcome, params.get('cloudflare_error') ?? '');
-    if (google) settleGoogle(google, params.get('google_error') ?? '');
+    if (outcome === 'connected' || outcome === 'choose_account' || outcome === 'links' || outcome === 'error') {
+      settleConnect('cloudflare', outcome, params.get('cloudflare_error') ?? '');
+    }
+    if (google === 'connected' || google === 'error') {
+      settleConnect('google', google, params.get('google_error') ?? '');
+    }
   }, []);
 
   /*
@@ -5724,63 +5553,37 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
   };
   const connectCloudflare = async () => {
     setCloudflareSignInUrl(null);
-    /*
-     * Cloudflare's sign-in refuses to load in a frame. When the panel is shown
-     * inside another page, the sign-in gets a tab of its own, opened now while
-     * the click still counts as one so it is not taken for a pop-up.
-     *
-     * Unless this browser has already said no once, in which case it is not
-     * asked again: the answer belongs to the frame rather than to the press.
-     * The button below becomes a plain link instead, and a press on a link is
-     * the one thing that is never blocked.
-     */
-    const inFrame = framed();
-    const inApp = inStmApp();
-    const tab = inFrame && !popupsBlocked() ? openReturnWindow() : null;
     setCloudflareBusy(true);
     try {
-      // Inside a frame, or in the phone/desktop app, the answer is collected from the
-      // manager however the sign-in was opened, because the tab cannot bring
-      // it back itself; see oauth.ts.
-      const response = await apiFetch(`/api/v1/r2/cloudflare/connect${inFrame || inApp ? '?handoff=1' : ''}`, { method: 'POST', credentials: 'same-origin', headers: { 'x-csrf-token': csrfToken } });
-      const payload = await response.json() as { url?: string; handoff?: string; error?: { message?: string } };
-      if (!response.ok || !payload.url) { tab?.close(); failed(fail.body(payload, t('console.cfConnectFailed'))); return; }
-      if (!inFrame && !inApp) { window.location.assign(payload.url); return; }
-      if (payload.handoff) {
-        const stopCollecting = collectCloudflareResult(payload.handoff, (result) => settleCloudflare(result.outcome, result.code));
-        const stopWatching = tab ? whenAbandoned(tab, stopCollecting) : null;
-        collecting.current = () => { stopCollecting(); stopWatching?.(); };
-      }
-      if (tab) { tab.location.href = payload.url; return; }
-      // The app sends this to the system browser and stays here, collecting.
-      if (inApp) { window.location.assign(payload.url); return; }
-      // No tab, so the reader opens one. The sign-in is already started and
-      // already being collected; the address goes on the button they pressed.
-      setCloudflareSignInUrl(payload.url);
-    } catch { tab?.close(); failed(t('console.cfConnectFailed')); } finally { setCloudflareBusy(false); }
+      const stop = await startCloudConnect({
+        provider: 'cloudflare',
+        purpose: 'backup',
+        setup: false,
+        csrfToken,
+        onResult: (result) => settleConnect('cloudflare', result.outcome, result.code),
+        onLost: () => { failed(t('setup.cloudExpired')); },
+        onHandOver: (url) => { setCloudflareSignInUrl(url); },
+        onError: (payload) => { failed(payload ? fail.body(payload, t('console.cfConnectFailed')) : t('console.cfConnectFailed')); },
+      });
+      if (stop) collecting.current.push(stop);
+    } finally { setCloudflareBusy(false); }
   };
   const connectGoogle = async () => {
     setGoogleSignInUrl(null);
-    // Google's consent screen refuses frames too, so the same tab-and-collect
-    // as Cloudflare's sign-in; see connectCloudflare.
-    const inFrame = framed();
-    const inApp = inStmApp();
-    const tab = inFrame && !popupsBlocked() ? openReturnWindow() : null;
     setGoogleBusy(true);
     try {
-      const response = await apiFetch(`/api/v1/r2/google/connect${inFrame || inApp ? '?handoff=1' : ''}`, { method: 'POST', credentials: 'same-origin', headers: { 'x-csrf-token': csrfToken } });
-      const payload = await response.json() as { url?: string; handoff?: string; error?: { message?: string } };
-      if (!response.ok || !payload.url) { tab?.close(); failed(fail.body(payload, t('console.gdConnectFailed'))); return; }
-      if (!inFrame && !inApp) { window.location.assign(payload.url); return; }
-      if (payload.handoff) {
-        const stopCollecting = collectCloudflareResult(payload.handoff, (result) => settleGoogle(result.outcome, result.code));
-        const stopWatching = tab ? whenAbandoned(tab, stopCollecting) : null;
-        collecting.current = () => { stopCollecting(); stopWatching?.(); };
-      }
-      if (tab) { tab.location.href = payload.url; return; }
-      if (inApp) { window.location.assign(payload.url); return; }
-      setGoogleSignInUrl(payload.url);
-    } catch { tab?.close(); failed(t('console.gdConnectFailed')); } finally { setGoogleBusy(false); }
+      const stop = await startCloudConnect({
+        provider: 'google',
+        purpose: 'backup',
+        setup: false,
+        csrfToken,
+        onResult: (result) => settleConnect('google', result.outcome, result.code),
+        onLost: () => { failed(t('setup.cloudExpired')); },
+        onHandOver: (url) => { setGoogleSignInUrl(url); },
+        onError: (payload) => { failed(payload ? fail.body(payload, t('console.gdConnectFailed')) : t('console.gdConnectFailed')); },
+      });
+      if (stop) collecting.current.push(stop);
+    } finally { setGoogleBusy(false); }
   };
   const googleDisconnectView = selectDisconnectView('google', devices, t);
   const cloudflareDisconnectView = selectDisconnectView('cloudflare', devices, t);
@@ -8284,11 +8087,12 @@ interface ActionFailure {
   readonly text: string;
 }
 
-function ConfigPage({ t, onConnectCloudflare, locale, config, security, ports, managerTunnel, process, catalog, startup, saver, online, onSetAutoStart, onSetSaver, onSetKeepOnline, onSetManagerTunnel, onSetAccessLink, onPortChange, onConfigUpdate, onConfigReset, onChangeManagerPassword, onSetPassword, onSignOut, onSignOutDevices, onEraseEverything }: { t: Translate; onConnectCloudflare: () => void; locale: LocaleCode; config: ConfigDocument | null; security: AccessGatewayState; ports: PortSettings | null; managerTunnel: TunnelState; process: ProcessState; catalog: Record<string, unknown>; startup: StartupSettings | null; saver: SaverState | null; online: OnlineState | null; onSetAutoStart: (enabled: boolean) => Promise<string | null>; onSetSaver: (enabled: boolean) => Promise<string | null>; onSetKeepOnline: (enabled: boolean, minutes: number) => Promise<string | null>; onSetManagerTunnel: (on: boolean) => Promise<ActionFailure | null>; onSetAccessLink: (target: AccessLinkTarget, change: Partial<AccessLinkPreference>) => Promise<void>; onPortChange: (port: number) => Promise<string | null>; onConfigUpdate: (input: ConfigUpdateInput) => Promise<string | null>; onConfigReset: () => Promise<string | null>; onChangeManagerPassword: (password: string, confirmPassword: string) => Promise<string | null>; onSetPassword: (password: string, confirmPassword: string) => Promise<string | null>; onSignOut: () => Promise<void>; onSignOutDevices: () => Promise<string | null>; onEraseEverything: (password: string) => Promise<string | null> }) {
+function ConfigPage({ t, onConnectCloudflare, locale, config, security, ports, managerTunnel, process, catalog, startup, saver, online, fromApp, managerPasswordSet, onSetAutoStart, onSetSaver, onSetKeepOnline, onSetManagerTunnel, onSetAccessLink, onPortChange, onConfigUpdate, onConfigReset, onChangeManagerPassword, onRemoveManagerPassword, onSetPassword, onSignOut, onSignOutDevices, onEraseEverything }: { t: Translate; onConnectCloudflare: () => void; locale: LocaleCode; config: ConfigDocument | null; security: AccessGatewayState; ports: PortSettings | null; managerTunnel: TunnelState; process: ProcessState; catalog: Record<string, unknown>; startup: StartupSettings | null; saver: SaverState | null; online: OnlineState | null; fromApp: boolean; managerPasswordSet: boolean | null; onSetAutoStart: (enabled: boolean) => Promise<string | null>; onSetSaver: (enabled: boolean) => Promise<string | null>; onSetKeepOnline: (enabled: boolean, minutes: number) => Promise<string | null>; onSetManagerTunnel: (on: boolean) => Promise<ActionFailure | null>; onSetAccessLink: (target: AccessLinkTarget, change: Partial<AccessLinkPreference>) => Promise<void>; onPortChange: (port: number) => Promise<string | null>; onConfigUpdate: (input: ConfigUpdateInput) => Promise<string | null>; onConfigReset: () => Promise<string | null>; onChangeManagerPassword: (password: string, confirmPassword: string) => Promise<string | null>; onRemoveManagerPassword: () => Promise<string | null>; onSetPassword: (password: string, confirmPassword: string) => Promise<string | null>; onSignOut: () => Promise<void>; onSignOutDevices: () => Promise<string | null>; onEraseEverything: (password: string) => Promise<string | null> }) {
   const [form, setForm] = useState<ConfigSettingsInput>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [managerPasswordOpen, setManagerPasswordOpen] = useState(false);
+  const [removePasswordOpen, setRemovePasswordOpen] = useState(false);
   const [sillyPasswordOpen, setSillyPasswordOpen] = useState(false);
   const [yamlOpen, setYamlOpen] = useState(false);
   // A file the manager refused, with what the reader had typed, so the editor
@@ -8337,7 +8141,7 @@ function ConfigPage({ t, onConnectCloudflare, locale, config, security, ports, m
        * that request needs, so the form that sets one opens, and the link
        * opens behind it the moment it is saved.
        */
-      if (failure?.code === 'manager_password_required') {
+      if (failure?.code === 'password_required' || failure?.code === 'manager_password_required') {
         setManagerPasswordFirst(true);
         setManagerPasswordOpen(true);
         return;
@@ -8517,10 +8321,22 @@ function ConfigPage({ t, onConnectCloudflare, locale, config, security, ports, m
       <PanelHeading icon={<ShieldCheck />}>{t('console.securityTitle')}</PanelHeading>
       <CardContent>
         <div>
-          <DetailRow label={t('console.managerPasswordTitle')} hint={t('console.managerPasswordHint')}>
+          <DetailRow
+            label={<span className="flex flex-wrap items-center gap-2">{t('console.managerPasswordTitle')}{managerPasswordSet === false ? <Badge variant="outline">{t('console.passwordNotSetYet')}</Badge> : null}</span>}
+            hint={t('console.managerPasswordHint')}
+          >
             <div className="flex items-center gap-1">
-              {rowAction(<Pencil />, t('common.edit'), t('console.changeManagerPassword'), () => setManagerPasswordOpen(true), { variant: 'outline' })}
-              {rowAction(<LogOut />, t('console.signOut'), t('console.signOutManager'), () => void onSignOut(), { variant: 'destructive' })}
+              {fromApp
+                ? managerPasswordSet === false
+                  ? rowAction(<Pencil />, t('console.setPassword'), t('console.managerPasswordSetTitle'), () => setManagerPasswordOpen(true), { variant: 'outline' })
+                  : <>
+                    {rowAction(<Pencil />, t('common.edit'), t('console.changeManagerPassword'), () => setManagerPasswordOpen(true), { variant: 'outline' })}
+                    {rowAction(<Trash2 />, t('console.removePasswordShort'), t('console.removePassword'), () => setRemovePasswordOpen(true), { variant: 'destructive' })}
+                  </>
+                : <>
+                  {rowAction(<Pencil />, t('common.edit'), t('console.changeManagerPassword'), () => setManagerPasswordOpen(true), { variant: 'outline' })}
+                  {rowAction(<LogOut />, t('console.signOut'), t('console.signOutManager'), () => void onSignOut(), { variant: 'destructive' })}
+                </>}
             </div>
           </DetailRow>
           <DetailRow
@@ -8529,7 +8345,7 @@ function ConfigPage({ t, onConnectCloudflare, locale, config, security, ports, m
           >
             <div className="flex items-center gap-1">
               {rowAction(<Pencil />, security.passwordConfigured ? t('common.edit') : t('console.setPasscode'), security.passwordConfigured ? t('console.changeSillyPassword') : t('console.setSillyPassword'), () => setSillyPasswordOpen(true), { variant: 'outline' })}
-              {rowAction(<LogOut />, t('console.signOut'), security.sessions > 0 ? t('console.signOutDevices') : t('console.signOutDevicesNone'), () => setSignOutDevicesOpen(true), { variant: 'destructive', disabled: security.sessions === 0 })}
+              {rowAction(<LogOut />, t('console.signOut'), t('console.signOutDevices'), () => setSignOutDevicesOpen(true), { variant: 'destructive' })}
             </div>
           </DetailRow>
           {/* Here rather than on the sharing card: that card is about letting
@@ -8585,7 +8401,7 @@ function ConfigPage({ t, onConnectCloudflare, locale, config, security, ports, m
       open={signOutDevicesOpen}
       onOpenChange={setSignOutDevicesOpen}
       title={t('console.signOutDevicesTitle')}
-      description={t('console.signOutDevicesBody', { count: security.sessions })}
+      description={t('console.signOutDevicesBody')}
       confirmLabel={t('console.signOutDevices')}
       cancelLabel={t('common.cancel')}
       onConfirm={async () => { await onSignOutDevices(); }}
@@ -8612,16 +8428,29 @@ function ConfigPage({ t, onConnectCloudflare, locale, config, security, ports, m
     {/* One form, two errands. Opened from the row above it changes a password
         that exists; opened by the link switch it sets the first one there has
         ever been, and says why it is being asked for. */}
+    <ConfirmDialog
+      open={removePasswordOpen}
+      onOpenChange={setRemovePasswordOpen}
+      title={t('console.removeManagerPasswordTitle')}
+      description={t('console.removeManagerPasswordBody')}
+      confirmLabel={t('console.removePassword')}
+      cancelLabel={t('common.cancel')}
+      onConfirm={async () => {
+        const failure = await onRemoveManagerPassword();
+        if (failure) toast({ title: failure, tone: 'destructive' });
+        else toast({ title: t('console.managerPasswordRemoved'), tone: 'success' });
+      }}
+    />
     <PasswordDialog
       t={t}
       open={managerPasswordOpen}
       onOpenChange={(open) => { setManagerPasswordOpen(open); if (!open) setManagerPasswordFirst(false); }}
-      title={managerPasswordFirst ? t('console.managerPasswordSetTitle') : t('console.managerPasswordTitle')}
+      title={managerPasswordFirst || managerPasswordSet === false ? t('console.managerPasswordSetTitle') : t('console.managerPasswordTitle')}
       description={managerPasswordFirst ? t('console.managerTunnelNeedsPassword') : t('console.managerPasswordHint')}
-      note={managerPasswordFirst ? null : t('console.passwordChangeSignsOut')}
+      note={managerPasswordFirst || managerPasswordSet === false ? null : t('console.passwordChangeSignsOut')}
       minLength={MIN_MANAGER_PASSWORD}
       hint={t('console.managerPasswordMin')}
-      submitLabel={managerPasswordFirst ? t('console.managerPasswordSet') : t('console.changePassword')}
+      submitLabel={managerPasswordFirst || managerPasswordSet === false ? t('console.managerPasswordSet') : t('console.changePassword')}
       onSubmit={saveManagerPassword}
     />
     <PasscodeDialog t={t} open={sillyPasswordOpen} onOpenChange={setSillyPasswordOpen} note={security.passwordConfigured ? t('console.passwordChangeSignsOut') : null} onSubmit={onSetPassword} />

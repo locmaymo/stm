@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { cloudflareReturn, collectCloudflareResult, forgetSignIn, inDesktopApp, inPhoneApp, inStmApp, isReturnWindow, popupsBlocked, rememberSignIn, savePopupsBlocked, waitingSignIns, whenAbandoned, type CollectedResult } from '../src/oauth.js';
+import { cloudflareReturn, collectCloudflareResult, forgetSignIn, inDesktopApp, inPhoneApp, inStmApp, isReturnWindow, popupsBlocked, rememberSignIn, returnWindowMode, savePopupsBlocked, waitingSignIns, whenAbandoned, type CollectedResult } from '../src/oauth.js';
 
 test('the outcome is read from the address the manager sent the browser back to', () => {
   assert.deepEqual(cloudflareReturn('?cloudflare=signed_in'), { outcome: 'signed_in', code: '', collected: false, app: false });
@@ -262,4 +262,27 @@ test('the phone and desktop apps are recognised by the names they add to their u
   assert.equal(inStmApp(androidUa), true);
   assert.equal(inStmApp(desktopUa), true);
   assert.equal(inStmApp(browserUa), false);
+});
+
+test('app=1 return page uses Android intent on Android and desktop notice on Windows without opening a second console', () => {
+  const androidBrowser = 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36';
+  const windowsBrowser = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/132.0.0.0 Safari/537.36';
+  assert.equal(returnWindowMode(true, androidBrowser), 'androidApp');
+  assert.equal(returnWindowMode(true, windowsBrowser), 'desktopApp');
+  assert.equal(returnWindowMode(false, windowsBrowser), 'popup');
+
+  // Even without handoff=1, app=1 is always a return window and never loads a second console.
+  const appOnly = cloudflareReturn('?google=connected&app=1');
+  assert.equal(isReturnWindow(appOnly, { opener: null }), true);
+});
+
+test('waitingSignIns preserves provider and purpose for resumed cloud connections', () => {
+  const storage = memoryStorage();
+  const now = Date.now();
+  rememberSignIn({ handoff: 'g1', setup: true, provider: 'google', purpose: 'backup', startedAt: now }, storage);
+  rememberSignIn({ handoff: 'c1', setup: false, provider: 'cloudflare', purpose: 'links', startedAt: now + 1 }, storage);
+  assert.deepEqual(waitingSignIns(now, storage), [
+    { handoff: 'g1', setup: true, provider: 'google', purpose: 'backup', startedAt: now },
+    { handoff: 'c1', setup: false, provider: 'cloudflare', purpose: 'links', startedAt: now + 1 },
+  ]);
 });

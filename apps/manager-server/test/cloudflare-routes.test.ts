@@ -56,16 +56,6 @@ async function beginConnect(base: string, auth: { cookie: string; csrf: string }
   return state;
 }
 
-/**
- * Connect the account from the console with the password, which is what lets
- * that account open a manager that has one.
- */
-async function connectFromConsole(base: string): Promise<void> {
-  const auth = await signIn(base);
-  const landed = await callback(base, { state: await beginConnect(base, auth), code: 'good-code' }, auth.cookie);
-  assert.match(landed.headers.get('location') ?? '', /cloudflare=connected/u);
-}
-
 function callback(base: string, query: Record<string, string>, cookie?: string): Promise<Response> {
   return fetch(`${base}${CLOUDFLARE_CALLBACK_PATH}?${new URLSearchParams(query).toString()}`, { redirect: 'manual', ...(cookie ? { headers: { cookie } } : {}) });
 }
@@ -151,8 +141,6 @@ test('an account without R2 still gets its fixed links', async (t) => {
   assert.equal(landed.headers.get('location'), '/?cloudflare=links');
   const config = await (await fetch(`${base}/api/v1/r2`, { headers: { cookie: auth.cookie } })).json() as ConfigBody;
   assert.equal(config.config.mode, 'keys');
-  // Connected from the console, so the account opens the manager too.
-  assert.equal((await (await fetch(`${base}/api/v1/setup/status`)).json() as { cloudflareSignIn?: { owner: string | null } }).cloudflareSignIn?.owner, 'Personal');
 });
 
 test('a sign-in that happened in a window is collected by the console that started it', async (t) => {
@@ -163,14 +151,12 @@ test('a sign-in that happened in a window is collected by the console that start
    * will not be framed. That window comes home with its opener severed by
    * Cloudflare's own `Cross-Origin-Opener-Policy`, its storage in a different
    * partition from the frame's, and a session cookie the frame cannot read.
-   * Every request below therefore carries no cookie at all - which is exactly
-   * what the frame has to work with.
+   * The return and the collecting below therefore carry no cookie at all.
    */
   const { manager, base } = await start();
   t.after(() => manager.close());
-  await connectFromConsole(base);
-
-  const started = await fetch(`${base}/api/v1/auth/cloudflare?handoff=1`, { method: 'POST', headers: { origin: base } });
+  const auth = await signIn(base);
+  const started = await fetch(`${base}/api/v1/r2/cloudflare/connect?handoff=1`, { method: 'POST', headers: { cookie: auth.cookie, 'x-csrf-token': auth.csrf, origin: base } });
   assert.equal(started.status, 200);
   const begun = await started.json() as { url: string; handoff: string };
   assert.ok(begun.handoff, 'the console is given a name to collect the answer under');
@@ -184,22 +170,13 @@ test('a sign-in that happened in a window is collected by the console that start
   const landed = await callback(base, { state, code: 'good-code' });
   assert.equal(landed.status, 303);
   // The window is told it is a window, in the one place that survives the trip.
-  assert.equal(landed.headers.get('location'), '/?cloudflare=signed_in&handoff=1');
+  assert.equal(landed.headers.get('location'), '/?cloudflare=connected&handoff=1#data');
 
   const collected = await fetch(`${base}/api/v1/cloudflare/handoff`, { method: 'POST', headers: { origin: base, 'content-type': 'application/json' }, body: JSON.stringify({ handoff: begun.handoff }) });
   assert.equal(collected.status, 200);
-  const answer = await collected.json() as { ready: boolean; outcome: string; session: { csrfToken: string }; token: string };
-  assert.equal(answer.ready, true);
-  assert.equal(answer.outcome, 'signed_in');
-  assert.ok(answer.token, 'the session opened by the sign-in comes back with it');
+  assert.deepEqual(await collected.json(), { ready: true, outcome: 'connected', code: '' }, 'the outcome, and nothing that opens the console');
 
-  // And it is a real session: the frame is signed in on the strength of it,
-  // holding no cookie of any kind.
-  const bearer = { authorization: `Bearer ${answer.token}` };
-  assert.equal((await fetch(`${base}/api/v1/r2`, { headers: bearer })).status, 200);
-  assert.equal((await fetch(`${base}/api/v1/auth/session`, { headers: bearer })).status, 200);
-
-  // Spent once. A second collection hands the session to nobody.
+  // Spent once.
   const again = await fetch(`${base}/api/v1/cloudflare/handoff`, { method: 'POST', headers: { origin: base, 'content-type': 'application/json' }, body: JSON.stringify({ handoff: begun.handoff }) });
   assert.equal(again.status, 404);
   // As does a name that was never issued.
@@ -212,13 +189,13 @@ test('a console that can send itself to Cloudflare is given no name, and the win
   // address when it comes back, and there is nothing to collect.
   const { manager, base } = await start();
   t.after(() => manager.close());
-  await connectFromConsole(base);
-  const started = await fetch(`${base}/api/v1/auth/cloudflare`, { method: 'POST', headers: { origin: base } });
+  const auth = await signIn(base);
+  const started = await fetch(`${base}/api/v1/r2/cloudflare/connect`, { method: 'POST', headers: { cookie: auth.cookie, 'x-csrf-token': auth.csrf, origin: base } });
   const begun = await started.json() as { url: string; handoff?: string };
   assert.equal(begun.handoff, undefined);
   const state = new URL(begun.url).searchParams.get('state') ?? '';
-  const landed = await callback(base, { state, code: 'good-code' });
-  assert.equal(landed.headers.get('location'), '/?cloudflare=signed_in');
+  const landed = await callback(base, { state, code: 'good-code' }, auth.cookie);
+  assert.equal(landed.headers.get('location'), '/?cloudflare=connected#data');
 });
 
 test('a callback that does not match the sign-in, or that Cloudflare refused, lands on an error', async (t) => {

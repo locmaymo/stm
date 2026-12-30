@@ -1556,14 +1556,6 @@ export interface AccessGatewayState {
    */
   readonly passcode: boolean;
   /**
-   * How many browsers hold a session through this door right now.
-   *
-   * The settings page offers to end all of them at once, and a count is what
-   * makes that offer mean something: it is the difference between "sign out
-   * every device" and "sign out the three devices that are signed in".
-   */
-  readonly sessions: number;
-  /**
    * Whether SillyTavern's access link has ever been turned on.
    *
    * A step on the setup checklist, and a step is done once: turning the link

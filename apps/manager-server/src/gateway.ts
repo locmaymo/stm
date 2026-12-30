@@ -332,7 +332,7 @@ export class AccessGateway {
     this.state = { status: 'stopped', host: null, port: this.port, lan: false, passwordConfigured: false, passcode: false, error: null };
   }
 
-  public getState(): AccessGatewayState { return { ...this.state, sessions: this.sessionCount(), opened: this.opened }; }
+  public getState(): AccessGatewayState { return { ...this.state, opened: this.opened }; }
 
   /** What the manager remembers about the access link having been turned on. */
   public setOpened(opened: boolean): void { this.opened = opened; }
@@ -433,20 +433,14 @@ export class AccessGateway {
 
   public async close(): Promise<void> { await this.stop(); }
 
-  public sessionCount(): number {
-    // Sessions are stateless HMAC-signed cookies; no session list is kept.
-    return 0;
-  }
-
   /**
    * Ends every session at once by rotating the HMAC signing key, without
    * changing the passcode.
    */
-  public signOutEveryone(): number {
+  public signOutEveryone(): void {
     this.rotateKey();
     this.replies?.revoked();
-    this.logger(logEvent('gateway.signedOutAll', '[gateway] signed every device out of SillyTavern (0)', { count: 0 }));
-    return 0;
+    this.logger(logEvent('gateway.signedOutAll', '[gateway] signed every device out of SillyTavern'));
   }
 
   private handle(request: IncomingMessage, response: ServerResponse): void {

@@ -636,19 +636,19 @@ test('item 7b: private proxy rate limit isolates clients and enforces 100/15m br
   for (let i = 0; i < 11; i += 1) {
     await fetch(`${base}/api/v1/auth/login`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-forwarded-for': '198.51.100.77' },
+      headers: { 'content-type': 'application/json', 'x-forwarded-host': 'console.example', 'x-forwarded-for': '198.51.100.77' },
       body: JSON.stringify({ password: 'wrong' }),
     });
   }
   const attacker = await fetch(`${base}/api/v1/auth/login`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-forwarded-for': '198.51.100.77' },
+    headers: { 'content-type': 'application/json', 'x-forwarded-host': 'console.example', 'x-forwarded-for': '198.51.100.77' },
     body: JSON.stringify({ password: 'owner-password' }),
   });
   assert.equal(attacker.status, 429);
   const owner = await fetch(`${base}/api/v1/auth/login`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.10' },
+    headers: { 'content-type': 'application/json', 'x-forwarded-host': 'console.example', 'x-forwarded-for': '203.0.113.10' },
     body: JSON.stringify({ password: 'owner-password' }),
   });
   assert.equal(owner.status, 200);
@@ -692,7 +692,7 @@ test('item 7c & 7d: gateway persists HMAC sessions across restart, slides 30d ex
       headers: {
         'content-type': 'application/x-www-form-urlencoded',
         cookie: loginCookie,
-        ...(ip ? { 'x-forwarded-for': ip } : {}),
+        ...(ip ? { 'x-forwarded-host': 'chat.example', 'x-forwarded-for': ip } : {}),
       },
       body: new URLSearchParams({ password: pin, token }).toString(),
     });

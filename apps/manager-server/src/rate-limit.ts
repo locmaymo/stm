@@ -57,9 +57,27 @@ function lastForwardedFor(request: RequestLike): string {
 }
 
 /**
+ * Whether the request was made to an address that is not this machine, which
+ * is what one that came through a tunnel or a proxy here looks like. A browser
+ * on the machine itself asks for `localhost`, so it cannot put a header on a
+ * request and be counted as somebody else.
+ */
+function addressedElsewhere(request: RequestLike): boolean {
+  const addressed = headerFirst(request.headers['x-forwarded-host']) || (request.headers.host ?? '');
+  if (!addressed) return false;
+  try {
+    const { hostname } = new URL(`http://${addressed.split(',')[0]!.trim()}`);
+    return hostname !== 'localhost' && !isLoopbackAddress(hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Resolve the rate-limit keys for an HTTP request, shared by server and gateway.
  *
- * - Loopback keeps the tunnel/proxy behaviour: CF-Connecting-IP, else the last
+ * - Loopback, asked for by an address that is not this machine, is a tunnel or
+ *   a proxy here speaking for a visitor: CF-Connecting-IP, else the last
  *   X-Forwarded-For entry, else the socket address.
  * - Private addresses (reverse proxy in a container or LAN) carrying
  *   X-Forwarded-For key by `remoteAddress|<last XFF>` plus a broad ceiling on
@@ -70,6 +88,7 @@ function lastForwardedFor(request: RequestLike): string {
 export function rateLimitTarget(request: RequestLike): RateLimitTarget {
   const peer = request.socket.remoteAddress ?? 'unknown';
   if (isLoopbackAddress(peer)) {
+    if (!addressedElsewhere(request)) return { key: peer, broadKey: null };
     const connecting = headerFirst(request.headers['cf-connecting-ip']).trim();
     if (connecting) return { key: connecting, broadKey: null };
     const nearest = lastForwardedFor(request);

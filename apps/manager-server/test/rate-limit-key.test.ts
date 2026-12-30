@@ -179,23 +179,3 @@ test('setting the first password gives the attempt back', async (t) => {
   assert.equal((await login(base, 'wrong')).status, 401);
   assert.equal((await login(base, 'wrong')).status, 429);
 });
-
-test('signing in with a Cloudflare account gives the attempt back', async (t) => {
-  const { manager, base } = await start({ cloudflare: true });
-  t.after(() => manager.close());
-
-  assert.equal((await setupPassword(base, 'short')).status, 400);
-  assert.equal((await setupPassword(base, 'short')).status, 400);
-
-  // The third and last attempt in the budget starts the sign-in.
-  const begun = await fetch(`${base}/api/v1/auth/cloudflare`, { method: 'POST', headers: { origin: base } });
-  assert.equal(begun.status, 200);
-  const state = new URL((await begun.json() as { url: string }).url).searchParams.get('state') ?? '';
-  const landed = await fetch(`${base}${CLOUDFLARE_CALLBACK_PATH}?${new URLSearchParams({ state, code: 'good-code' }).toString()}`, { redirect: 'manual' });
-  assert.equal(landed.headers.get('location'), '/?cloudflare=signed_in');
-
-  // Which leaves the console reachable rather than rate limited by its own
-  // sign-in: on a machine with no password this is the only way in.
-  const again = await fetch(`${base}/api/v1/auth/cloudflare`, { method: 'POST', headers: { origin: base } });
-  assert.equal(again.status, 200, 'the successful sign-in cleared what had been spent');
-});
