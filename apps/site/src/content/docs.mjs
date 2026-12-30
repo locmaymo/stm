@@ -64,7 +64,7 @@ export const docs = {
                 ],
               },
               ...p(
-                'Closing the window hides STM to the system tray so SillyTavern, backups and remote links keep running, and desktop notifications alert you when a character replies. Right-click the tray icon to open STM, open SillyTavern, open your data folder, or quit cleanly.',
+                'Closing the window hides STM to the system tray so SillyTavern, backups and remote links keep running, and desktop notifications alert you when a character replies. Right-click the tray icon to open STM, open SillyTavern, open it in your browser, start with Windows, or quit cleanly.',
                 'To update, tap **Update** on the notice in Overview or run the new installer over the old one. Your data stays untouched.',
               ),
               note('good', 'Your data lives in `%LOCALAPPDATA%\\SillyTavernManager`, separate from the app folder, so updating never touches profiles, backups or settings.'),
@@ -522,7 +522,7 @@ export const docs = {
                 ],
               },
               ...p(
-                'Khi đóng cửa sổ, app thu gọn xuống khay hệ thống để SillyTavern, sao lưu và các link vẫn chạy nền, đồng thời thông báo trên màn hình khi nhân vật trả lời xong. Bấm chuột phải biểu tượng ở khay hệ thống để mở lại STM, mở SillyTavern, mở thư mục dữ liệu hoặc thoát hẳn.',
+                'Khi đóng cửa sổ, app thu gọn xuống khay hệ thống để SillyTavern, sao lưu và các link vẫn chạy nền, đồng thời thông báo trên màn hình khi nhân vật trả lời xong. Bấm chuột phải biểu tượng ở khay hệ thống để mở lại STM, mở SillyTavern, mở trong trình duyệt, bật khởi động cùng Windows hoặc thoát hẳn.',
                 'Khi có bản mới, bấm **Cập nhật** trên thông báo ở Tổng quan hoặc chạy bộ cài mới đè lên bản cũ. Dữ liệu vẫn giữ nguyên.',
               ),
               note('good', 'Dữ liệu nằm ở `%LOCALAPPDATA%\\SillyTavernManager`, tách riêng với thư mục ứng dụng nên cập nhật không bao giờ đụng tới hồ sơ, bản sao lưu hay cài đặt.'),
