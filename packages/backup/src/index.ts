@@ -1014,11 +1014,12 @@ export class BackupStore {
    *
    * `finished` completed an exchange that was under way, `discarded` removed a
    * half-written copy that never went into use. Kept data past its week goes.
+   * With `inUse`, SillyTavern may be running and the profile itself is left be.
    */
-  public async settleKept(profile: Profile): Promise<'nothing' | 'finished' | 'discarded'> {
+  public async settleKept(profile: Profile, options: { readonly inUse?: boolean } = {}): Promise<'nothing' | 'finished' | 'discarded'> {
     const release = await this.acquireOperation();
     try {
-      return await settleKeptSwap(this.swapContext(profile));
+      return await settleKeptSwap({ ...this.swapContext(profile), ...(options.inUse ? { inUse: true } : {}) });
     } finally {
       release();
     }

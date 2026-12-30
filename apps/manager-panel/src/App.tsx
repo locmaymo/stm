@@ -5222,7 +5222,7 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
       if (job.state === 'succeeded') return job;
       if (job.state === 'canceled') throw new StoppedError();
       if (job.state === 'failed' && job.stepCode === 'job.rollbackFailed') throw new RollbackFailedError(job.error ?? t('console.backupRestoreFailed'));
-      if (job.state === 'failed') throw new Error(job.error ?? t('console.backupRestoreFailed'));
+      if (job.state === 'failed') throw new Error(job.stepCode === 'job.dataInUse' ? jobStep(job) : job.error ?? t('console.backupRestoreFailed'));
       await new Promise((resolvePromise) => window.setTimeout(resolvePromise, 700));
     }
   };

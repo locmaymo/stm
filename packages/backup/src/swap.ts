@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { chmod, copyFile, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { logEvent, type KeptData, type LogSink, type Profile } from '../../contracts/src/index.js';
 import { createIoLimiter, ioConcurrency, runPooled } from '../../platform/src/index.js';
@@ -58,6 +59,8 @@ export interface SwapContext {
   readonly logger: LogSink;
   readonly trackCleanup: (path: string) => void;
   readonly maxAgeMs: number;
+  /** SillyTavern may be using the profile, so nothing in it is moved. */
+  readonly inUse?: boolean;
   /** @internal */ readonly hooks?: SwapFsHooks;
 }
 
@@ -151,6 +154,9 @@ export async function prepareSwap(ctx: SwapContext, spec: PrepareSwapSpec): Prom
   await writeSwapJournal(nextDir, journal, ctx.hooks);
 
   let current = journal;
+  // What a merge brings that is already there, and how the live file stood when
+  // that was seen; see `splitUnchanged`.
+  let unchanged: readonly UnchangedFile[] = [];
 
   return {
     nextDir,
@@ -162,10 +168,17 @@ export async function prepareSwap(ctx: SwapContext, spec: PrepareSwapSpec): Prom
       return safeChildPath(join(inDir, 'data'), rel);
     },
     markReady: async (): Promise<void> => {
+      if (spec.mode === 'merge') {
+        const split = await splitUnchanged(ctx.profile, nextDir, current.units);
+        unchanged = split.unchanged;
+        current = { ...current, units: split.changing };
+      }
       current = { ...current, state: 'ready' };
       await writeSwapJournal(nextDir, current, ctx.hooks);
     },
     exchange: async (): Promise<void> => {
+      const since = await changedSince(ctx.profile, nextDir, unchanged);
+      if (since.length > 0) current = { ...current, units: [...current.units, ...since] };
       await performExchange(ctx, nextDir, current, false);
     },
     discard: async (): Promise<void> => {
@@ -215,6 +228,7 @@ export async function exchangeKeptSwap(ctx: SwapContext): Promise<KeptData> {
     throw new BackupError('nothing_kept', 'There is no earlier data to put back');
   }
   const finalJournal = await performExchange(ctx, keptDir, journal, true);
+  if (finalJournal.state !== 'kept') return { profileId: ctx.profile.id, keptAt: ctx.now().toISOString(), fileCount: 0, sizeBytes: 0, undone: !journal.undone };
   const measured = await measureTree(join(keptDir, 'in'));
   const withStats: SwapJournal = { ...finalJournal, fileCount: measured.fileCount, sizeBytes: measured.sizeBytes };
   await writeSwapJournal(keptDir, withStats, ctx.hooks);
@@ -263,7 +277,7 @@ export async function settleKeptSwap(ctx: SwapContext): Promise<'nothing' | 'fin
       await moveDirToTrashIfExists(settleCtx, nextDir);
       outcome = 'discarded';
     } else if (journal.state === 'exchanging') {
-      outcome = await recoverExchanging(settleCtx, nextDir, journal, false);
+      if (!ctx.inUse) outcome = await recoverExchanging(settleCtx, nextDir, journal, false);
     } else if (journal.state === 'settling') {
       await finishSettling(settleCtx, nextDir, journal, false);
       outcome = 'finished';
@@ -276,7 +290,7 @@ export async function settleKeptSwap(ctx: SwapContext): Promise<'nothing' | 'fin
     const journal = await readSwapJournal(keptDir, settleCtx.logger);
     if (journal) {
       if (journal.state === 'exchanging') {
-        outcome = await recoverExchanging(settleCtx, keptDir, journal, true);
+        if (!ctx.inUse) outcome = await recoverExchanging(settleCtx, keptDir, journal, true);
       } else if (journal.state === 'settling') {
         await finishSettling(settleCtx, keptDir, journal, true);
         outcome = 'finished';
@@ -304,6 +318,69 @@ export async function settleKeptSwap(ctx: SwapContext): Promise<'nothing' | 'fin
   return outcome;
 }
 
+interface UnchangedFile {
+  readonly unit: SwapUnit;
+  readonly size: number;
+  readonly mtimeMs: number;
+}
+
+/**
+ * Set aside what a merge brings that the profile already holds, byte for byte.
+ *
+ * Merging a backup of the same profile is nearly all such files, and moving
+ * each of them twice for nothing kept SillyTavern off for twenty seconds. They
+ * are compared here, while it still runs.
+ */
+async function splitUnchanged(profile: Profile, dir: string, units: readonly SwapUnit[]): Promise<{ readonly changing: SwapUnit[]; readonly unchanged: UnchangedFile[] }> {
+  const dataPath = resolve(profile.dataPath);
+  const configPath = resolve(profile.configPath);
+  const changing: SwapUnit[] = [];
+  const unchanged: UnchangedFile[] = [];
+  await runPooled(units, ioConcurrency(), async (unit) => {
+    const { inPath, livePath } = resolveUnitPaths(unit.path, dataPath, configPath, dir);
+    try {
+      const [incoming, live] = await Promise.all([lstat(inPath), lstat(livePath)]);
+      if (live.isFile() && incoming.size === live.size && await sameBytes(inPath, livePath)) {
+        unchanged.push({ unit, size: live.size, mtimeMs: live.mtimeMs });
+        return;
+      }
+    } catch { /* not there, or not readable: it is exchanged */ }
+    changing.push(unit);
+  });
+  return { changing, unchanged };
+}
+
+/** Of those, the ones SillyTavern wrote to after they were compared. */
+async function changedSince(profile: Profile, dir: string, files: readonly UnchangedFile[]): Promise<SwapUnit[]> {
+  const dataPath = resolve(profile.dataPath);
+  const configPath = resolve(profile.configPath);
+  const changed: SwapUnit[] = [];
+  await runPooled(files, ioConcurrency(), async ({ unit, size, mtimeMs }) => {
+    const live = await lstat(resolveUnitPaths(unit.path, dataPath, configPath, dir).livePath).catch(() => null);
+    if (!live?.isFile() || live.size !== size || live.mtimeMs !== mtimeMs) changed.push(unit);
+  });
+  return changed;
+}
+
+async function sameBytes(left: string, right: string): Promise<boolean> {
+  const other = createReadStream(right)[Symbol.asyncIterator]();
+  let rest: Buffer = Buffer.alloc(0);
+  try {
+    for await (const chunk of createReadStream(left) as AsyncIterable<Buffer>) {
+      while (rest.length < chunk.length) {
+        const next = await other.next() as IteratorResult<Buffer>;
+        if (next.done) return false;
+        rest = rest.length === 0 ? next.value : Buffer.concat([rest, next.value]);
+      }
+      if (!chunk.equals(rest.subarray(0, chunk.length))) return false;
+      rest = rest.subarray(chunk.length);
+    }
+    return rest.length === 0 && (await other.next()).done === true;
+  } finally {
+    await other.return?.();
+  }
+}
+
 async function performExchange(ctx: SwapContext, dir: string, journal: SwapJournal, isUndo: boolean): Promise<SwapJournal> {
   const units = await computeExchangeUnits(ctx.profile, dir, journal, isUndo);
   const exchanging: SwapJournal = {
@@ -320,7 +397,7 @@ async function performExchange(ctx: SwapContext, dir: string, journal: SwapJourn
   await writeSwapJournal(dir, exchanging, ctx.hooks);
 
   try {
-    await moveAllUnitsForward(ctx, dir, exchanging);
+    await moveAllUnitsForward(ctx, dir, exchanging, true);
   } catch (error: unknown) {
     const stuckPath = error instanceof UnitRenameError ? error.unitPath : 'profile data';
     try {
@@ -344,10 +421,19 @@ async function performExchange(ctx: SwapContext, dir: string, journal: SwapJourn
     throw new BackupError('profile_in_use', `Could not exchange ${stuckPath} because it is in use; your data was not changed`);
   }
 
-  await restoreDeepLinks(ctx, dir, exchanging);
+  // Everything is in its place now. What is left is tidying, and a folder held
+  // open there must not report a failure: the caller would throw away what was
+  // taken out, which is the only copy of it. `settleKept` finishes it later.
   const settling: SwapJournal = { ...exchanging, state: 'settling' };
-  await writeSwapJournal(dir, settling, ctx.hooks);
-  return await finishSettling(ctx, dir, settling, isUndo);
+  try {
+    await restoreDeepLinks(ctx, dir, exchanging);
+    await writeSwapJournal(dir, settling, ctx.hooks);
+    return await finishSettling(ctx, dir, settling, isUndo);
+  } catch (error: unknown) {
+    const reason = error instanceof Error ? error.message : 'unknown error';
+    ctx.logger(logEvent('backup.swapTidyLater', `[backup] the data is in place; putting the earlier data aside will be finished later: ${reason}`, { reason }));
+    return settling;
+  }
 }
 
 async function recoverExchanging(
@@ -513,7 +599,8 @@ async function computeExchangeUnits(
   return units;
 }
 
-async function moveAllUnitsForward(ctx: SwapContext, dir: string, journal: SwapJournal): Promise<void> {
+/** `fresh` when nothing has been moved yet, so where each file is needs no asking. */
+async function moveAllUnitsForward(ctx: SwapContext, dir: string, journal: SwapJournal, fresh = false): Promise<void> {
   const dataPath = resolve(ctx.profile.dataPath);
   const configPath = resolve(ctx.profile.configPath);
   const outDir = join(dir, 'out');
@@ -522,6 +609,12 @@ async function moveAllUnitsForward(ctx: SwapContext, dir: string, journal: SwapJ
   const moveOne = async (unit: SwapUnit): Promise<void> => {
     const { inPath, outPath, livePath } = resolveUnitPaths(unit.path, dataPath, configPath, dir);
     try {
+      if (fresh && journal.mode === 'merge') {
+        // The folders are made below; a profile's worth of files moves here.
+        if (unit.hasLive) await renameWithRetry(livePath, outPath, ctx.hooks);
+        if (unit.hasIn) await renameWithRetry(inPath, livePath, ctx.hooks);
+        return;
+      }
       if (unit.hasLive) {
         if (!await existsLstat(outPath)) {
           await mkdir(dirname(outPath), { recursive: true });

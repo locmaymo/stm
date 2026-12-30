@@ -781,7 +781,6 @@ test('settleKept recovers from EVERY single rename and journal write interruptio
         hooks,
       };
 
-      let crashed = false;
       try {
         if (isUndo) {
           await exchangeKeptSwap(ctx);
@@ -807,11 +806,10 @@ test('settleKept recovers from EVERY single rename and journal write interruptio
           await prep.exchange();
         }
       } catch (error: unknown) {
-        if (dead || error instanceof SimulatedCrash) crashed = true;
-        else throw error;
+        if (!dead) throw error;
       }
 
-      return { totalSteps: step, crashed, ...state };
+      return { totalSteps: step, crashed: dead, ...state };
     };
 
     // First discover total number of rename + journal-write steps in a full run.
@@ -952,6 +950,54 @@ test('settleKept discards preparing/ready .stm-next, rolls back stuck exchanging
   assert.equal(discardResult, 'discarded');
   assert.deepEqual(await snapshotTree(fx3.profile.dataPath), before3);
   assert.equal(await exists(swapNextDir(fx3.profile)), false);
+});
+
+test('data in place is a restore that worked, even when the earlier data cannot be put aside yet', async () => {
+  const fx = await createProfileFixture({ 'settings.json': 'old' });
+  const before = await snapshotTree(fx.profile.dataPath);
+  const locked = Object.assign(new Error('locked'), { code: 'EBUSY' });
+  const prep = await prepareSwap({
+    profile: fx.profile, now: () => fx.now, logger: () => undefined, trackCleanup: () => undefined, maxAgeMs: SEVEN_DAYS_MS,
+    hooks: { retryDelaysMs: [1], rename: async (from, to) => { if (to.endsWith('.stm-kept')) throw locked; await rename(from, to); } },
+  }, { mode: 'replace', roots: ['default-user'], leave: [], initialUnits: [] });
+  await mkdir(join(prep.inDir, 'data', 'default-user'), { recursive: true });
+  await writeFile(join(prep.inDir, 'data', 'default-user', 'settings.json'), 'new', 'utf8');
+  await prep.markReady();
+  await prep.exchange();
+  assert.equal(await readFile(join(fx.userRoot, 'settings.json'), 'utf8'), 'new');
+  assert.equal(await fx.store.settleKept(fx.profile, { inUse: true }), 'finished');
+  await fx.store.exchangeKept(fx.profile);
+  assert.deepEqual(await snapshotTree(fx.profile.dataPath), before);
+});
+
+test('a merge moves only what differs, and what SillyTavern wrote after it was compared', async () => {
+  const fx = await createProfileFixture({ 'settings.json': 'same', 'chats/a.jsonl': 'same', 'chats/b.jsonl': 'mine' });
+  const before = await snapshotTree(fx.profile.dataPath);
+  const zip = await createZipFromMap(fx.root, 'merge.zip', { 'settings.json': 'same', 'chats/a.jsonl': 'same', 'chats/b.jsonl': 'your' });
+  await fx.store.restore(fx.profile, zip, {
+    mode: 'merge',
+    swap: async (exchange) => {
+      await writeFile(join(fx.userRoot, 'chats', 'a.jsonl'), 'written while preparing', 'utf8');
+      await exchange();
+    },
+  });
+  await fx.store.settle();
+  assert.deepEqual(await snapshotTree(fx.profile.dataPath), { ...before, 'default-user/chats/b.jsonl': 'your' });
+  assert.equal((await fx.store.kept(fx.profile))?.fileCount, 2);
+  await fx.store.exchangeKept(fx.profile);
+  assert.deepEqual(await snapshotTree(fx.profile.dataPath), { ...before, 'default-user/chats/a.jsonl': 'written while preparing' });
+});
+
+test('an exchange left halfway is not touched while SillyTavern may be running', async () => {
+  const fx = await createProfileFixture({ 'settings.json': 'old' });
+  const next = swapNextDir(fx.profile);
+  await mkdir(join(next, 'in', 'data', 'default-user'), { recursive: true });
+  await writeFile(join(next, 'in', 'data', 'default-user', 'settings.json'), 'new', 'utf8');
+  await writeFile(join(next, 'journal.json'), JSON.stringify({ schemaVersion: 1, mode: 'replace', state: 'exchanging', roots: ['default-user'], leave: [], links: [], units: [{ path: 'data/default-user/settings.json', hasIn: true, hasLive: true }], keptAt: '', undone: false }), 'utf8');
+  assert.equal(await fx.store.settleKept(fx.profile, { inUse: true }), 'nothing');
+  assert.equal(await readFile(join(fx.userRoot, 'settings.json'), 'utf8'), 'old');
+  assert.equal(await fx.store.settleKept(fx.profile), 'finished');
+  assert.equal(await readFile(join(fx.userRoot, 'settings.json'), 'utf8'), 'new');
 });
 
 test('restoreFiles and restoreStream both work through the swap path, and dropKept removes kept data', async () => {

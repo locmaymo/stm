@@ -792,7 +792,7 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
   // tick so a long-running server does not hold it until the next restart.
   const keptSweep = setInterval(() => {
     if (backups.isOperationRunning() || jobs.activeOperation()) return;
-    void settleAllKept(profiles, backups, logger);
+    void settleAllKept(profiles, backups, logger, true);
   }, 60 * 60 * 1000);
   keptSweep.unref();
   // Uploads interrupted by a closed tab leave gigabyte part files whose id no
@@ -2611,7 +2611,7 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
       }),
     })
       .then(() => jobs.finishOperation(job.id, 'succeeded', null))
-      .catch((error: unknown) => jobs.finishOperation(job.id, 'failed', error instanceof Error ? error.message : 'Restore failed', { evenIfCanceled: error instanceof RestoreRollbackError, stepCode: error instanceof RestoreRollbackError ? 'job.rollbackFailed' : undefined }));
+      .catch((error: unknown) => jobs.finishOperation(job.id, 'failed', error instanceof Error ? error.message : 'Restore failed', restoreFailure(error)));
     sendJson(response, 202, { jobId: job.id, job });
     return;
   }
@@ -2992,7 +2992,7 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
         // Whatever ended the job ends the upload with it, so the browser's
         // next chunk is told rather than left waiting.
         stream.fail(error instanceof Error ? error : new Error('Restore failed'));
-        jobs.finishOperation(job.id, 'failed', error instanceof Error ? error.message : 'Restore failed', { evenIfCanceled: error instanceof RestoreRollbackError, stepCode: error instanceof RestoreRollbackError ? 'job.rollbackFailed' : undefined });
+        jobs.finishOperation(job.id, 'failed', error instanceof Error ? error.message : 'Restore failed', restoreFailure(error));
       });
     sendJson(response, 202, { jobId: job.id, job });
     return;
@@ -3051,17 +3051,13 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
     }
     const { job } = jobs.createOperation('restore', logEvent('job.undoing', 'Putting the earlier data back'));
     const release = backups.reserve();
-    void runExchangeWithPause({
-      profile, backups, supervisor,
+    void withLateStop({
+      supervisor,
       onProgress: (progress, step) => jobs.updateOperation(job.id, progress, step),
-      stoppingProgress: 20,
-      swappingProgress: 50,
-      startingProgress: 80,
       swappingStep: logEvent('job.undoing', 'Putting the earlier data back'),
-      exchange: async () => { await backups.exchangeKept(profile); },
-    })
+    }, async (stop) => { await stop(); await backups.exchangeKept(profile); })
       .then(() => jobs.finishOperation(job.id, 'succeeded', null))
-      .catch((error: unknown) => jobs.finishOperation(job.id, 'failed', error instanceof Error ? error.message : 'Undo failed', { evenIfCanceled: error instanceof RestoreRollbackError, stepCode: error instanceof RestoreRollbackError ? 'job.rollbackFailed' : undefined }))
+      .catch((error: unknown) => jobs.finishOperation(job.id, 'failed', error instanceof Error ? error.message : 'Undo failed', restoreFailure(error)))
       .finally(release);
     sendJson(response, 202, { jobId: job.id, job });
     return;
@@ -3144,7 +3140,7 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
           if (discard) await backups.remove(id).catch((error: unknown) => { const reason = error instanceof Error ? error.message : 'unknown error'; jobs.append('backup', logEvent('backup.discardFailed', `[backup] the uploaded zip could not be removed after the restore: ${reason}`, { reason })); });
         })
         .then(() => jobs.finishOperation(job.id, 'succeeded', null))
-        .catch((error: unknown) => jobs.finishOperation(job.id, 'failed', error instanceof Error ? error.message : 'Restore failed', { evenIfCanceled: error instanceof RestoreRollbackError, stepCode: error instanceof RestoreRollbackError ? 'job.rollbackFailed' : undefined }));
+        .catch((error: unknown) => jobs.finishOperation(job.id, 'failed', error instanceof Error ? error.message : 'Restore failed', restoreFailure(error)));
       sendJson(response, 202, { jobId: job.id, job });
       return;
     }
@@ -3816,66 +3812,55 @@ export class RestoreRollbackError extends Error {
   }
 }
 
-function isExchangeStuck(error: unknown): boolean {
-  return (error instanceof BackupError && error.code === 'exchange_stuck')
-    || (isRecord(error) && error.code === 'exchange_stuck');
+/** How a restore or an undo that failed is reported on its job. */
+function restoreFailure(error: unknown): { readonly evenIfCanceled: boolean; readonly stepCode: string | undefined } {
+  const mixed = error instanceof RestoreRollbackError;
+  return { evenIfCanceled: mixed, stepCode: mixed ? 'job.rollbackFailed' : error instanceof BackupError && error.code === 'profile_in_use' ? 'job.dataInUse' : undefined };
 }
 
 /**
- * Pause SillyTavern around an atomic directory exchange and bring it back.
+ * Work that stops SillyTavern only once it is ready to change the profile.
  *
- * Used by both a staged restore's swap step and the Undo route. When an
- * exchange gets stuck partway, SillyTavern is held off while one settle pass
- * tries to put the directories back in order; failing that, the caller gets a
- * rollback error while the pause hold is still released so future starts are
- * not wedged.
+ * The work is handed `stop` to call at that moment. SillyTavern comes back
+ * after the work has returned rather than from inside it: starting it waits on
+ * the backup store, which the work holds until then.
  */
-async function runExchangeWithPause(options: {
-  readonly profile: Profile;
-  readonly backups: BackupStore;
+async function withLateStop<T>(options: {
   readonly supervisor: ProcessSupervisor;
-  readonly exchange: () => Promise<void>;
   readonly onProgress?: ((progress: number, step: LogEvent) => void) | undefined;
-  readonly stoppingProgress: number;
-  readonly swappingProgress: number;
-  readonly startingProgress: number;
   readonly swappingStep: LogEvent;
-  /** Stopping counts until the exchange begins, and not after. */
+  /** Stopping the job counts until SillyTavern is off, and not after. */
   readonly signal?: AbortSignal | undefined;
-}): Promise<ProcessState> {
-  const { profile, backups, supervisor, exchange, onProgress } = options;
-  onProgress?.(options.stoppingProgress, logEvent('job.stoppingSillyTavern', 'Stopping SillyTavern'));
-  const pause = await supervisor.pause('restore');
-  const letGo = async (): Promise<void> => { await pause.resume({ evenAfterCrash: true }).catch(() => undefined); };
+}, work: (stop: () => Promise<void>) => Promise<T>): Promise<{ readonly result: T; readonly process: ProcessState }> {
+  const { supervisor, onProgress } = options;
+  const held: { pause: Awaited<ReturnType<ProcessSupervisor['pause']>> | null } = { pause: null };
+  let result: T;
   try {
-    options.signal?.throwIfAborted();
-    onProgress?.(options.swappingProgress, options.swappingStep);
-    await exchange();
+    result = await work(async () => {
+      onProgress?.(87, logEvent('job.stoppingSillyTavern', 'Stopping SillyTavern'));
+      held.pause = await supervisor.pause('restore');
+      options.signal?.throwIfAborted();
+      onProgress?.(89, options.swappingStep);
+    });
   } catch (error: unknown) {
-    let finished = false;
-    if (isExchangeStuck(error)) {
-      try {
-        finished = await backups.settleKept(profile) === 'finished';
-      } catch (settleError: unknown) {
-        await letGo();
-        throw new RestoreRollbackError(settleError instanceof Error ? settleError.message : 'unknown error');
-      }
+    if (error instanceof BackupError && error.code === 'exchange_stuck') {
+      // Part old and part new. The next start of the manager finishes it, and
+      // SillyTavern stays off until then rather than write into the mixture.
+      await held.pause?.resume({ stayOff: true });
+      throw new RestoreRollbackError(error.message);
     }
-    if (!finished) {
-      await letGo();
-      throw error;
-    }
+    await held.pause?.resume({ evenAfterCrash: true }).catch(() => undefined);
+    throw error;
   }
-  onProgress?.(options.startingProgress, logEvent('job.startingSillyTavern', 'Starting SillyTavern'));
-  return await pause.resume({ evenAfterCrash: true });
+  onProgress?.(92, logEvent('job.startingSillyTavern', 'Starting SillyTavern'));
+  return { result, process: await held.pause?.resume({ evenAfterCrash: true }) ?? supervisor.getState() };
 }
 
 /**
  * Finish or discard interrupted swap directories and expire week-old kept data
  * across every data-layout profile. Best effort so startup is never blocked.
  */
-async function settleAllKept(profiles: ProfileStore, backups: BackupStore, logger: LogSink): Promise<void> {
-  if (typeof backups.settleKept !== 'function') return;
+async function settleAllKept(profiles: ProfileStore, backups: BackupStore, logger: LogSink, inUse = false): Promise<void> {
   let list: readonly Profile[];
   try {
     list = await profiles.list();
@@ -3887,7 +3872,7 @@ async function settleAllKept(profiles: ProfileStore, backups: BackupStore, logge
   for (const profile of list) {
     if (profile.layout !== 'data' || isWaitingProfile(profile)) continue;
     try {
-      const outcome = await backups.settleKept(profile);
+      const outcome = await backups.settleKept(profile, { inUse });
       if (outcome === 'finished') {
         logger(logEvent('backup.settledFinished', `[backup] finished an interrupted restore exchange for ${profile.name}`, { profile: profile.name }));
       } else if (outcome === 'discarded') {
@@ -3989,27 +3974,20 @@ export async function restoreWithProcess(options: {
           });
         }
         onProgress?.(5, logEvent('job.restoringData', 'Restoring data'));
-        let processState: ProcessState | null = null;
-        const preview = await write({
+        const { result: preview, process } = await withLateStop({
+          supervisor, onProgress, signal,
+          swappingStep: logEvent('job.swappingData', 'Swapping in the restored data'),
+        }, (stop) => write({
           mode,
           ...(options.trim ? { trim: true } : {}),
           ...(options.force ? { force: true } : {}),
           ...(signal ? { signal } : {}),
           onProgress: ({ completed, total }) => onProgress?.(5 + (total > 0 ? (completed / total) * 80 : 80), logEvent('job.restoringFiles', `Restoring files (${completed}/${total})`, { completed, total })),
           onStatus: (step) => onProgress?.(step.code === 'restore.restoringFiles' ? 5 : RESTORE_STEP_PROGRESS[step.code] ?? 86, step),
-          swap: async (exchange) => {
-            swapped = true;
-            processState = await runExchangeWithPause({
-              profile, backups, supervisor, exchange, onProgress, signal,
-              stoppingProgress: 87,
-              swappingProgress: 89,
-              startingProgress: 92,
-              swappingStep: logEvent('job.swappingData', 'Swapping in the restored data'),
-            });
-          },
-        });
+          swap: async (exchange) => { await stop(); swapped = true; await exchange(); },
+        }));
         onProgress?.(100, logEvent('job.restoreComplete', 'Restore complete'));
-        return { preview, safetySnapshot: safetyCopy, process: processState ?? supervisor.getState(), kept: await backups.kept(profile) };
+        return { preview, safetySnapshot: safetyCopy, process, kept: await backups.kept(profile) };
       } catch (error) {
         if (!swapped && safetyCopy) await backups.reclassifyAsScheduled(safetyCopy.id).catch(() => undefined);
         throw error;

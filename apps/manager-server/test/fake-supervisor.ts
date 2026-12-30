@@ -16,8 +16,8 @@ export function withPause<T extends Fake>(fake: T): ProcessSupervisor {
       await fake.stop(reason as never);
       let held = true;
       return {
-        resume: async (options: { evenAfterCrash?: boolean } = {}) => {
-          const due = held && (wasOn || options.evenAfterCrash === true);
+        resume: async (options: { evenAfterCrash?: boolean; stayOff?: boolean } = {}) => {
+          const due = held && !options.stayOff && (wasOn || options.evenAfterCrash === true);
           held = false;
           return due ? fake.start() : fake.getState();
         },

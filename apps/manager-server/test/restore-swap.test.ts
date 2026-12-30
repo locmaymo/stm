@@ -39,7 +39,6 @@ const sampleKept: KeptData = {
 function makeSwapHarness(options: {
   exchangeError?: unknown;
   settleError?: Error;
-  settled?: 'finished' | 'discarded';
   writeFailsBeforeSwap?: Error;
   kept?: KeptData | null;
 } = {}) {
@@ -49,6 +48,7 @@ function makeSwapHarness(options: {
   let heldCount = 0;
   let reservedCount = 0;
   let safetyCreated = 0;
+  let storeLocked = false;
   const backups = {
     saving: false,
     hold: () => {
@@ -67,7 +67,7 @@ function makeSwapHarness(options: {
     settleKept: async () => {
       events.push('settleKept');
       if (options.settleError) throw options.settleError;
-      return options.settled ?? 'discarded';
+      return 'discarded' as const;
     },
     reclassifyAsScheduled: async (id: string) => { events.push(`reclassify:${id}`); },
     createSafetyCopy: async () => {
@@ -80,17 +80,22 @@ function makeSwapHarness(options: {
       restoreOptions.onProgress?.({ completed: 1, total: 2 });
       if (options.writeFailsBeforeSwap) throw options.writeFailsBeforeSwap;
       assert.ok(restoreOptions.swap, 'swap callback must be passed');
-      await restoreOptions.swap(async () => {
-        events.push(`exchange:running=${String(running)}`);
-        if (options.exchangeError) throw options.exchangeError;
-      });
+      // The real store holds its lock until the restore returns, and a start
+      // waits on that lock: starting from inside the restore never finishes.
+      storeLocked = true;
+      try {
+        await restoreOptions.swap(async () => {
+          events.push(`exchange:running=${String(running)}`);
+          if (options.exchangeError) throw options.exchangeError;
+        });
+      } finally { storeLocked = false; }
       return { fileCount: 2, totalBytes: 1024, recognized: true, files: [], layout: 'data' as const };
     },
   } as unknown as BackupStore;
 
   const supervisor = withPause({
     stop: async () => { running = false; events.push('stop'); return { status: 'stopped' }; },
-    start: async () => { running = true; events.push('start'); return { status: 'running' }; },
+    start: async () => { assert.equal(storeLocked, false, 'SillyTavern started while the restore still held the backup store'); running = true; events.push('start'); return { status: 'running' }; },
     getState: () => ({ status: running ? 'running' : 'stopped' }),
   });
 
@@ -188,39 +193,9 @@ test('an error during swap always resumes SillyTavern and rethrows the original 
   ]);
 });
 
-test('an exchange put back by settleKept starts SillyTavern and reports the failure', async () => {
+test('an exchange stuck halfway leaves SillyTavern off and says the data is mixed', async () => {
   const stuck = new BackupError('exchange_stuck', 'directories stuck halfway');
   const h = makeSwapHarness({ exchangeError: stuck });
-  await assert.rejects(
-    () => restoreWithProcess({
-      profile: dataProfile,
-      backups: h.backups,
-      archivePath: '/archives/a.zip',
-      mode: 'replace',
-      supervisor: h.supervisor,
-    }),
-    (error: unknown) => error === stuck,
-  );
-  assert.deepEqual(h.events, [
-    'reserve',
-    'write:running=true:hasSwap=true',
-    'stop',
-    'exchange:running=false',
-    'settleKept',
-    'start',
-    'unreserve',
-  ]);
-});
-
-test('an exchange completed by settleKept is a restore that worked', async () => {
-  const h = makeSwapHarness({ exchangeError: new BackupError('exchange_stuck', 'directories stuck halfway'), settled: 'finished' });
-  await restoreWithProcess({ profile: dataProfile, backups: h.backups, archivePath: '/archives/a.zip', mode: 'replace', supervisor: h.supervisor });
-  assert.ok(h.events.indexOf('settleKept') < h.events.indexOf('start'));
-});
-
-test('exchange_stuck whose settleKept fails throws RestoreRollbackError and still releases pause', async () => {
-  const stuck = new BackupError('exchange_stuck', 'directories stuck halfway');
-  const h = makeSwapHarness({ exchangeError: stuck, settleError: new Error('EPERM') });
   await assert.rejects(
     () => restoreWithProcess({
       profile: dataProfile,
@@ -236,8 +211,6 @@ test('exchange_stuck whose settleKept fails throws RestoreRollbackError and stil
     'write:running=true:hasSwap=true',
     'stop',
     'exchange:running=false',
-    'settleKept',
-    'start',
     'unreserve',
   ]);
 });
@@ -472,11 +445,10 @@ test('POST /api/v1/backups/kept/restore refuses a waiting profile with 409 insta
   assert.equal((await response.json() as { error: { code: string } }).error.code, 'installation_required');
 });
 
-test('POST /api/v1/backups/kept/restore handles exchange_stuck when settleKept fails', async (t) => {
+test('POST /api/v1/backups/kept/restore says the data is mixed when the exchange is stuck', async (t) => {
   const env = await startTestServer(t, {
     kept: sampleKept,
     exchangeError: new BackupError('exchange_stuck', 'stuck'),
-    settleError: new Error('cannot rename'),
   });
   const response = await fetch(`${env.base}/api/v1/backups/kept/restore`, { method: 'POST', headers: env.headers });
   assert.equal(response.status, 202);

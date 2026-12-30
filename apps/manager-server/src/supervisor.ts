@@ -78,8 +78,11 @@ function newRun(): Run {
 
 /** SillyTavern held still for work on its files; see `pause`. */
 export interface Pause {
-  /** Let go. Starts SillyTavern again when it was on, and says how that went. */
-  readonly resume: (options?: { readonly evenAfterCrash?: boolean }) => Promise<ProcessState>;
+  /**
+   * Let go. Starts SillyTavern again when it was on, and says how that went.
+   * `stayOff` leaves it stopped, for files it must not be started on.
+   */
+  readonly resume: (options?: { readonly evenAfterCrash?: boolean; readonly stayOff?: boolean }) => Promise<ProcessState>;
 }
 
 /**
@@ -205,7 +208,7 @@ export class ProcessSupervisor {
         this.holds -= 1;
         if (options.evenAfterCrash && this.wanted) this.due = true;
         if (this.holds > 0) return this.getState();
-        const due = this.due && this.wanted;
+        const due = this.due && this.wanted && !options.stayOff;
         this.due = false;
         return due ? this.start() : this.getState();
       },
