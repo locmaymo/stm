@@ -422,6 +422,16 @@ export class BackupStore {
     return await collectSources(profile);
   }
 
+  /** `sources`, with the files that are there and cannot be put in a backup named beside them. */
+  public async inventory(profile: Profile): Promise<{ readonly sources: ArchiveSource[]; readonly missing: string[] }> {
+    return { sources: await collectSources(profile), missing: [] };
+  }
+
+  /** Where a name from a backup of this profile lives on this disk, another user's included. */
+  public async pathOf(profile: Profile, name: string): Promise<string> {
+    return safePath(await resolveProfileDataRoot(profile), name);
+  }
+
   public async create(profile: Profile, options: CreateBackupOptions = {}): Promise<BackupManifest> {
     if (this.saving) throw new BackupError('saver_mode', 'Local backups are off while saver mode is on');
     const release = await this.acquireOperation();

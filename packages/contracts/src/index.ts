@@ -489,6 +489,39 @@ export function defaultBackupName(profileName: string, kind: Exclude<BackupKind,
 export type BackupPurpose = 'before-termux';
 export const BACKUP_PURPOSES: readonly BackupPurpose[] = ['before-termux'];
 
+/** What a backup holds, counted the way its owner would check it. */
+export interface BackupContents {
+  readonly chats: number;
+  readonly characters: number;
+  readonly worlds: number;
+  readonly backgrounds: number;
+  readonly extensions: number;
+  /** SillyTavern users in it; one unless user accounts are on. */
+  readonly users: number;
+  /** Files that were there and could not be read. Not zero means the backup is short, and says so. */
+  readonly missing: { readonly count: number; readonly names: readonly string[] };
+}
+
+/** Why the owner's data is not being kept safe right now. */
+export type BackupTroubleCode =
+  /** The cloud account signed the manager out. */
+  | 'reconnect_required'
+  /** The last backups failed. */
+  | 'failing'
+  /** The cloud holds another machine's setup and the owner has not said what to do with it. */
+  | 'waiting_for_answer'
+  /** Local backups are off and there is no cloud either. */
+  | 'nowhere'
+  /** The newest backup is missing files. */
+  | 'incomplete';
+
+/** One answer to "is my data safe?", for the console to show without working it out. */
+export interface BackupHealth {
+  readonly local: { readonly on: boolean; readonly lastAt: string | null };
+  readonly cloud: { readonly on: boolean; readonly lastAt: string | null };
+  readonly trouble: { readonly code: BackupTroubleCode; readonly since: string | null; readonly detail: string | null } | null;
+}
+
 export interface BackupManifest {
   readonly schemaVersion: 1;
   readonly id: string;
@@ -519,6 +552,8 @@ export interface BackupManifest {
    * was recorded, and on every other kind.
    */
   readonly remote?: R2ConnectionMode;
+  /** Absent on a backup written before contents were counted. */
+  readonly contents?: BackupContents;
 }
 
 /** A connection setting that can come from `.env` instead of the panel. */
@@ -953,6 +988,8 @@ export interface R2SnapshotSummary {
   readonly fileCount: number | null;
   /** The data those files hold: what bringing the point back downloads. */
   readonly dataBytes: number | null;
+  /** Absent on a point written before contents were counted. */
+  readonly contents?: BackupContents;
 }
 
 /**
