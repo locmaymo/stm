@@ -18,7 +18,7 @@ import { eraseManagerData } from './reset.js';
 import { SystemStore } from './system.js';
 import { easesPolling, withholdsAddress, WorkerBudget } from './worker-budget.js';
 import { panelStaticRoot } from './bootstrap.js';
-import { ProcessSupervisor, runOf } from './supervisor.js';
+import { ProcessSupervisor, runOf, type Pause } from './supervisor.js';
 import { adoptSharedExtensions } from './shared-extensions.js';
 import { sillyTavernHeapMb } from './heap.js';
 import { AccessGateway } from './gateway.js';
@@ -2071,9 +2071,8 @@ interface PortAdoptionDeps {
 async function adoptRestoredPort(deps: PortAdoptionDeps, port: number): Promise<void> {
   const { ports, supervisor, profiles, runtime, config, logger } = deps;
   if (port === ports.sillyTavern()) return;
-  const wasRunning = supervisor.getState().status === 'running';
+  const pause = await supervisor.pause('configChange');
   try {
-    if (wasRunning) await supervisor.stop('configChange');
     ports.setSillyTavern(port);
     const profile = await profiles.getActive();
     const installation = await runtime.getActiveInstallation();
@@ -2083,9 +2082,10 @@ async function adoptRestoredPort(deps: PortAdoptionDeps, port: number): Promise<
       try { await config.applyManagedDefaults(profile, installation); }
       catch (error: unknown) { if (!(error instanceof ConfigError) || error.code !== 'config_missing') throw error; }
     }
-    if (wasRunning) await supervisor.start();
   } catch (error: unknown) {
     logger(logEvent('config.portAdoptFailed', `[config] SillyTavern could not be moved onto the restored port ${port}: ${error instanceof Error ? error.message : 'unknown error'}`, { port, reason: error instanceof Error ? error.message : 'unknown error' }));
+  } finally {
+    await pause.resume();
   }
 }
 
@@ -2109,15 +2109,14 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
    * One at a time, because the console saves each switch as it is pressed.
    */
   const withSillyTavernStopped = <T>(change: () => Promise<T>): Promise<{ result: T; process: ProcessState }> => config.exclusive(async () => {
-    const wasRunning = supervisor.getState().status === 'running';
-    if (wasRunning) await supervisor.stop('configChange');
+    const pause = await supervisor.pause('configChange');
     let result: T;
     try { result = await change(); }
     catch (error: unknown) {
-      if (wasRunning) await supervisor.start();
+      await pause.resume();
       throw error;
     }
-    return { result, process: wasRunning ? await supervisor.start() : supervisor.getState() };
+    return { result, process: await pause.resume() };
   });
   if (pathname === '/api/v1/auth/password' && method === 'POST') {
     const body = await readJson(request);
@@ -2654,8 +2653,7 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
     if (supervisor.getState().status === 'starting') { sendJson(response, 202, { sync: (await r2.getConfig()).sync ?? null }); return; }
     // Stopped first: catching up writes into the profile. A restart, not a
     // stop somebody asked for: this device is about to be the one in use.
-    await supervisor.stop('restart');
-    void supervisor.start().catch((error: unknown) => logger(logEvent('sillytavern.autoStartFailed', `[sillytavern] automatic startup failed: ${error instanceof Error ? error.message : 'unknown error'}`, { reason: error instanceof Error ? error.message : 'unknown error' })));
+    void supervisor.restart().catch((error: unknown) => logger(logEvent('sillytavern.autoStartFailed', `[sillytavern] automatic startup failed: ${error instanceof Error ? error.message : 'unknown error'}`, { reason: error instanceof Error ? error.message : 'unknown error' })));
     sendJson(response, 202, { sync: (await r2.getConfig()).sync ?? null });
     return;
   }
@@ -2809,7 +2807,7 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
     const installation = await runtime.getInstallation(profile.installationId);
     if (!installation || installation.status !== 'ready') { sendError(response, 409, 'installation_required', 'The profile installation is not ready'); return; }
     const current = await profiles.getActive();
-    await supervisor.stop('profileSwitch');
+    const pause = await supervisor.pause('profileSwitch');
     let snapshot: Awaited<ReturnType<BackupStore['create']>> | null = null;
     try {
       // A switch leaves both profiles' files where they are; saver mode does
@@ -2817,11 +2815,14 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
       if (current && current.id !== profile.id && !backups.saving) snapshot = await backups.createSafetyCopy(current, { kind: 'before-switch' });
       await runtime.activateInstallation(installation.id);
       const activated = await profiles.activate(profile.id);
-      const process = await supervisor.start();
+      const process = await pause.resume({ evenAfterCrash: true });
       sendJson(response, 200, { profile: activated, process, safetySnapshot: snapshot });
     } catch (error: unknown) {
       if (error instanceof ProfileError) { sendError(response, 409, error.code, error.message); return; }
       throw error;
+    } finally {
+      // A switch that failed used to leave SillyTavern off; it goes on with the profile it had.
+      void pause.resume().catch(() => undefined);
     }
     return;
   }
@@ -3632,41 +3633,39 @@ async function beginInstallation(deps: InstallationDeps, selector: VersionSelect
   const previousProfile = await profiles.getActive();
   const previousInstallation = await runtime.getActiveInstallation();
   let queuedId = '';
-  let queued: { id: string; promise: Promise<Installation> };
   // Made here rather than by the job registry, because the work has to be
   // handed the signal at the moment it is queued and the job is named after
   // the installation the queue hands back.
   const stopping = new AbortController();
-  try {
-    /*
-     * Stopping SillyTavern and copying the profile happen inside the job,
-     * not inside this request.
-     *
-     * They used to run before the response was written, so a 202 meaning
-     * "accepted, watch the progress" did not arrive until a full copy of the
-     * profile had been written to disk - minutes, on a large one, with the
-     * panel holding its confirmation dialog open and nothing on screen
-     * saying a backup was being taken. The order of the work is unchanged;
-     * only the reply no longer waits for it.
-     */
-    queued = runtime.queueInstall(
-      selector,
-      (progress) => jobs.updateFromProgress(queuedId, progress),
-      async (report) => {
-        await supervisor.stop('install');
-        // Saver mode cannot spare a second copy of the profile; a version
-        // change does not write into it anyway.
-        if (!previousProfile || backups.saving) return;
-        await report(4, logEvent('install.safetyCopy', 'Copying your data before switching version'));
-        await backups.createSafetyCopy(previousProfile, { kind: 'before-switch' });
-      },
-      stopping.signal,
-      options,
-    );
-  } catch (error: unknown) {
-    await supervisor.start().catch(() => supervisor.getState());
-    throw error;
-  }
+  // Taken by the job once it is this installation's turn. Letting go puts
+  // SillyTavern back the way it was wanted: one somebody had stopped stays off.
+  let pause: Pause | null = null;
+  const letGo = async (): Promise<void> => { await pause?.resume({ evenAfterCrash: true }).catch(() => undefined); };
+  /*
+   * Stopping SillyTavern and copying the profile happen inside the job,
+   * not inside this request.
+   *
+   * They used to run before the response was written, so a 202 meaning
+   * "accepted, watch the progress" did not arrive until a full copy of the
+   * profile had been written to disk - minutes, on a large one, with the
+   * panel holding its confirmation dialog open and nothing on screen
+   * saying a backup was being taken. The order of the work is unchanged;
+   * only the reply no longer waits for it.
+   */
+  const queued = runtime.queueInstall(
+    selector,
+    (progress) => jobs.updateFromProgress(queuedId, progress),
+    async (report) => {
+      pause = await supervisor.pause('install');
+      // Saver mode cannot spare a second copy of the profile; a version
+      // change does not write into it anyway.
+      if (!previousProfile || backups.saving) return;
+      await report(4, logEvent('install.safetyCopy', 'Copying your data before switching version'));
+      await backups.createSafetyCopy(previousProfile, { kind: 'before-switch' });
+    },
+    stopping.signal,
+    options,
+  );
   queuedId = queued.id;
   const job = jobs.create(queued.id, stopping);
   void queued.promise.then(async (installation) => {
@@ -3677,12 +3676,9 @@ async function beginInstallation(deps: InstallationDeps, selector: VersionSelect
      * The runtime has already taken out whatever this attempt wrote. What is
      * left is not to go on as if it had finished: no rebinding, no profile
      * recovered into an installation that does not exist, and SillyTavern
-     * started again only when there was one before this to start.
+     * started again only when it was on before this.
      */
-    if (installation.errorCode === INSTALL_CANCELED) {
-      if (previousInstallation) await supervisor.start().catch(() => supervisor.getState());
-      return;
-    }
+    if (installation.errorCode === INSTALL_CANCELED) { await letGo(); return; }
     if (installation.status === 'ready') {
       // A profile still waiting for its first installation is not a previous
       // one: this is the first install, and the recovery below is its due.
@@ -3700,15 +3696,17 @@ async function beginInstallation(deps: InstallationDeps, selector: VersionSelect
       // overview its size is the line somebody who has just installed is
       // watching. Walked now rather than on whatever poll next falls due.
       system.remeasure();
+      // The first one is installed to be used, so it starts when it is ready.
+      if (!previousInstallation) await supervisor.start();
     }
-    await supervisor.start();
+    await letGo();
   }).catch(async (error: unknown) => {
     jobs.finish(queued.id, 'failed', error instanceof Error ? error.message : 'Installation failed');
     // Putting SillyTavern back is best effort: this path only runs because
     // something already failed, and a second failure inside it rejected with
     // nobody listening - which ends the manager process and takes the console
     // down with it, leaving no way to install a different version.
-    await supervisor.start().catch(() => supervisor.getState());
+    await letGo();
   });
   return { installationId: queued.id, job };
 }
@@ -3794,7 +3792,8 @@ export async function restoreWithProcess(options: {
   // has to wait out.
   const releaseOperationSlot = backups.reserve();
   onProgress?.(5, logEvent('job.stoppingSillyTavern', 'Stopping SillyTavern'));
-  await supervisor.stop('restore');
+  const pause = await supervisor.pause('restore');
+  const letGo = async (): Promise<void> => { await pause.resume({ evenAfterCrash: true }).catch(() => undefined); };
   let safetyCopy: Awaited<ReturnType<BackupStore['create']>> | null = null;
   let writing = false;
   try {
@@ -3831,7 +3830,7 @@ export async function restoreWithProcess(options: {
       onStatus: (step) => onProgress?.(RESTORE_STEP_PROGRESS[step.code] ?? 86, step),
     });
     onProgress?.(90, logEvent('job.startingSillyTavern', 'Starting SillyTavern'));
-    const process = await supervisor.start();
+    const process = await pause.resume({ evenAfterCrash: true });
     onProgress?.(100, logEvent('job.restoreComplete', 'Restore complete'));
     return { preview, safetySnapshot, process };
   } catch (error) {
@@ -3842,7 +3841,7 @@ export async function restoreWithProcess(options: {
     // Saver mode kept no copy to put back, so a stop or a failure partway is
     // said to be what it is: the profile holds some of each.
     if (writing && !safetyCopy && (signal?.aborted || backups.saving)) {
-      await supervisor.start().catch(() => supervisor.getState());
+      await letGo();
       throw new RestoreRollbackError(signal?.aborted ? 'saver mode keeps no local copy to put back' : error instanceof Error ? error.message : 'unknown error');
     }
     if (writing && signal?.aborted && safetyCopy) {
@@ -3855,11 +3854,11 @@ export async function restoreWithProcess(options: {
         await backups.restore(profile, safetyPath, { mode: 'replace', force: true });
         await settle();
       } catch (rollbackError: unknown) {
-        await supervisor.start().catch(() => supervisor.getState());
+        await letGo();
         throw new RestoreRollbackError(rollbackError instanceof Error ? rollbackError.message : 'unknown error');
       }
     }
-    await supervisor.start().catch(() => supervisor.getState());
+    await letGo();
     throw error;
   } finally {
     releaseArchive();
@@ -5830,8 +5829,7 @@ async function recoverEmptyProfile(settle: () => Promise<Profile>, r2: R2Manager
      * it runs: an empty profile has nothing in it to use, and it is started
      * again afterwards.
      */
-    const pause = backups.saving && supervisor && ['running', 'starting'].includes(supervisor.getState().status);
-    if (pause) await supervisor.stop('restore');
+    const pause = backups.saving && supervisor ? await supervisor.pause('restore') : null;
     const restored = await recoverProfileFromR2({
       profile, r2, backups, signal, inPlace: true,
       logger: (line) => jobs.append('backup', line),
@@ -5848,7 +5846,7 @@ async function recoverEmptyProfile(settle: () => Promise<Profile>, r2: R2Manager
       // is what keeps a sign-in one job from beginning to end.
       (result) => { if (!running) jobs.finishOperation(job.id, 'succeeded', null); return result; },
       (error: unknown) => { if (!running) jobs.finishOperation(job.id, 'failed', error instanceof Error ? error.message : 'The recovery point could not be brought back'); throw error; },
-    ).finally(async () => { if (pause) await supervisor.start().catch(() => supervisor.getState()); });
+    ).finally(async () => { await pause?.resume().catch(() => undefined); });
     // Nobody was watching while this ran. The card says it happened, and says it
     // of the recovery point rather than of the archive that carried it here:
     // when the data was taken is what the reader is trying to work out.

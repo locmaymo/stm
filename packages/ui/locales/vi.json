@@ -961,6 +961,7 @@
     "setup_required": "Hoàn tất thiết lập trình quản lý trước đã.",
     "sillytavern_exited": "SillyTavern tự dừng.",
     "sillytavern_out_of_memory": "SillyTavern hết bộ nhớ và đã dừng. Nguyên nhân thường là một đoạn chat hoặc tệp cài đặt quá lớn.",
+    "sillytavern_not_stopped": "SillyTavern chưa dừng được. Bấm Dừng lần nữa.",
     "sillytavern_not_running": "SillyTavern chưa chạy.",
     "snapshot_failed": "Không ghi được bản sao an toàn, nên không có gì bị thay đổi.",
     "unauthorized": "Bạn đã đăng xuất. Hãy đăng nhập lại.",

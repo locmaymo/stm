@@ -1892,13 +1892,25 @@ function ConsoleApp({ csrfToken, preferences, onPreferencesChange, onSignOut }: 
   const updateRuntime = async (path: string, body?: unknown) => {
     const init: RequestInit = { method: body === undefined ? 'POST' : 'PUT', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-csrf-token': csrfToken } };
     if (body !== undefined) init.body = JSON.stringify(body);
-    const response = await apiFetch(path, init);
+    // Shown as the press lands: the next poll of a settled console is up to a
+    // minute away, and until then a pressed Stop still read "Running" and a
+    // pressed Start had no Stop to go with it.
+    if (path.endsWith('/process/stop')) setProcessState((state) => ({ ...state, status: 'stopping' }));
+    if (path.endsWith('/process/start')) setProcessState((state) => ({ ...state, status: 'starting', error: null }));
+    let response: Response;
+    try { response = await apiFetch(path, init); }
+    catch { toast({ title: t('console.actionFailed'), tone: 'destructive' }); return; }
     if (!response.ok) {
       toast({ title: fail.body(await response.json().catch(() => null), t('console.actionFailed')), tone: 'destructive' });
       return;
     }
     const payload = await response.json() as ProcessState | TunnelState;
-    if (path.includes('/process')) { setProcessState(payload as ProcessState); reportProcess(payload as ProcessState); }
+    if (path.includes('/process')) {
+      const state = payload as ProcessState;
+      // A start that was stopped answers "stopped" as well; the Stop says that.
+      const calledOff = path.endsWith('/process/start') && state.status !== 'running' && state.status !== 'error';
+      if (!calledOff) { setProcessState(state); reportProcess(state); }
+    }
     else { setTunnelState(payload as TunnelState); reportTunnel(payload as TunnelState); }
   };
 
@@ -3394,9 +3406,11 @@ function RuntimeCard({
                   </DropdownMenuContent>
                 </DropdownMenu>
               </ButtonGroup>}
-            {running
-              ? <Button variant="destructive" size="sm" onClick={() => setStopAsked(true)} disabled={pending}><Square />{t('dashboard.stop')}</Button>
-              : <Button size="sm" data-target="open" onClick={() => run(onStart)} disabled={installingNow} loading={pending}><Play />{paused ? t('console.syncResume') : t('dashboard.start')}</Button>}
+            {running || process.status === 'starting' || process.status === 'stopping' || process.errorCode === 'sillytavern_not_stopped'
+              // Keyed apart: a button waits for what its own press began, and a
+              // Stop that took over from Start waited for the start it is to end.
+              ? <Button key="stop" variant="destructive" size="sm" onClick={() => { if (running) setStopAsked(true); else void onStop(); }} loading={process.status === 'stopping'}><Square />{t('dashboard.stop')}</Button>
+              : <Button key="start" size="sm" data-target="open" onClick={() => run(onStart)} disabled={installingNow} loading={pending}><Play />{paused ? t('console.syncResume') : t('dashboard.start')}</Button>}
           </> : null;
 
   return <>

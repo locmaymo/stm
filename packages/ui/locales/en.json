@@ -961,6 +961,7 @@
     "setup_required": "Finish setting the manager up first.",
     "sillytavern_exited": "SillyTavern stopped on its own.",
     "sillytavern_out_of_memory": "SillyTavern ran out of memory and stopped. A very large chat or settings file is the usual cause.",
+    "sillytavern_not_stopped": "SillyTavern did not stop. Press Stop again.",
     "sillytavern_not_running": "SillyTavern is not running.",
     "snapshot_failed": "The safety copy could not be written, so nothing was changed.",
     "unauthorized": "You are signed out. Sign in again.",

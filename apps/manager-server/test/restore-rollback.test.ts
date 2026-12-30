@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { BackupStore } from '../../../packages/backup/src/index.js';
-import type { ProcessSupervisor } from '../src/supervisor.js';
+import { withPause } from './fake-supervisor.js';
 import { restoreWithProcess, RestoreRollbackError } from '../src/server.js';
 
 const profile = { id: 'p1', name: 'Main' } as never;
@@ -27,11 +27,11 @@ function fakes(options: { rollbackFails?: boolean } = {}) {
       return { fileCount: 1 };
     },
   } as unknown as BackupStore;
-  const supervisor = {
+  const supervisor = withPause({
     stop: async () => ({ status: 'stopped' }),
     start: async () => { starts += 1; return { status: 'running' }; },
     getState: () => ({ status: 'stopped' }),
-  } as unknown as ProcessSupervisor;
+  });
   return { controller, restores, reclassified, backups, supervisor, starts: () => starts };
 }
 

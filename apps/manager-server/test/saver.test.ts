@@ -8,7 +8,7 @@ import { BackupError, BackupStore } from '../../../packages/backup/src/index.js'
 import type { ProfileStore } from '../../../packages/profiles/src/index.js';
 import type { R2Manager } from '../../../packages/r2/src/index.js';
 import { getPlatformPaths } from '../../../packages/platform/src/index.js';
-import type { ProcessSupervisor } from '../src/supervisor.js';
+import { withPause } from './fake-supervisor.js';
 import { BackupScheduler } from '../src/r2-scheduler.js';
 import { SAVER_DISK_THRESHOLD_BYTES, SaverMode } from '../src/saver.js';
 import { restoreWithProcess, RestoreRollbackError, startManagerServer } from '../src/server.js';
@@ -105,11 +105,11 @@ function saverFakes() {
       throw new Error('The operation was stopped');
     },
   } as unknown as BackupStore;
-  const supervisor = {
+  const supervisor = withPause({
     stop: async () => ({ status: 'stopped' }),
     start: async () => { calls.push('start'); return { status: 'running' }; },
     getState: () => ({ status: 'stopped' }),
-  } as unknown as ProcessSupervisor;
+  });
   return { controller, calls, backups, supervisor };
 }
 
@@ -138,11 +138,11 @@ test('a saver mode restore whose R2 copy fails writes nothing', async () => {
 test('a restore with no archive writes through what it is handed, after the R2 copy', async () => {
   const calls: string[] = [];
   const backups = { saving: true, reserve: () => () => undefined, reclassifyAsScheduled: async () => undefined } as unknown as BackupStore;
-  const supervisor = {
+  const supervisor = withPause({
     stop: async () => { calls.push('stop'); return { status: 'stopped' }; },
     start: async () => { calls.push('start'); return { status: 'running' }; },
     getState: () => ({ status: 'stopped' }),
-  } as unknown as ProcessSupervisor;
+  });
   const result = await restoreWithProcess({
     profile: { id: 'p1', name: 'Main' } as never, backups, supervisor, mode: 'replace',
     safetyNet: async () => { calls.push('R2'); },

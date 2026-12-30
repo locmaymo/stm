@@ -16,7 +16,7 @@ import type { ProxyWorkerManager } from '../../../packages/cloudflare/src/index.
 import { decodeState, encodeState } from '../../../packages/cloudflare/src/index.js';
 import type { CloudflareConnection } from '../../../packages/r2/src/index.js';
 import type { RuntimeManager } from '../../../packages/sillytavern-runtime/src/index.js';
-import type { ProcessSupervisor } from '../src/supervisor.js';
+import { withPause } from './fake-supervisor.js';
 import { ReleaseWatch } from '../src/manager-release.js';
 import { KEEP_ONLINE_DEFAULT_MINUTES, KEEP_ONLINE_MAX_MINUTES } from '../../../packages/contracts/src/index.js';
 import { OnlineKeeper } from '../src/online.js';
@@ -557,7 +557,7 @@ test('config follows the active runtime, and sharing waits for an access passwor
   const now = new Date().toISOString();
   const installation: Installation = { id: 'install-1', selector: 'latest', resolvedRef: '1.18.0', channel: 'release', runtimePath, markerPath: join(runtimePath, '.stm-installation.json'), status: 'ready', progress: 100, step: 'Installation ready', error: null, createdAt: now, updatedAt: now, activatedAt: now };
   const processState: ProcessState = { status: 'running', installationId: installation.id, profileId: 'profile-1', pid: 123, startedAt: now, error: null };
-  const fakeSupervisor = { getState: () => processState, restart: async () => processState, start: async () => processState, stop: async () => ({ ...processState, status: 'stopped' }), close: async () => undefined } as unknown as ProcessSupervisor;
+  const fakeSupervisor = withPause({ getState: () => processState, restart: async () => processState, start: async () => processState, stop: async () => ({ ...processState, status: 'stopped' }), close: async () => undefined });
   const fakeRuntime = { listVersions: async () => [], listInstallations: async () => [installation], getActiveInstallation: async () => installation, getInstallation: async (id: string) => id === installation.id ? installation : null } as unknown as RuntimeManager;
   const manager = await startManagerServer({ host: '127.0.0.1', port: 0, paths, env: { STM_ADMIN_PASSWORD: 'correct horse battery staple' }, secureCookies: false,
     accessPort: 0, runtime: fakeRuntime, supervisor: fakeSupervisor, logger: () => undefined });
@@ -804,13 +804,13 @@ test('installing a new version rebinds the active data profile and keeps its fil
     queueInstall: () => ({ id: newInstallation.id, promise: Promise.resolve(newInstallation).then((installation) => { activeInstallation = installation; return installation; }) }),
   } as unknown as RuntimeManager;
   let processState: ProcessState = { status: 'stopped', installationId: null, profileId: null, pid: null, startedAt: null, error: null };
-  const fakeSupervisor = {
+  const fakeSupervisor = withPause({
     getState: () => processState,
     start: async () => { processState = { ...processState, status: 'running', installationId: newInstallation.id }; return processState; },
     stop: async () => { processState = { ...processState, status: 'stopped' }; return processState; },
     restart: async () => processState,
     close: async () => undefined,
-  } as unknown as ProcessSupervisor;
+  });
   const manager = await startManagerServer({ host: '127.0.0.1', port: 0, paths, env: { STM_ADMIN_PASSWORD: 'correct horse battery staple' }, secureCookies: false,
     accessPort: 0, runtime: fakeRuntime, supervisor: fakeSupervisor, logger: () => undefined });
   t.after(() => manager.close());
@@ -854,7 +854,7 @@ test('a reinstall installs the same release again, from scratch', async (t) => {
     },
   } as unknown as RuntimeManager;
   const processState: ProcessState = { status: 'stopped', installationId: null, profileId: null, pid: null, startedAt: null, error: null };
-  const fakeSupervisor = { getState: () => processState, start: async () => processState, stop: async () => processState, restart: async () => processState, close: async () => undefined } as unknown as ProcessSupervisor;
+  const fakeSupervisor = withPause({ getState: () => processState, start: async () => processState, stop: async () => processState, restart: async () => processState, close: async () => undefined });
   const manager = await startManagerServer({ host: '127.0.0.1', port: 0, paths, env: { STM_ADMIN_PASSWORD: 'correct horse battery staple' }, secureCookies: false,
     accessPort: 0, runtime: fakeRuntime, supervisor: fakeSupervisor, logger: () => undefined });
   t.after(() => manager.close());
@@ -885,13 +885,13 @@ test('a failed install that also fails to restart leaves the manager serving', a
   // Recovery runs because the install already failed, and here it fails too -
   // which used to reject with nobody listening and end the manager process.
   const processState: ProcessState = { status: 'stopped', installationId: null, profileId: null, pid: null, startedAt: null, error: null };
-  const fakeSupervisor = {
+  const fakeSupervisor = withPause({
     getState: () => processState,
     start: async () => { throw new Error('the runtime will not start'); },
     stop: async () => processState,
     restart: async () => { throw new Error('the runtime will not start'); },
     close: async () => undefined,
-  } as unknown as ProcessSupervisor;
+  });
   const manager = await startManagerServer({ host: '127.0.0.1', port: 0, paths, env: { STM_ADMIN_PASSWORD: 'correct horse battery staple' }, secureCookies: false,
     accessPort: 0, runtime: fakeRuntime, supervisor: fakeSupervisor, logger: () => undefined });
   t.after(() => manager.close());
@@ -924,7 +924,7 @@ test('one password opens SillyTavern on any version, and nothing is shared befor
   const now = new Date().toISOString();
   const installation: Installation = { id: 'install-1', selector: '1.11.0', resolvedRef: '1.11.0', channel: 'release', runtimePath, markerPath: join(runtimePath, '.stm-installation.json'), status: 'ready', progress: 100, step: 'Installation ready', error: null, createdAt: now, updatedAt: now, activatedAt: now };
   const processState: ProcessState = { status: 'running', installationId: installation.id, profileId: 'profile-1', pid: 321, startedAt: now, error: null };
-  const fakeSupervisor = { getState: () => processState, restart: async () => processState, start: async () => processState, stop: async () => ({ ...processState, status: 'stopped' }), close: async () => undefined } as unknown as ProcessSupervisor;
+  const fakeSupervisor = withPause({ getState: () => processState, restart: async () => processState, start: async () => processState, stop: async () => ({ ...processState, status: 'stopped' }), close: async () => undefined });
   const fakeRuntime = { listVersions: async () => [], listInstallations: async () => [installation], getActiveInstallation: async () => installation, getInstallation: async (id: string) => id === installation.id ? installation : null } as unknown as RuntimeManager;
   const manager = await startManagerServer({ host: '127.0.0.1', port: 0, paths, env: { STM_ADMIN_PASSWORD: 'correct horse battery staple' }, secureCookies: false, accessPort: 0, runtime: fakeRuntime, supervisor: fakeSupervisor, logger: () => undefined });
   t.after(() => manager.close());
@@ -998,7 +998,7 @@ test('sharing opens before SillyTavern does, because what is published is the do
   const root = await mkdtemp(join(tmpdir(), 'stm-share-early-'));
   const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
   const stopped: ProcessState = { status: 'stopped', installationId: null, profileId: null, pid: null, startedAt: null, error: null };
-  const fakeSupervisor = { getState: () => stopped, restart: async () => stopped, start: async () => stopped, stop: async () => stopped, close: async () => undefined } as unknown as ProcessSupervisor;
+  const fakeSupervisor = withPause({ getState: () => stopped, restart: async () => stopped, start: async () => stopped, stop: async () => stopped, close: async () => undefined });
   const fakeRuntime = { listVersions: async () => [], listInstallations: async () => [], getActiveInstallation: async () => null, getInstallation: async () => null } as unknown as RuntimeManager;
   const manager = await startManagerServer({ host: '127.0.0.1', port: 0, paths, env: { STM_ADMIN_PASSWORD: 'correct horse battery staple' }, secureCookies: false, accessPort: 0, runtime: fakeRuntime, supervisor: fakeSupervisor, tunnel: fakeTunnel() as unknown as TunnelManager, logger: () => undefined });
   t.after(() => manager.close());
@@ -1451,7 +1451,7 @@ test('a legacy runtime that rewrites the profile config on stop does not lose th
   let processState: ProcessState = { status: 'running', installationId: installation.id, profileId: 'profile-1', pid: 555, startedAt: now, error: null };
   let profileConfigPath = '';
   const runtimeConfigPath = join(runtimePath, 'config.yaml');
-  const fakeSupervisor = {
+  const fakeSupervisor = withPause({
     getState: () => processState,
     start: async () => {
       // Starting copies the profile's config into the runtime, the way
@@ -1469,7 +1469,7 @@ test('a legacy runtime that rewrites the profile config on stop does not lose th
     },
     restart: async () => processState,
     close: async () => undefined,
-  } as unknown as ProcessSupervisor;
+  });
 
   const manager = await startManagerServer({ host: '127.0.0.1', port: 0, paths, env: { STM_ADMIN_PASSWORD: 'correct horse battery staple' }, secureCookies: false, accessPort: 0, runtime: fakeRuntime, supervisor: fakeSupervisor, logger: () => undefined });
   t.after(() => manager.close());
@@ -1502,7 +1502,7 @@ test('a config save that cannot be written leaves SillyTavern running, and saves
   const fakeRuntime = { listVersions: async () => [], listInstallations: async () => [installation], getActiveInstallation: async () => installation, getInstallation: async (id: string) => id === installation.id ? installation : null } as unknown as RuntimeManager;
   let processState: ProcessState = { status: 'running', installationId: installation.id, profileId: 'profile-1', pid: 321, startedAt: now, error: null };
   const calls: string[] = [];
-  const fakeSupervisor = {
+  const fakeSupervisor = withPause({
     getState: () => processState,
     start: async () => {
       calls.push('start');
@@ -1514,7 +1514,7 @@ test('a config save that cannot be written leaves SillyTavern running, and saves
     stop: async () => { calls.push('stop'); processState = { ...processState, status: 'stopped' }; return processState; },
     restart: async () => processState,
     close: async () => undefined,
-  } as unknown as ProcessSupervisor;
+  });
   const manager = await startManagerServer({ host: '127.0.0.1', port: 0, paths, env: { STM_ADMIN_PASSWORD: 'correct horse battery staple' }, secureCookies: false, accessPort: 0, runtime: fakeRuntime, supervisor: fakeSupervisor, logger: () => undefined });
   t.after(() => manager.close());
   const base = serverUrl(manager);
@@ -1662,12 +1662,12 @@ test('SillyTavern can be removed, and the request does not wait for the safety c
   let removed = false;
   let stopped: string | undefined;
   const processState: ProcessState = { status: 'running', installationId: installation.id, profileId: 'profile-1', pid: 1, startedAt: now, error: null };
-  const fakeSupervisor = {
+  const fakeSupervisor = withPause({
     getState: () => processState,
     start: async () => processState,
     stop: async (reason: string) => { stopped = reason; return { ...processState, status: 'stopped' }; },
     close: async () => undefined,
-  } as unknown as ProcessSupervisor;
+  });
 
   // A safety copy that never finishes. If the request waited for it, the
   // response below would never arrive - which is exactly what it used to do.
