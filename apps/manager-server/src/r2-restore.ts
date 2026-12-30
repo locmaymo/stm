@@ -7,6 +7,7 @@ import { BackupStore, isConfigName, normalizeSeparators, type ImportEntry, type 
 import { R2Manager } from '../../../packages/r2/src/index.js';
 import type { FileChunk, HashedFile, R2Snapshot } from '../../../packages/r2/src/sync.js';
 import { ioConcurrency } from '../../../packages/platform/src/index.js';
+import { planChatMerge } from './merge-chats.js';
 import { decideTrim, megabytes, memoryGuard, roomCheck } from './headroom.js';
 
 /** Names Windows keeps for devices, with or without an extension. */
@@ -186,7 +187,11 @@ export interface RestoreSnapshotOptions {
  */
 export async function restoreSnapshotInPlace(options: RestoreSnapshotOptions): Promise<RestorePreview> {
   const { profile, r2, backups, snapshot, signal } = options;
-  const files = [...snapshot.files].sort((left, right) => left.name.localeCompare(right.name));
+  const merge = options.mode === 'merge'
+    ? await planChatMerge({ profile, backups, r2, files: snapshot.files, label: r2.deviceLabel() })
+    : null;
+  const files = snapshot.files.filter((file) => !merge?.keep.has(file.name)).sort((left, right) => left.name.localeCompare(right.name));
+  const copies = merge?.copies ?? new Map<string, Buffer>();
   const byName = new Map(files.map((file) => [file.name, file]));
   const totalBytes = files.reduce((sum, file) => sum + file.sizeBytes, 0);
   options.logger?.(logEvent('r2.restoringInPlace', `[r2] restoring recovery point ${snapshot.createdAt} straight into the profile (${files.length} files)`, { createdAt: snapshot.createdAt, files: files.length }));
@@ -196,6 +201,8 @@ export async function restoreSnapshotInPlace(options: RestoreSnapshotOptions): P
   let completedItems = 0;
   const report = (): void => options.onProgress?.({ completedBytes, totalBytes, completedItems, totalItems: files.length });
   async function* open(file: RestoreFile): AsyncGenerator<Buffer> {
+    const copy = copies.get(file.name);
+    if (copy) { yield copy; return; }
     const hashed = byName.get(file.name);
     if (!hashed) return;
     const here = await backups.pathOf(profile, file.name).catch(() => null);
@@ -213,7 +220,10 @@ export async function restoreSnapshotInPlace(options: RestoreSnapshotOptions): P
   }
   const preview = await backups.restoreFiles(profile, {
     mode: options.mode,
-    files: files.map((file) => ({ name: file.name, sizeBytes: file.sizeBytes })),
+    files: [
+      ...files.map((file) => ({ name: file.name, sizeBytes: file.sizeBytes })),
+      ...[...copies].map(([name, bytes]) => ({ name, sizeBytes: bytes.length })),
+    ],
     open,
     ...(options.force ? { force: true } : {}),
     ...(options.trim ? { trim: true } : {}),

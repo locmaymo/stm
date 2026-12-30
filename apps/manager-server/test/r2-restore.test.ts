@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getPlatformPaths } from '../../../packages/platform/src/index.js';
@@ -290,6 +290,32 @@ test('a restore downloads only what this machine does not already hold byte for 
   assert.equal(await readFile(join(dataRoot, 'chats', 'talk.jsonl'), 'utf8'), 'hello');
   assert.equal(await readFile(join(dataRoot, 'settings.json'), 'utf8'), 'same bytes');
   assert.ok(objects.size > 0);
+});
+
+test('merging keeps every message: a chat that only grew here stays, one written on both sides becomes two', async () => {
+  for (const swap of [true, false]) {
+    const { profile, r2, backups, dataRoot } = await createWorld();
+    const chat = (...lines: string[]) => ['{"chat_metadata":{}}', ...lines.map((mes) => JSON.stringify({ mes }))].join('\n');
+    const at = (name: string) => join(dataRoot, 'chats', name);
+    for (const name of ['grew.jsonl', 'both.jsonl', 'older.jsonl', 'same.jsonl']) await writeFile(at(name), chat('one'));
+    await writeFile(at('both.jsonl'), chat('one', 'theirs'));
+    await writeFile(at('older.jsonl'), chat('one', 'two'));
+    await syncProfileToR2({ profile, backups, r2, tier: 'cold' });
+    const [listed] = await r2.listSnapshots();
+    const snapshot = await r2.readSnapshot(listed!.profileId, listed!.id);
+    // The first line changes by itself, so it says nothing about who wrote.
+    await writeFile(at('grew.jsonl'), chat('one', 'only here').replace('{}', '{"note":1}'));
+    await writeFile(at('both.jsonl'), chat('one', 'ours'));
+    await writeFile(at('older.jsonl'), chat('one'));
+    await writeFile(at('mine.jsonl'), chat('just here'));
+    await restoreSnapshotInPlace({ profile, r2, backups, snapshot, mode: 'merge', force: true, ...(swap ? { swap: async (exchange: () => Promise<void>) => { await exchange(); } } : {}) });
+    assert.match(await readFile(at('grew.jsonl'), 'utf8'), /only here/u);
+    assert.match(await readFile(at('both.jsonl'), 'utf8'), /theirs/u);
+    assert.equal(await readFile(at(`both - ${r2.deviceLabel()}.jsonl`), 'utf8'), chat('one', 'ours'));
+    assert.match(await readFile(at('older.jsonl'), 'utf8'), /two/u);
+    assert.match(await readFile(at('mine.jsonl'), 'utf8'), /just here/u);
+    assert.equal((await readdir(join(dataRoot, 'chats'))).length, 6);
+  }
 });
 
 test('in saver mode an unattended recovery writes in place and falls back past a broken point', async () => {

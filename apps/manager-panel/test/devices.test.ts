@@ -193,8 +193,8 @@ test('defaultTakeMode and selectDeviceTakeDialogView handle relation defaults, c
   assert.equal(normalNewer.summary, '45 chat · 12 nhân vật · 20 phút trước');
   assert.equal(normalNewer.defaultMode, 'replace');
   assert.equal(normalNewer.replaceLabel, 'Dùng y như Laptop');
-  assert.equal(normalNewer.mergeLabel, 'Giữ thêm chat chỉ có ở máy này');
-  assert.equal(normalNewer.mergeHint, 'Chat có ở cả hai máy thì lấy bản của Laptop.');
+  assert.equal(normalNewer.mergeLabel, 'Giữ cả chat của máy này');
+  assert.equal(normalNewer.mergeHint, 'Không mất tin nhắn nào. Chat mà cả hai máy cùng viết sẽ thành hai chat.');
   assert.equal(normalNewer.versionWarning, 'Laptop dùng SillyTavern 1.15.0, mới hơn máy này. Nên cập nhật ở đây trước.');
   assert.equal(normalNewer.safety, 'SillyTavern nghỉ vài giây. Hoàn tác được trong 7 ngày.');
 
