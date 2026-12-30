@@ -56,7 +56,6 @@ export interface ManagerState {
   readonly adminConfigured: boolean;
   readonly setupAcceptedAt: string | null;
   readonly termsVersion: string;
-  readonly telemetryNoticeVersion: string;
   readonly platform: PlatformKind;
   readonly storageRoot: string;
   readonly storageDurable: boolean;
@@ -71,9 +70,7 @@ export interface AdminSession {
 export interface SetupStatus {
   readonly setupRequired: boolean;
   readonly termsVersion: string;
-  readonly telemetryNoticeVersion: string;
   readonly notice: {
-    readonly telemetry: string;
     readonly terms: string;
     readonly disclaimer: string;
   };
@@ -1810,8 +1807,6 @@ export interface ConsoleStatus {
    * whatever pace the screen calls for.
    */
   readonly easePolling?: boolean;
-  /** The bell: how many are unread, and the newest, so the list is fetched only when it moved. */
-  readonly notifications?: NotificationSummary;
 }
 
 /** New log lines and the cursor to ask from next time. */
@@ -2013,33 +2008,6 @@ export interface AppUsageSummary {
   readonly totals: Omit<AppUsageDay, 'schemaVersion' | 'date'>;
 }
 
-/** A privacy-filtered batch queued for the future telemetry endpoint. */
-export interface TelemetryBatch {
-  readonly schemaVersion: 1;
-  readonly installId: string;
-  readonly appVersion: string;
-  readonly platform: PlatformKind;
-  readonly sentAt: string;
-  readonly events: readonly UsageEvent[];
-  /**
-   * Finished days of manager usage, when there are any.
-   *
-   * Additive: absent unless a day has closed since the last batch, so a batch
-   * of provider events is exactly what it has always been.
-   */
-  readonly usageDays?: readonly AppUsageDay[];
-}
-
-/** Transport envelope signed by the installation-specific telemetry key. */
-export interface TelemetryEnvelope {
-  readonly schemaVersion: 1;
-  readonly installId: string;
-  readonly sentAt: string;
-  readonly nonce: string;
-  readonly signature: string;
-  readonly batch: TelemetryBatch;
-}
-
 export interface AvailableUpdate {
   /** The ref the newest release resolves to, which is what gets dismissed. */
   readonly ref: string;
@@ -2087,13 +2055,12 @@ function newestRelease(versions: readonly VersionOption[]): VersionOption | null
 }
 
 /**
- * Something the manager tells its owner about, in the bell and, where they
- * asked for it, as a push notification.
+ * Something the manager tells its owner about via push notifications or the
+ * surrounding Android/desktop app.
  *
  * The kinds are fixed and their words live in the locale files under
- * `notify.<kind>`, so a notification reads in whichever language it is shown
- * in rather than the one the manager happened to be in when it was written.
- * A broadcast carries its own words in both languages instead.
+ * `notify.<kind>`, so a notification reads in whichever language the channel
+ * asked for.
  */
 export const NOTIFICATION_KINDS = [
   'sillytavernCrashed',
@@ -2117,36 +2084,14 @@ export const NOTIFICATION_KINDS = [
   'tunnelDown',
   'diskLow',
   'cloudQuota',
-  'broadcast',
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 export type NotificationLevel = 'info' | 'success' | 'warning' | 'error';
-
-/** Words written by a person rather than looked up, in both languages. */
-export interface BroadcastText {
-  readonly en: string;
-  readonly vi: string;
-}
 
 export interface ManagerNotification {
   readonly id: string;
   readonly kind: NotificationKind;
   readonly level: NotificationLevel;
   readonly createdAt: string;
-  /** Null until somebody has seen it in the bell. */
-  readonly readAt: string | null;
   readonly params?: MessageParams;
-  /** Only on a broadcast: what it says, and where it points. */
-  readonly broadcast?: { readonly title: BroadcastText; readonly body: BroadcastText; readonly url: string | null };
-}
-
-export interface NotificationList {
-  readonly items: readonly ManagerNotification[];
-  readonly unread: number;
-}
-
-/** What the console's clock carries about the bell: enough to know when to ask for the list. */
-export interface NotificationSummary {
-  readonly unread: number;
-  readonly latestId: string | null;
 }

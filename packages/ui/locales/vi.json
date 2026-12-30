@@ -913,7 +913,6 @@
       "stoppedTailscale": "Cổng truy cập SillyTavern qua Tailscale tại {host}:{port} đã đóng",
       "tailscaleFailed": "Không mở được cổng truy cập SillyTavern qua Tailscale tại {host}:{port}: {reason}",
       "stopped": "Cổng truy cập SillyTavern đã đóng",
-      "toolBackup": "Đã bắt đầu sao lưu ({target}) từ cửa sổ tiện ích của SillyTavern",
       "failed": "{reason}",
       "signedIn": "Đã đăng nhập từ {address}",
       "rejected": "Đã từ chối một lần đăng nhập từ {address}",
@@ -948,12 +947,6 @@
     }
   },
   "notify": {
-    "title": "Thông báo",
-    "open": "Thông báo",
-    "empty": "Chưa có gì mới",
-    "clear": "Xoá hết",
-    "push": "Thông báo trên thiết bị này",
-    "bubbles": "Bong bóng chat",
     "jobs": {
       "backup": "Sao lưu",
       "restore": "Khôi phục",
@@ -1041,10 +1034,6 @@
     "cloudQuota": {
       "title": "Sao lưu cloud sắp chạm giới hạn",
       "body": "Đã dùng {percent}% {what} của tháng này."
-    },
-    "broadcast": {
-      "title": "Tin từ SillyTavern Manager",
-      "body": ""
     },
     "reply": {
       "named": "{name} đã trả lời.",
