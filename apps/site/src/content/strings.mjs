@@ -28,7 +28,7 @@ export const strings = {
       label: 'Legal',
       documents: 'Documents',
       inThisDocument: 'In this document',
-      footer: 'This is the same text the manager shows at its first run and in **Settings → About**. It ships inside the application, so it can be read without an internet connection.',
+      footer: 'This is the same text the manager shows at its first run and in **Settings → About and terms**. It ships inside the application, so it can be read without an internet connection.',
     },
     switchLanguage: 'Đọc trang này bằng tiếng Việt',
     skip: 'Skip to content',
@@ -42,7 +42,7 @@ export const strings = {
       { href: '/docs', label: 'Documentation' },
     ],
     footer: {
-      about: 'A control panel that installs, runs, shares, backs up and watches SillyTavern on a machine you own. Free software, AGPL-3.0.',
+      about: 'A control panel that installs, runs, shares and backs up SillyTavern on a machine you own. Free software, AGPL-3.0.',
       independence: 'An independent project. Not affiliated with, or endorsed by, the SillyTavern project.',
       columns: [
         {
@@ -83,7 +83,7 @@ export const strings = {
       label: 'Pháp lý',
       documents: 'Các văn bản',
       inThisDocument: 'Trong văn bản này',
-      footer: 'Đây đúng là nội dung mà trình quản lý hiển thị ở lần chạy đầu tiên và trong **Thiết lập → Về trình quản lý**. Nội dung này đi kèm ứng dụng, nên đọc được mà không cần kết nối internet.',
+      footer: 'Đây đúng là nội dung mà trình quản lý hiển thị ở lần chạy đầu tiên và trong **Thiết lập → Giới thiệu và điều khoản**. Nội dung này đi kèm ứng dụng, nên đọc được mà không cần kết nối internet.',
     },
     switchLanguage: 'Read this page in English',
     skip: 'Tới nội dung chính',
@@ -97,7 +97,7 @@ export const strings = {
       { href: '/vi/docs', label: 'Tài liệu' },
     ],
     footer: {
-      about: 'Bảng điều khiển giúp cài đặt, chạy, chia sẻ, sao lưu và theo dõi SillyTavern trên máy của chính bạn. Phần mềm tự do, giấy phép AGPL-3.0.',
+      about: 'Bảng điều khiển giúp cài đặt, chạy, chia sẻ và sao lưu SillyTavern trên máy của chính bạn. Phần mềm tự do, giấy phép AGPL-3.0.',
       independence: 'Dự án độc lập. Không liên kết với và không được dự án SillyTavern chứng thực.',
       columns: [
         {

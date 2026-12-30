@@ -3,16 +3,15 @@ import { raw } from './html.mjs';
 /**
  * The three ports, drawn rather than described.
  *
- * The README says this in Mermaid, which needs a renderer; here it is plain
- * SVG using the theme's own custom properties, so it follows light and dark
- * without a second copy and scales to any column width. The only thing the
- * picture has to carry is that two arrows pass a passcode and one does not,
- * and that nothing outside the box reaches SillyTavern directly.
+ * Plain SVG using the theme's own custom properties, so it follows light and
+ * dark without a second copy and scales to any column width. The picture shows
+ * that every outside way in passes through the PIN-guarded gateway and nothing
+ * outside the machine reaches SillyTavern directly.
  */
 export function portDiagram(locale) {
   const labels = locale === 'vi'
-    ? { machine: 'Máy của bạn', panel: 'Bảng quản trị', gateway: 'Cổng truy cập', silly: 'SillyTavern', you: 'Bạn, trên máy này', lan: 'Điện thoại cùng Wi-Fi', tunnel: 'Cloudflare Tunnel', pass: 'mã truy cập', only: 'chỉ nội bộ' }
-    : { machine: 'Your machine', panel: 'Manager panel', gateway: 'Access gateway', silly: 'SillyTavern', you: 'You, on this machine', lan: 'Phone on the same Wi-Fi', tunnel: 'Cloudflare Tunnel', pass: 'passcode', only: 'localhost only' };
+    ? { machine: 'Máy của bạn', panel: 'STM', gateway: 'Cổng truy cập', silly: 'SillyTavern', you: 'Bạn, trên máy này', lan: 'Cùng Wi-Fi', tailscale: 'Tailscale', tunnel: 'Link công khai', pass: 'mã PIN', only: 'chỉ nội bộ' }
+    : { machine: 'Your machine', panel: 'STM', gateway: 'Access gateway', silly: 'SillyTavern', you: 'You, on this machine', lan: 'Same Wi-Fi', tailscale: 'Tailscale', tunnel: 'Public link', pass: 'PIN', only: 'localhost only' };
 
   return raw(`<svg viewBox="0 0 420 300" role="img" aria-label="${labels.machine}: 7860, 8001, 8002">
   <defs>
@@ -36,20 +35,20 @@ export function portDiagram(locale) {
     <text x="206" y="236" fill="var(--foreground)" font-size="11.5" font-weight="620">${labels.silly}</text>
     <text x="206" y="251" fill="var(--muted-foreground)" font-family="monospace">:8002 · ${labels.only}</text>
 
-    <!-- The panel reaches SillyTavern directly, so its line goes around the
-         gateway rather than through it; drawn through the box it read as the
-         panel talking to the gateway, which is the one thing it never does. -->
+    <!-- STM reaches SillyTavern directly, around the gateway. -->
     <path d="M214 92 214 104 182 104 182 238 190 238" fill="none" stroke="var(--muted-foreground)" stroke-width="1.5" marker-end="url(#arrow)"/>
     <path d="M348 172 348 212" fill="none" stroke="var(--muted-foreground)" stroke-width="1.5" marker-end="url(#arrow)"/>
 
-    <text x="8" y="60" fill="var(--muted-foreground)">${labels.you}</text>
-    <path d="M150 66 190 66" fill="none" stroke="var(--muted-foreground)" stroke-width="1.5" marker-end="url(#arrow)"/>
+    <text x="8" y="69" fill="var(--muted-foreground)">${labels.you}</text>
+    <path d="M138 66 190 66" fill="none" stroke="var(--muted-foreground)" stroke-width="1.5" marker-end="url(#arrow)"/>
 
-    <text x="8" y="132" fill="var(--muted-foreground)">${labels.lan}</text>
-    <text x="8" y="196" fill="var(--muted-foreground)">${labels.tunnel}</text>
-    <path d="M150 138 170 138 170 147 190 147" fill="none" stroke="var(--muted-foreground)" stroke-width="1.5" marker-end="url(#arrow)"/>
-    <path d="M150 192 170 192 170 154 190 154" fill="none" stroke="var(--muted-foreground)" stroke-width="1.5" marker-end="url(#arrow)"/>
-    <text x="118" y="168" text-anchor="middle" fill="var(--attention)" font-size="9.5" font-weight="650">${labels.pass}</text>
+    <text x="8" y="124" fill="var(--muted-foreground)">${labels.lan}</text>
+    <text x="8" y="150" fill="var(--muted-foreground)">${labels.tailscale}</text>
+    <text x="8" y="177" fill="var(--muted-foreground)">${labels.tunnel}</text>
+    <path d="M114 121 160 121 160 139 190 139" fill="none" stroke="var(--muted-foreground)" stroke-width="1.5" marker-end="url(#arrow)"/>
+    <path d="M114 147 190 147" fill="none" stroke="var(--muted-foreground)" stroke-width="1.5" marker-end="url(#arrow)"/>
+    <path d="M114 174 160 174 160 155 190 155" fill="none" stroke="var(--muted-foreground)" stroke-width="1.5" marker-end="url(#arrow)"/>
+    <text x="132" y="196" text-anchor="middle" fill="var(--attention)" font-size="9.5" font-weight="650">${labels.pass}</text>
   </g>
 </svg>`);
 }
