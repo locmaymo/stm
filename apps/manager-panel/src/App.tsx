@@ -36,13 +36,14 @@ import { readDismissedDisplaced, readDismissedRecovery, readDismissedSettings, s
 import { apiFetch, onSessionExpired, resetSessionWatch, sessionToken, setSessionToken } from './session.js';
 import { DeviceSyncControl, DeviceSyncNotices, deviceSyncHint } from './device-sync.js';
 import { BackupContentsLine, BackupHealthStrip, type BackupHealthHandlers } from './backup-health.js';
+import { KeptDataRow, parseKeptResponse, restoreDoneNotice, selectKeptDataView } from './kept-data.js';
 import type { DeviceSyncOutcome, DeviceSyncStatus } from '../../../packages/contracts/src/index.js';
 import { NotificationBell, PushOfferDialog, PushToggle } from './notification-bell.js';
 import { answerTermuxOffer, appFeatures, bubbleRequest, hasAppChannel, importZipFromApp, openInApp, updateApp, type AppFeatures, type AppUpdateEvent, type BubbleState, type ImportSource } from './app-bridge.js';
 import { BUBBLE_OFFER_KEY, bubbleOfferWanted, offerAccepted, offerDue, offerSnoozed, readOffer, writeOffer } from './offers.js';
 import { collectCloudflareResult, forgetSignIn, framed, inPhoneApp, inStmApp, openReturnWindow, popupsBlocked, rememberSignIn, waitingSignIns, whenAbandoned, type CollectedResult, type WaitingSignIn } from './oauth.js';
 import type { OwnLinkState } from '../../../packages/contracts/src/index.js';
-import type { AccessGatewayState, AccessLinkKind, AccessLinkPreference, AccessLinkTarget, BackupManifest, CloudflareAccountProblem, ConfigDocument, ConsoleStatus, ConfigSettings, ConfigSettingsInput, ConfigUpdateInput, Installation, Job, LocalBackupSchedule, LegalReview, LogEntry, LogSourceFilter, ManagerRelease, ManagerSettingsOffer, ManagerUpdateStatus, NotificationSummary, OnlineState, MetricsBucket, SetupStatus, MetricsSnapshot, PortSettings, ProcessState, Profile, R2CheckResult, R2CloudflareUsage, R2Config, R2ConnectionMode, R2SnapshotSummary, R2Transfer, R2UsageResponse, R2UsageWarning, RestoreMode, RestorePreview, SaverState, SetupChecklistState, SetupStep, StartupSettings, StorageDurabilityReport, SystemSnapshot, TunnelState, VersionOption } from '../../../packages/contracts/src/index.js';
+import type { AccessGatewayState, AccessLinkKind, AccessLinkPreference, AccessLinkTarget, BackupManifest, CloudflareAccountProblem, ConfigDocument, ConsoleStatus, ConfigSettings, ConfigSettingsInput, ConfigUpdateInput, Installation, Job, KeptData, LocalBackupSchedule, LegalReview, LogEntry, LogSourceFilter, ManagerRelease, ManagerSettingsOffer, ManagerUpdateStatus, NotificationSummary, OnlineState, MetricsBucket, SetupStatus, MetricsSnapshot, PortSettings, ProcessState, Profile, R2CheckResult, R2CloudflareUsage, R2Config, R2ConnectionMode, R2SnapshotSummary, R2Transfer, R2UsageResponse, R2UsageWarning, RestoreMode, RestorePreview, SaverState, SetupChecklistState, SetupStep, StartupSettings, StorageDurabilityReport, SystemSnapshot, TunnelState, VersionOption } from '../../../packages/contracts/src/index.js';
 import { BACKUP_KINDS, backupKind, backupSearchText, backupSortValue, formatBytes, isCloudJob, type BackupKind, metricsSearchText, metricsSortValue, snapshotSortValue } from '../../../packages/contracts/src/index.js';
 import { useLiveLogs } from './use-live-logs.js';
 import termuxGuideEn from './assets/termux-guide-en.webp';
@@ -4846,6 +4847,8 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
   // moment left the title reading "Delete ?" for the length of the animation.
   const [deleteTarget, setDeleteTarget] = useState<BackupManifest | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [keptData, setKeptData] = useState<KeptData | null>(null);
+  const [deleteKeptOpen, setDeleteKeptOpen] = useState(false);
   /*
    * Where the data goes and how often are two questions, so they are two forms.
    *
@@ -4889,8 +4892,8 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
   const done = (title: string) => toast({ title, tone: 'success' });
   const failed = (title: string) => toast({ title, tone: 'destructive' });
   const jobStep = (job: Job) => translateStep(job.step, catalog, job.stepCode, job.stepParams);
-  const refresh = async () => {
-    const [profileResponse, backupResponse, r2Response, snapshotResponse, scheduleResponse, saverResponse] = await Promise.all([apiFetch('/api/v1/profiles', { credentials: 'same-origin' }), apiFetch('/api/v1/backups', { credentials: 'same-origin' }), apiFetch('/api/v1/r2', { credentials: 'same-origin' }), apiFetch('/api/v1/r2/snapshots', { credentials: 'same-origin' }).catch(() => null), apiFetch('/api/v1/backups/schedule', { credentials: 'same-origin' }).catch(() => null), apiFetch('/api/v1/saver', { credentials: 'same-origin' }).catch(() => null)]);
+  const refresh = async (): Promise<KeptData | null> => {
+    const [profileResponse, backupResponse, r2Response, snapshotResponse, scheduleResponse, saverResponse, keptResponse] = await Promise.all([apiFetch('/api/v1/profiles', { credentials: 'same-origin' }), apiFetch('/api/v1/backups', { credentials: 'same-origin' }), apiFetch('/api/v1/r2', { credentials: 'same-origin' }), apiFetch('/api/v1/r2/snapshots', { credentials: 'same-origin' }).catch(() => null), apiFetch('/api/v1/backups/schedule', { credentials: 'same-origin' }).catch(() => null), apiFetch('/api/v1/saver', { credentials: 'same-origin' }).catch(() => null), apiFetch('/api/v1/backups/kept', { credentials: 'same-origin' }).catch(() => null)]);
     // Listing recovery points needs the bucket, so it is the one call here that
     // fails when R2 is off or unreachable. That must not blank the page.
     if (snapshotResponse?.ok) {
@@ -4906,7 +4909,13 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
     }
     if (scheduleResponse?.ok) setBackupSchedule((await scheduleResponse.json() as { schedule: LocalBackupSchedule }).schedule);
     if (saverResponse?.ok) setSaving((await saverResponse.json() as { saver: SaverState }).saver.enabled);
+    let nextKept: KeptData | null = null;
+    if (keptResponse?.ok) {
+      try { nextKept = parseKeptResponse(await keptResponse.json()); } catch { nextKept = null; }
+    }
+    setKeptData(nextKept);
     setHealthRefresh((current) => current + 1);
+    return nextKept;
   };
   const [loaded, setLoaded] = useState(false);
   useEffect(() => { void refresh().finally(() => setLoaded(true)); }, []);
@@ -5217,6 +5226,49 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
       await new Promise((resolvePromise) => window.setTimeout(resolvePromise, 700));
     }
   };
+  /** Swap the kept pre-restore data back in; pressing again swaps back, so no confirmation is needed. */
+  const undoKept = async () => {
+    if (busy || r2Busy !== null) return;
+    const usingAgain = keptData?.undone === true;
+    setBusyAction(usingAgain ? t('console.keptUseAgain') : t('console.keptUndo'));
+    setOperationProgress(null); setMixedProfile(null);
+    try {
+      const response = await apiFetch('/api/v1/backups/kept/restore', { method: 'POST', credentials: 'same-origin', headers: { 'x-csrf-token': csrfToken } });
+      const payload = await response.json().catch(() => null) as { jobId?: string; error?: { message?: string } } | null;
+      if (!response.ok || !payload?.jobId) {
+        if (response.status === 404) void refresh().catch(() => undefined);
+        failed(fail.body(payload, t('console.keptUndoFailed')));
+        return;
+      }
+      setRunningJobId(payload.jobId);
+      await waitForOperation(payload.jobId, (job) => setOperationProgress({ percent: job.progress, step: jobStep(job) }));
+      const nextKept = await refresh();
+      if (usingAgain) announceRestoreDone(nextKept); else done(t('console.keptUndoDone'));
+    } catch (error: unknown) {
+      if (error instanceof StoppedError) { done(t('console.restoreStopped')); await refresh(); }
+      else if (error instanceof RollbackFailedError) { setMixedProfile(t(saving ? 'console.restoreStoppedPartwaySaver' : 'console.restoreStoppedPartway')); await refresh(); }
+      else failed(error instanceof Error ? error.message : t('console.keptUndoFailed'));
+    } finally { setBusyAction(null); setOperationProgress(null); setRunningJobId(null); }
+  };
+  const undoKeptRef = useRef(undoKept);
+  undoKeptRef.current = undoKept;
+  const announceRestoreDone = (nextKept: KeptData | null) => {
+    const notice = restoreDoneNotice(t, nextKept);
+    if (notice.actionLabel) {
+      toast({ title: notice.title, tone: 'success', duration: 8000, action: { label: notice.actionLabel, onSelect: () => void undoKeptRef.current() } });
+    } else {
+      done(notice.title);
+    }
+  };
+  const deleteKept = async () => {
+    setBusyAction(t('common.delete'));
+    try {
+      const response = await apiFetch('/api/v1/backups/kept', { method: 'DELETE', credentials: 'same-origin', headers: { 'x-csrf-token': csrfToken } });
+      if (!response.ok) { failed(fail.body(await response.json().catch(() => null), t('console.keptDeleteFailed'))); return; }
+      setKeptData(null);
+      await refresh();
+    } catch { failed(t('console.keptDeleteFailed')); } finally { setBusyAction(null); setDeleteKeptOpen(false); }
+  };
   const previewBackup = async (backup: BackupManifest) => {
     setBusyAction(t('console.restore'));
     try {
@@ -5346,8 +5398,8 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
       setUploading(false);
       await waitForOperation(jobId, (job) => { if (uploadError === null) setOperationProgress({ percent: job.progress, step: jobStep(job) }); });
       if (uploadError) throw uploadError;
-      await refresh();
-      done(t('console.restoreDone'));
+      const nextKept = await refresh();
+      announceRestoreDone(nextKept);
     } catch (error: unknown) {
       if (error instanceof StoppedError) { done(t('console.restoreStopped')); await refresh(); }
       else if (error instanceof RollbackFailedError) { setMixedProfile(t('console.restoreStoppedPartwaySaver')); await refresh(); }
@@ -5379,9 +5431,9 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
       if (!response.ok || !payload.jobId) { failed(fail.body(payload, t('console.backupRestoreFailed'))); return; }
       setRunningJobId(payload.jobId);
       await waitForOperation(payload.jobId, (job) => setOperationProgress({ percent: job.progress, step: jobStep(job) }));
-      await refresh();
+      const nextKept = await refresh();
       if (fromTermux) { setTermuxUpload(null); done(t('console.termuxRestored', { name: t('console.termuxKeptName') })); }
-      else done(t('console.restoreDone'));
+      else announceRestoreDone(nextKept);
     } catch (error: unknown) {
       // A stopped restore is put back by the server before it reports, so a
       // stop is a result to glance at. Only a stop that could not be put back
@@ -5831,8 +5883,8 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
       if (!response.ok || !payload.jobId) { failed(fail.body(payload, t('console.backupRestoreFailed'))); return; }
       setRunningJobId(payload.jobId);
       await waitForOperation(payload.jobId, (job) => setOperationProgress({ percent: job.progress, step: jobStep(job) }));
-      await refresh();
-      done(t('console.restoreDone'));
+      const nextKept = await refresh();
+      announceRestoreDone(nextKept);
     } catch (error: unknown) {
       if (error instanceof StoppedError) { done(t('console.restoreStopped')); await refresh(); }
       else if (error instanceof RollbackFailedError) { setMixedProfile(t('console.restoreStoppedPartwaySaver')); await refresh(); }
@@ -6096,6 +6148,12 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
           </>}
         </div>
         {busyAction ? <OperationProgress t={t} label={busyAction} progress={operationProgress} canStop={uploading || runningJobId !== null} stopping={stopping} onStop={() => void stopOperation()} warning={uploading && !uploadingFromApp ? t('console.uploadKeepTabOpen') : uploading && importOpenSlow ? t('console.importOpenSlow') : null} note={uploading && uploadingFromApp && !importOpenSlow ? t('console.uploadFromApp') : null} /> : null}
+        <KeptDataRow
+          view={selectKeptDataView(keptData, { t, locale })}
+          disabled={busy || r2Busy !== null}
+          onUndo={() => void undoKept()}
+          onDelete={() => setDeleteKeptOpen(true)}
+        />
         <DataTable
           rows={kindFilter === 'all' ? backups : backups.filter((backup) => backupKind(backup) === kindFilter)}
           columns={backupColumns}
@@ -6348,6 +6406,15 @@ function DataPage({ t, locale, fail, catalog, csrfToken, profiles, activeProfile
       confirmLabel={t('common.delete')}
       cancelLabel={t('common.cancel')}
       onConfirm={deleteBackup}
+    />
+    <ConfirmDialog
+      open={deleteKeptOpen}
+      onOpenChange={setDeleteKeptOpen}
+      title={t('console.keptDeleteTitle')}
+      description={t('console.keptDeleteBody')}
+      confirmLabel={t('common.delete')}
+      cancelLabel={t('common.cancel')}
+      onConfirm={deleteKept}
     />
     <TermuxStepsDialog t={t} locale={locale} open={termuxStepsOpen} onOpenChange={setTermuxStepsOpen} onPick={() => { setTermuxStepsOpen(false); void importFromPhone('termux'); }} />
     <RestoreDialog t={t} catalog={catalog} name={streaming ? streaming.file.name : restorePoint ? t('console.restorePointName', { when: new Date(restorePoint.createdAt).toLocaleString() }) : selectedBackup ? displayName(selectedBackup) : null} safety={saving ? t('console.restoreSafetySaver') : null} preview={selectedPreview} mode={restoreMode} onModeChange={setRestoreMode} anyway={restoreAnyway} onAnywayChange={setRestoreAnyway} trim={restoreTrim} onTrimChange={setRestoreTrim} discard={selectedBackup && justUploaded === selectedBackup.id ? { checked: discardUpload, onChange: setDiscardUpload, sizeBytes: selectedBackup.sizeBytes } : null} onClose={closeRestore} onRestore={restoreSelected} />
