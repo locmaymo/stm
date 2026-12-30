@@ -75,9 +75,37 @@ export function capacityOf(estimate: RestoreEstimate, headroom: Headroom): Resto
   };
 }
 
-type RestoreSource = Parameters<BackupStore['estimate']>[1];
+export type RestoreSource = Parameters<BackupStore['estimate']>[1];
 /** How room is measured; tests hand in a machine of the size they need. */
 type Measure = (path: string) => Promise<Headroom>;
+
+/**
+ * Whether there is enough disk room beside the profile to stage a restore
+ * before swapping it in.
+ *
+ * Unlike saver mode's estimate, nothing of the current profile is freed until
+ * the exchange, so the whole incoming size plus the reserve must fit on the
+ * disk holding the profile. When space is short and kept data from an earlier
+ * replace is still taking room, dropping that kept data is tried once before
+ * falling back to writing in place.
+ */
+export async function roomBeside(
+  backups: BackupStore,
+  profile: Profile,
+  source: RestoreSource,
+  mode: RestoreMode,
+  measure: (path: string) => Promise<number | null> = diskSpace,
+): Promise<boolean> {
+  const { incomingBytes } = await backups.estimate(profile, source, mode);
+  const needed = incomingBytes + RESTORE_RESERVE_BYTES;
+  let free = await measure(profile.dataPath);
+  if (free === null || needed <= free) return true;
+  if (await backups.kept(profile) && await backups.dropKept(profile)) {
+    free = await measure(profile.dataPath);
+    if (free === null || needed <= free) return true;
+  }
+  return false;
+}
 
 /** The capacity answer for both modes, for a dialog that lets the reader choose. */
 export async function capacityFor(backups: BackupStore, profile: Profile, source: RestoreSource, measure: Measure = measureHeadroom): Promise<Record<RestoreMode, RestoreCapacity>> {

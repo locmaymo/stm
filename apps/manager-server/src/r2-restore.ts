@@ -2,7 +2,7 @@ import { Readable } from 'node:stream';
 import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { logEvent, type BackupManifest, type LogEvent, type LogSink, type Profile, type R2SnapshotSummary, type RestoreMode, type RestorePreview, type TransferProgress } from '../../../packages/contracts/src/index.js';
-import { BackupStore, type ImportEntry, type RestoreFile } from '../../../packages/backup/src/index.js';
+import { BackupStore, type ImportEntry, type RestoreFile, type RestoreOptions } from '../../../packages/backup/src/index.js';
 import { R2Manager } from '../../../packages/r2/src/index.js';
 import type { HashedFile, R2Snapshot } from '../../../packages/r2/src/sync.js';
 import { ioConcurrency } from '../../../packages/platform/src/index.js';
@@ -92,6 +92,8 @@ export interface RestoreSnapshotOptions {
   readonly logger?: LogSink;
   /** Leave the junk out; see `isJunk`. */
   readonly trim?: boolean;
+  /** Write beside the profile and exchange in one step; see `RestoreOptions.swap`. */
+  readonly swap?: RestoreOptions['swap'];
   /** Called between files; saver mode's memory guard. */
   readonly checkpoint?: () => Promise<void>;
   /** Called once old files are gone and before writing; see `roomCheck`. */
@@ -145,6 +147,7 @@ export async function restoreSnapshotInPlace(options: RestoreSnapshotOptions): P
     open,
     ...(options.force ? { force: true } : {}),
     ...(options.trim ? { trim: true } : {}),
+    ...(options.swap ? { swap: options.swap } : {}),
     ...(options.checkpoint ? { checkpoint: options.checkpoint } : {}),
     ...(options.recheck ? { recheck: options.recheck } : {}),
     ...(signal ? { signal } : {}),
