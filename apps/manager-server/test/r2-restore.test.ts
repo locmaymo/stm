@@ -8,8 +8,8 @@ import { getPlatformPaths } from '../../../packages/platform/src/index.js';
 import { BackupStore } from '../../../packages/backup/src/index.js';
 import { R2Manager } from '../../../packages/r2/src/index.js';
 import { CHUNK_BYTES, encodeBlob, encodeSnapshot, blobKey, snapshotKey, type R2Snapshot } from '../../../packages/r2/src/sync.js';
-import { REMOTE_NAME_SLUG, type Profile } from '../../../packages/contracts/src/index.js';
-import { fetchSnapshotToLibrary, recoverProfileFromR2, restoreSnapshotInPlace } from '../src/r2-restore.js';
+import { REMOTE_NAME_SLUG, type OtherDevice, type Profile, type R2SnapshotSummary } from '../../../packages/contracts/src/index.js';
+import { fetchSnapshotToLibrary, filterDeviceFiles, recoverProfileFromR2, restoreSnapshotInPlace } from '../src/r2-restore.js';
 import { syncProfileToR2 } from '../src/r2-scheduler.js';
 
 /** An in-memory bucket that answers the parts of S3 this manager speaks. */
@@ -329,4 +329,84 @@ test('a legacy snapshot without contents lists and restores cleanly', async () =
   await rm(dataRoot, { recursive: true, force: true });
   await backups.restore(profile, archivePath, { mode: 'replace' });
   assert.equal(await readFile(join(dataRoot, 'settings.json'), 'utf8'), '{"theme":"classic"}');
+});
+
+test('filterDeviceFiles excludes config.yaml and puts Windows-forbidden and case-colliding names into unheld', () => {
+  const entry = (name: string) => ({ name, sizeBytes: 10, mtimeMs: 1000, chunks: [] });
+  const input = [
+    entry('config.yaml'),
+    entry('config.yml'),
+    entry('default-user/settings.json'),
+    entry('default-user/chats/con.txt'),
+    entry('default-user/chats/bad:name.jsonl'),
+    entry('default-user/chats/trail '),
+    entry('default-user/characters/Alice.png'),
+    entry('default-user/characters/alice.png'),
+  ];
+
+  const onWindows = filterDeviceFiles(input, { platform: 'win32' });
+  assert.deepEqual(
+    onWindows.files.map((file) => file.name),
+    ['default-user/characters/Alice.png', 'default-user/settings.json'],
+    'config files are dropped and Alice.png wins deterministically by code-unit order',
+  );
+  assert.deepEqual(
+    onWindows.unheld,
+    ['default-user/characters/alice.png', 'default-user/chats/bad:name.jsonl', 'default-user/chats/con.txt', 'default-user/chats/trail '],
+    'unholdable names go to unheld; config.yaml does not',
+  );
+
+  const onLinux = filterDeviceFiles(input, { platform: 'linux' });
+  assert.equal(onLinux.unheld.length, 0);
+  assert.equal(onLinux.files.some((file) => file.name === 'config.yaml' || file.name === 'config.yml'), false);
+  assert.equal(onLinux.files.length, 6);
+});
+
+test('recoverProfileFromR2 picks the recovery point from newestForRecovery(profile.id) and records tookDevice', async () => {
+  const source = await createWorld({ profileId: 'other-profile' });
+  await writeFile(join(source.dataRoot, 'settings.json'), '{"from":"other"}', 'utf8');
+  await writeFile(join(source.profile.configPath), 'port: 9999\n', 'utf8');
+  await syncProfileToR2({ profile: source.profile, backups: source.backups, r2: source.r2, tier: 'cold' });
+  const [otherPoint] = await source.r2.listSnapshots('other-profile');
+  assert.ok(otherPoint);
+
+  const target = await createWorld({ objects: source.objects, profileId: 'this-profile' });
+  await rm(target.dataRoot, { recursive: true, force: true });
+  await writeFile(join(target.profile.configPath), 'port: 8000\n', 'utf8');
+  const otherDevice: OtherDevice = {
+    id: 'dev-other',
+    label: 'Laptop',
+    at: otherPoint.createdAt,
+    profileId: otherPoint.profileId,
+    snapshotId: otherPoint.id,
+    sillyTavernVersion: '1.13.4',
+    fileCount: otherPoint.fileCount ?? 0,
+    relation: 'newer',
+  };
+
+  let recoveryExcept: string | undefined;
+  (target.r2 as unknown as { newestForRecovery: (except?: string) => Promise<R2SnapshotSummary | null> }).newestForRecovery = async (except) => {
+    recoveryExcept = except;
+    return otherPoint;
+  };
+  target.r2.devices = async () => ({
+    thisDevice: { id: 'dev-this', label: 'Desktop' },
+    others: [otherDevice],
+    ahead: otherDevice,
+    checkedAt: otherPoint.createdAt,
+  });
+  const took: Array<{ deviceId: string; snapshotId: string; unheld: readonly string[] }> = [];
+  target.r2.tookDevice = async (device, snapshot, unheld = []) => {
+    took.push({ deviceId: device.id, snapshotId: snapshot.id, unheld });
+  };
+
+  const recovered = await recoverProfileFromR2({
+    profile: target.profile, r2: target.r2, backups: target.backups, inPlace: true,
+    restore: () => { throw new Error('inPlace should not call archive restore'); },
+  });
+  assert.ok(recovered);
+  assert.equal(recoveryExcept, 'this-profile');
+  assert.equal(await readFile(join(target.dataRoot, 'settings.json'), 'utf8'), '{"from":"other"}');
+  assert.equal(await readFile(join(target.profile.configPath), 'utf8'), 'port: 8000\n', 'config.yaml stays local');
+  assert.deepEqual(took, [{ deviceId: 'dev-other', snapshotId: otherPoint.id, unheld: [] }]);
 });

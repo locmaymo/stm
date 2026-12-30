@@ -1016,6 +1016,8 @@
     "upload_busy": "Too many uploads are open at once. Finish or cancel one first.",
     "r2_in_use": "Another of your machines signed in with this Cloudflare account, so this one is no longer allowed to use it. Sign in to Cloudflare again here to take the account back.",
     "r2_not_connected_account": "Only a bucket connected by signing in to Cloudflare has an owner to take over.",
+    "other_devices": "Other devices are still using this storage. Disconnect them first to delete the backups.",
+    "device_unknown": "That device is no longer in this storage.",
     "unsafe_archive": "That ZIP contains entries that would write outside the profile, so it was refused.",
     "unsupported_archive": "That ZIP uses a format the manager cannot read.",
     "upload_already_started": "That upload has already started.",
@@ -1295,6 +1297,9 @@
       "watchFailed": "Storage could not be asked whether another device is in use: {reason}",
       "behindWhileRunning": "Your device {label} has newer data from before SillyTavern started here; this device carries on with what it has and takes that in when SillyTavern next starts",
       "released": "This device is no longer the one in use; another device can start on the shared data by itself"
+    },
+    "device": {
+      "taking": "Bringing over the data from {name}"
     },
     "extensions": {
       "adopted": "{name} was installed for all users; it now lives in this profile, so it is backed up and goes to your other devices",

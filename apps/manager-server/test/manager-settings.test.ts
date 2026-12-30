@@ -340,52 +340,48 @@ test('a machine put back together installs the release it was running', async ()
   assert.equal(releaseToInstall('../../etc/passwd'), 'latest');
 });
 
-test('the machine being offered survives this one writing its own settings', async () => {
-  /*
-   * One bucket describes one machine, so a machine that takes the bucket
-   * writes its own settings over whatever was there. That is right - it is the
-   * machine now - and it was quietly destroying the thing the console was in
-   * the middle of offering.
-   *
-   * The window was one scheduler tick. Sign in on a machine that is already
-   * set up, wait about a minute, and the card still said "this account holds
-   * the setup of <the old machine>" while the record behind it had become this
-   * machine's own - so pressing Restore everything restored this machine onto
-   * itself, and the log named the wrong machine while doing it. Seen against a
-   * live account before it was written down here.
-   */
+test('a new machine keeps its pending settings offer after uploading data, while an upgraded machine is never offered', async () => {
   const bucket = sharedBucket();
   const laptop = await machine(bucket.fetchImpl, 'laptop');
   await laptop.store.saveAdminPassword(hashPassword('console password'));
   await laptop.backups.setSchedule({ intervalMinutes: 180 });
   assert.equal(await saveManagerSettings(laptop), true);
+  const laptopRecord = await laptop.r2.loadManagerSettings();
+  assert.ok(laptopRecord);
 
+  // New machine sees laptop's settings offer on first check (while neverUploaded is true).
   const desktop = await machine(bucket.fetchImpl, 'desktop');
   await desktop.store.saveAdminPassword(hashPassword('a different password'));
   await desktop.backups.setSchedule({ intervalMinutes: 15 });
-  assert.equal((await managerSettingsOffer(desktop)).label, 'laptop');
+  desktop.r2.loadManagerSettings = async () => laptopRecord;
+  const firstOffer = await managerSettingsOffer(desktop);
+  assert.equal(firstOffer.available, true);
+  assert.equal(firstOffer.label, 'laptop');
 
-  // The scheduler, a minute after signing in.
-  assert.equal(await saveManagerSettings(desktop), true);
+  // Even after this new machine uploads its own profile data immediately
+  // (neverUploaded becomes false), the unanswered offer stays pending.
+  desktop.r2.neverUploaded = async () => false;
+  const afterDataUpload = await managerSettingsOffer(desktop);
+  assert.equal(afterDataUpload.available, true);
+  assert.equal(afterDataUpload.label, 'laptop');
 
-  // The current record is this machine's now, and the laptop is still the
-  // machine the console is offering to bring back.
-  assert.equal((await desktop.r2.loadManagerSettings())?.label, 'desktop');
-  const offer = await managerSettingsOffer(desktop);
-  assert.equal(offer.available, true);
-  assert.equal(offer.label, 'laptop');
-  assert.equal(offer.mine, false);
-
-  // And restoring it restores the laptop, not this machine onto itself.
+  // Restoring it applies laptop's settings and clears the pending offer.
   const record = await foreignManagerSettings(desktop);
   assert.equal(record?.label, 'laptop');
   await applyManagerSettings(desktop, record!, { passwords: true, schedules: true, ports: { manager: 7860, access: 8001 } });
   const state = await desktop.store.getPersisted();
   assert.ok(state.adminPasswordHash && verifyPassword('console password', state.adminPasswordHash));
   assert.equal((await desktop.backups.getSchedule()).intervalMinutes, 180);
-
-  // Answered, so it stops being offered.
   assert.equal((await managerSettingsOffer(desktop)).available, false);
+
+  // An upgraded machine that already uploaded to this storage before upgrading
+  // (neverUploaded === false and no pending offer) is never offered settings.
+  const upgraded = await machine(bucket.fetchImpl, 'upgraded');
+  let storageReads = 0;
+  upgraded.r2.neverUploaded = async () => false;
+  upgraded.r2.loadManagerSettings = async () => { storageReads += 1; return laptopRecord; };
+  assert.equal((await managerSettingsOffer(upgraded)).available, false);
+  assert.equal(storageReads, 0);
 });
 
 test('the offer a console polls for is read again when the connection changes, and not before a minute otherwise', async () => {

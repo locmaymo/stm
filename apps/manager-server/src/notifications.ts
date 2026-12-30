@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import en from '../../../packages/ui/locales/en.json' with { type: 'json' };
 import vi from '../../../packages/ui/locales/vi.json' with { type: 'json' };
-import { interpolate, isLogEvent, machineName, NOTIFICATION_KINDS, type BackupHealth, type Job, type LogLine, type ManagerNotification, type MessageParams, type NotificationKind, type NotificationLevel, type NotificationList, type NotificationSummary } from '../../../packages/contracts/src/index.js';
+import { interpolate, isLogEvent, NOTIFICATION_KINDS, type BackupHealth, type Job, type LogLine, type ManagerNotification, type MessageParams, type NotificationKind, type NotificationLevel, type NotificationList, type NotificationSummary } from '../../../packages/contracts/src/index.js';
 import type { PlatformPaths } from '../../../packages/platform/src/index.js';
 
 const STATE_FILE = 'notifications.json';
@@ -329,11 +329,6 @@ export class NotificationRules {
           else say('sillytavernCrashed', 'error', { params: { detail: String(params.detail ?? '') }, dedupeKey: 'sillytavernCrashed', dedupeMs: 10 * 60 * 1000 });
         });
         break;
-      case 'sync.handedOver':
-        // Stopped on purpose, for the owner's other device: said as a pause,
-        // with that device's name, so it is not taken for a crash.
-        say('sillytavernPaused', 'info', { params: { device: machineName(String(params.label ?? '')) }, dedupeKey: 'sillytavernPaused', dedupeMs: 10 * 60 * 1000 });
-        break;
       case 'installer.ready':
         say('installFinished', 'success');
         break;
@@ -351,9 +346,6 @@ export class NotificationRules {
         break;
       case 'r2.cloudSignedOut':
         say('cloudSignedOut', 'error', { dedupeKey: 'cloudSignedOut', dedupeMs: 24 * HOUR });
-        break;
-      case 'r2.displaced':
-        say('bucketTaken', 'warning', { dedupeKey: 'bucketTaken', dedupeMs: HOUR });
         break;
       case 'cloudflared.exited':
         // It usually comes straight back. Somebody is told only when it has not.

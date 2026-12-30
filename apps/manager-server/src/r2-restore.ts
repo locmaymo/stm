@@ -1,12 +1,97 @@
 import { Readable } from 'node:stream';
 import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { logEvent, type BackupManifest, type LogEvent, type LogSink, type Profile, type R2SnapshotSummary, type RestoreMode, type RestorePreview, type TransferProgress } from '../../../packages/contracts/src/index.js';
-import { BackupStore, type ImportEntry, type RestoreFile, type RestoreOptions } from '../../../packages/backup/src/index.js';
+import { logEvent, type BackupManifest, type LogEvent, type LogSink, type OtherDevice, type Profile, type R2SnapshotSummary, type RestoreMode, type RestorePreview, type TransferProgress } from '../../../packages/contracts/src/index.js';
+import { BackupStore, isConfigName, normalizeSeparators, type ImportEntry, type RestoreFile, type RestoreOptions } from '../../../packages/backup/src/index.js';
 import { R2Manager } from '../../../packages/r2/src/index.js';
 import type { HashedFile, R2Snapshot } from '../../../packages/r2/src/sync.js';
 import { ioConcurrency } from '../../../packages/platform/src/index.js';
 import { decideTrim, megabytes, memoryGuard, roomCheck } from './headroom.js';
+
+/** Names Windows keeps for devices, with or without an extension. */
+const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/iu;
+// eslint-disable-next-line no-control-regex
+const WINDOWS_FORBIDDEN = /[<>:"|?*\\\u0000-\u001f]/u;
+
+/** Code-unit order so case-collision decisions agree across devices and locales. */
+function byCodeUnit(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+/** Whether a snapshot entry name cannot be stored on this platform's filesystem. */
+function isUnholdableName(name: string, windowsNames: boolean): boolean {
+  const segments = name.split('/');
+  if (name === '' || name.includes('\u0000') || segments.some((segment) => segment === '' || segment === '.' || segment === '..')) return true;
+  if (!windowsNames) return false;
+  if (/^[A-Za-z]:/u.test(name)) return true;
+  return segments.some((segment) => WINDOWS_FORBIDDEN.test(segment) || WINDOWS_RESERVED.test(segment) || /[. ]$/u.test(segment));
+}
+
+/**
+ * Filter another device's snapshot files for restoring onto this device.
+ *
+ * `config.yaml`/`config.yml` belong to each device (port and local runtime
+ * defaults) and are never brought over. Files this filesystem cannot hold
+ * (Windows-forbidden names, or case-only collisions on case-insensitive
+ * filesystems) are skipped and returned in `unheld` so `tookDevice` carries
+ * them forward instead of breaking the restore or deleting them for other devices.
+ */
+export function filterDeviceFiles(
+  files: readonly HashedFile[],
+  options: { readonly platform?: NodeJS.Platform } = {},
+): { readonly files: HashedFile[]; readonly unheld: string[] } {
+  const platform = options.platform ?? process.platform;
+  const windowsNames = platform === 'win32';
+  const caseInsensitive = platform === 'win32' || platform === 'darwin';
+  const sorted = [...files].sort((left, right) => byCodeUnit(left.name, right.name));
+  const kept: HashedFile[] = [];
+  const unheld: string[] = [];
+  const seen = new Set<string>();
+  for (const file of sorted) {
+    const normalized = normalizeSeparators(file.name);
+    if (isConfigName(normalized)) continue;
+    if (isUnholdableName(normalized, windowsNames)) {
+      unheld.push(file.name);
+      continue;
+    }
+    const folded = caseInsensitive ? normalized.toLowerCase() : normalized;
+    if (seen.has(folded)) {
+      unheld.push(file.name);
+      continue;
+    }
+    seen.add(folded);
+    kept.push(file);
+  }
+  return { files: kept, unheld };
+}
+
+type R2WithRecovery = R2Manager & {
+  newestForRecovery?: (exceptProfileId?: string) => Promise<R2SnapshotSummary | null>;
+};
+
+/**
+ * Pick the newest recovery point from another profile in storage.
+ *
+ * Uses `r2.newestForRecovery(exceptProfileId)` when present; falls back to
+ * scanning `listSnapshots()` while the r2 package is still being updated.
+ */
+export async function findRecoveryPoint(r2: R2Manager, exceptProfileId?: string): Promise<R2SnapshotSummary | null> {
+  const candidate = r2 as R2WithRecovery;
+  if (typeof candidate.newestForRecovery === 'function') {
+    return await candidate.newestForRecovery(exceptProfileId);
+  }
+  const listed = await r2.listSnapshots();
+  return listed.find((point) => !exceptProfileId || point.profileId !== exceptProfileId) ?? null;
+}
+
+/** Find the other device whose current recovery point matches `(profileId, snapshotId)`. */
+export async function findDeviceForSnapshot(r2: R2Manager, profileId: string, snapshotId: string, options: { readonly refreshIfUnchecked?: boolean } = {}): Promise<OtherDevice | null> {
+  let status = await r2.devices().catch(() => null);
+  if (options.refreshIfUnchecked && (!status || status.checkedAt === null)) {
+    status = await r2.devices({ atMostEvery: 0 }).catch(() => null) ?? status;
+  }
+  return status?.others.find((device) => device.profileId === profileId && device.snapshotId === snapshotId) ?? null;
+}
 
 /**
  * How large a file may be and still be fetched ahead of when it is needed.
@@ -309,12 +394,10 @@ export async function recoverProfileFromR2(options: RecoverProfileOptions): Prom
   const { profile, r2, backups, logger } = options;
   const startedEmpty = await isProfileEmpty(profile);
   if (!options.force && !startedEmpty) return null;
-  let candidates: readonly R2SnapshotSummary[];
+  let preferred: R2SnapshotSummary | null;
   try {
-    // Every profile in the bucket, not this one: the identifier this machine
-    // just made for itself has never been written to the bucket, so asking for
-    // its own points would always come back empty.
-    candidates = await r2.listSnapshots();
+    // Pick the newest recovery point from another profile via newestForRecovery.
+    preferred = await findRecoveryPoint(r2, profile.id);
   } catch (error: unknown) {
     // A bucket that cannot be reached on the way up is not a reason to refuse
     // to start. The profile is empty either way, and the reader can restore by
@@ -322,40 +405,39 @@ export async function recoverProfileFromR2(options: RecoverProfileOptions): Prom
     logger?.(logEvent('r2.recoveryUnavailable', `[r2] the bucket could not be checked for a recovery point: ${error instanceof Error ? error.message : 'unknown error'}`, { reason: error instanceof Error ? error.message : 'unknown error' }));
     return null;
   }
-  if (candidates.length === 0) return null;
+  if (!preferred) return null;
   /*
-   * Newest first, and down the list until one comes back.
-   *
-   * A recovery point is an index naming chunks, and the two are written
-   * separately. A run killed between them - or one whose uploads were refused
-   * partway, which is what a bucket two machines were arguing over produces -
-   * leaves an index pointing at chunks that are not there, and reading it
-   * fails with a flat 404 on the first one missing. That was the end of it:
-   * the newest point was the only one tried, so a machine with six good
-   * recovery points behind one broken one came back with nothing, said one
-   * line about it in the log, and started SillyTavern on an empty profile.
-   *
-   * Older is a worse answer than newest and an enormously better answer than
-   * nothing, so each is tried in turn and the one that works is named in the
-   * log - the reader can see they are a few minutes behind rather than
-   * wondering why their chats are gone.
+   * Try the chosen point first, and fall back to older points only if it fails
+   * to read back (for example, a snapshot written before all chunks arrived).
    */
+  const candidates: R2SnapshotSummary[] = [preferred];
+  let expanded = false;
   const failures: string[] = [];
-  for (const candidate of candidates) {
+  for (let index = 0; index < candidates.length; index += 1) {
+    const candidate = candidates[index]!;
     logger?.(logEvent('r2.recovering', `[r2] this profile is empty and the bucket holds a recovery point from ${candidate.createdAt}; bringing it back`, { createdAt: candidate.createdAt }));
     try {
+      const sourceDevice = await findDeviceForSnapshot(r2, candidate.profileId, candidate.id, { refreshIfUnchecked: true });
       let recovered: Omit<RecoveredProfile, 'point'>;
+      let originalSnapshot: R2Snapshot | null = null;
+      let unheld: string[] = [];
       if (options.inPlace) {
-        const snapshot = await r2.readSnapshot(candidate.profileId, candidate.id);
+        originalSnapshot = await r2.readSnapshot(candidate.profileId, candidate.id);
+        let targetSnapshot = originalSnapshot;
+        if (sourceDevice) {
+          const filtered = filterDeviceFiles(originalSnapshot.files);
+          targetSnapshot = { ...originalSnapshot, files: filtered.files };
+          unheld = filtered.unheld;
+        }
         // Nobody is here to be asked, so the fit is decided for them: whole if
         // it fits, without its junk if only that does, and otherwise not - a
         // restore larger than the machine takes the machine down with it.
-        const files = snapshot.files.map((file) => ({ name: file.name, sizeBytes: file.sizeBytes }));
+        const files = targetSnapshot.files.map((file) => ({ name: file.name, sizeBytes: file.sizeBytes }));
         const fit = await decideTrim(backups, profile, { files }, 'replace');
         if (!fit) throw new Error('it is larger than this machine has room for, even without the files SillyTavern can do without');
         if (fit.trim) logger?.(logEvent('r2.recoveryTrimmed', `[r2] leaving out ${megabytes(fit.capacity?.junkBytes ?? 0)} SillyTavern can do without, so the recovery point fits on this machine`, { size: megabytes(fit.capacity?.junkBytes ?? 0) }));
         const preview = await restoreSnapshotInPlace({
-          profile, r2, backups, snapshot, mode: 'replace', force: true,
+          profile, r2, backups, snapshot: targetSnapshot, mode: 'replace', force: true,
           ...(fit.trim ? { trim: true } : {}),
           ...(backups.saving ? { checkpoint: memoryGuard(profile.dataPath), recheck: roomCheck(profile.dataPath) } : {}),
           ...(logger ? { logger } : {}),
@@ -364,6 +446,10 @@ export async function recoverProfileFromR2(options: RecoverProfileOptions): Prom
         });
         recovered = { manifest: null, fileCount: preview.fileCount, sizeBytes: preview.totalBytes };
       } else {
+        if (sourceDevice) {
+          originalSnapshot = await r2.readSnapshot(candidate.profileId, candidate.id);
+          unheld = filterDeviceFiles(originalSnapshot.files).unheld;
+        }
         const { manifest } = await fetchSnapshotToLibrary({
           profile, r2, backups,
           snapshotId: candidate.id,
@@ -376,6 +462,9 @@ export async function recoverProfileFromR2(options: RecoverProfileOptions): Prom
         if (!archivePath) throw new Error('the fetched recovery point could not be found in the backup library');
         await options.restore(archivePath);
         recovered = { manifest, fileCount: manifest.fileCount, sizeBytes: manifest.sizeBytes };
+      }
+      if (sourceDevice && originalSnapshot) {
+        await r2.tookDevice(sourceDevice, originalSnapshot, unheld);
       }
       /*
        * The usage history comes back with it, where there is one.
@@ -396,18 +485,18 @@ export async function recoverProfileFromR2(options: RecoverProfileOptions): Prom
       const reason = error instanceof Error ? error.message : 'unknown error';
       failures.push(reason);
       logger?.(logEvent('r2.recoveryPointFailed', `[r2] the recovery point from ${candidate.createdAt} could not be read back (${reason}); trying the one before it`, { createdAt: candidate.createdAt, reason }));
-      // The restore only runs on a point that arrived whole, so nothing has
-      // been written into the profile and the next one starts from the same
-      // empty directory this one did. A forced run was never starting from an
-      // empty directory, so that reasoning does not apply to it.
-      //
-      // Written in place, a point that fails partway has written some of
-      // itself. The directory was empty when this started, so emptying it
-      // again is putting it back, and the next point starts where this did -
-      // or, stopped, the profile is left as empty as it was found.
       if (options.inPlace && startedEmpty) await emptyDirectory(profile.dataPath);
       if (options.signal?.aborted) break;
       if (!options.force && !await isProfileEmpty(profile)) break;
+      if (!expanded) {
+        expanded = true;
+        const listed = await r2.listSnapshots().catch(() => [] as R2SnapshotSummary[]);
+        for (const older of listed) {
+          if (older.profileId === profile.id) continue;
+          if (older.profileId === preferred.profileId && older.id === preferred.id) continue;
+          candidates.push(older);
+        }
+      }
     }
   }
   logger?.(logEvent('r2.recoveryFailed', `[r2] no recovery point in the bucket could be brought back: ${failures[0] ?? 'unknown error'}`, { reason: failures[0] ?? 'unknown error' }));

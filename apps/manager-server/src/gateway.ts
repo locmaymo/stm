@@ -90,8 +90,6 @@ interface GatewayText {
   readonly startingTitle: string;
   readonly stoppedTitle: string;
   readonly stopped: string;
-  readonly pausedTitle: string;
-  readonly paused: string;
   readonly signedOut: string;
   readonly expired: string;
 }
@@ -115,8 +113,6 @@ const TEXT: Readonly<Record<'en' | 'vi', GatewayText>> = {
     startingTitle: 'Starting',
     stoppedTitle: 'Stopped',
     stopped: 'SillyTavern is stopped. Open SillyTavern Manager to start it again. This page loads again by itself once it is running.',
-    pausedTitle: 'Paused',
-    paused: 'SillyTavern is paused here because {device} is using your data. To carry on here, open SillyTavern Manager and press “Use it on this device”. This page loads again by itself once it is running.',
     signedOut: 'You are signed out.',
     expired: 'This sign-in page is no longer current. Here is a fresh one - try again.',
   },
@@ -138,8 +134,6 @@ const TEXT: Readonly<Record<'en' | 'vi', GatewayText>> = {
     startingTitle: 'Đang khởi động',
     stoppedTitle: 'Đã dừng',
     stopped: 'SillyTavern đang dừng. Mở SillyTavern Manager để chạy lại. Trang này sẽ tự tải lại khi SillyTavern chạy.',
-    pausedTitle: 'Tạm dừng',
-    paused: 'SillyTavern đang tạm dừng ở máy này vì {device} đang dùng dữ liệu của bạn. Muốn dùng tiếp ở đây, mở SillyTavern Manager và bấm “Dùng ở máy này”. Trang này sẽ tự tải lại khi SillyTavern chạy.',
     signedOut: 'Bạn đã đăng xuất.',
     expired: 'Trang đăng nhập này không còn hiệu lực. Đây là trang mới - hãy thử lại.',
   },
@@ -205,22 +199,17 @@ export interface AccessGatewayOptions {
   readonly instance?: () => { readonly id: string; readonly ready: boolean } | null;
   /**
    * Why SillyTavern is not answering, asked only when it is not: on its way
-   * up, stopped, or paused because another of the owner's devices is using
-   * the shared data (that device's name). It decides the words a browser gets
-   * in SillyTavern's place. Without it every such answer says it may still be
-   * starting, which is how a pause for another device came to read as a fault.
+   * up or stopped. It decides the words a browser gets in SillyTavern's place.
    */
   readonly whyDown?: () => Promise<GatewayDown>;
 }
 
 export type GatewayDown =
   | { readonly state: 'starting' }
-  | { readonly state: 'stopped' }
-  | { readonly state: 'paused'; readonly device: string };
+  | { readonly state: 'stopped' };
 
 /** What the door says while SillyTavern is not answering, as a heading and a sentence. */
 function downWords(down: GatewayDown, text: GatewayText): { readonly title: string; readonly body: string } {
-  if (down.state === 'paused') return { title: text.pausedTitle, body: text.paused.replace('{device}', () => down.device) };
   if (down.state === 'stopped') return { title: text.stoppedTitle, body: text.stopped };
   return { title: text.startingTitle, body: text.offline };
 }

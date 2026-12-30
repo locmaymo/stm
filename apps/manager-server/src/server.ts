@@ -29,12 +29,11 @@ import { TunnelManager } from '../../../packages/tunnel/src/index.js';
 import { isWaitingProfile, ProfileError, ProfileStore } from '../../../packages/profiles/src/index.js';
 import { ProfileVault } from '../../../packages/profiles/src/vault.js';
 import { BackupError, BackupStore, MAX_ZIP_DIRECTORY_BYTES, type RestoreOptions } from '../../../packages/backup/src/index.js';
-import { CloudflareConnection, GoogleConnection, R2Error, R2Manager, type R2UpdateInput } from '../../../packages/r2/src/index.js';
+import { CloudflareConnection, GoogleConnection, R2Error, R2Manager, type R2Snapshot, type R2UpdateInput } from '../../../packages/r2/src/index.js';
 import { CloudflareApiError, CloudflareOAuthError, CloudflareRateLimitError, DEFAULT_SCOPES, PROXY_WORKER_TARGETS, ProxyWorkerManager, type ProxyWorkerTarget } from '../../../packages/cloudflare/src/index.js';
 import { BackupScheduler, syncProfileToR2 } from './r2-scheduler.js';
 import { backupHealth } from './backup-health.js';
-import { DeviceSync } from './device-sync.js';
-import { fetchSnapshotToLibrary, isProfileEmpty, recoverProfileFromR2, restoreSnapshotInPlace } from './r2-restore.js';
+import { fetchSnapshotToLibrary, filterDeviceFiles, findDeviceForSnapshot, findRecoveryPoint, isProfileEmpty, recoverProfileFromR2, restoreSnapshotInPlace } from './r2-restore.js';
 import { TransferMeter } from './progress.js';
 import { MetricsStore } from './metrics.js';
 import { ActivityMeter } from './activity.js';
@@ -149,19 +148,14 @@ const PROTECTED_PATHS = new Set([
   '/api/v1/tunnel',
   '/api/v1/manager-tunnel',
   '/api/v1/r2',
+  '/api/v1/devices',
 ]);
 
-/**
- * How often a console being read goes and asks the bucket who owns it, and
- * whether it holds another machine's setup.
- *
- * Five minutes was too long: somebody who had just signed in on another
- * machine turned to this one, saw nothing, and reloaded - and the reload
- * found it, because opening a console asks at once. A minute keeps a console
- * left open all day to about a thousand small reads, and a hidden tab asks
- * nothing at all.
- */
-const CLAIM_LOOK_MS = 60 * 1000;
+/** How often a console being read asks storage about other devices, at most. */
+const DEVICES_LOOK_MS = 30 * 1000;
+
+/** How often a console being read checks whether storage holds another machine's settings. */
+const SETTINGS_OFFER_LOOK_MS = 60 * 1000;
 
 /** Nothing to offer; also what is said while this manager is acting on one. */
 const NO_SETTINGS_OFFER: ManagerSettingsOffer = { available: false, label: null, writtenAt: null, mine: false, hasAdminPassword: false, hasAccessPassword: false };
@@ -369,19 +363,6 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
     // hostname is "localhost" on every phone.
     ...(env.STM_DEVICE_NAME?.trim() ? { installationLabel: env.STM_DEVICE_NAME.trim() } : {}),
     logger: (line) => { jobs.append('backup', line); baseLogger(line); },
-    /*
-     * The account has gone to another machine, so what was deployed into it
-     * is no longer ours to remember.
-     *
-     * The two fixed-address Workers live in that account under names that do
-     * not depend on the machine, so the manager that took the account has
-     * deployed over them and they answer at its tunnel now. Keeping the
-     * record here would leave the console handing out an address that reaches
-     * somebody else's machine, and would let a later sign-in from here decide
-     * there was nothing to redeploy. `proxy` is defined below and this only
-     * ever runs long after that.
-     */
-    onSurrender: () => { void proxy?.forget().catch(() => undefined); },
   });
   /*
    * The fixed addresses in front of the tunnels, when there is a Cloudflare
@@ -543,23 +524,19 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
           const started = await startLocalBackup({ profiles, backups, jobs }, { kind: 'scheduled' });
           return 'error' in started ? started : 'unchanged' in started ? { unchanged: true } : { jobId: started.jobId };
         }
-        const started = await startCloudBackup({ profiles, backups, r2, jobs, metrics, saveSettings: () => saveManagerSettings({ store, backups, r2, runtime, tunnel, managerTunnel, gateway, logger }, { force: true }) });
+        const started = await startCloudBackup({ profiles, backups, r2, jobs, metrics, sillyTavernVersion: () => currentSillyTavernVersion(runtime), saveSettings: () => saveManagerSettings({ store, backups, r2, runtime, tunnel, managerTunnel, gateway, logger }, { force: true }) });
         return 'error' in started ? started : { jobId: started.jobId };
       },
       job: (id) => jobs.get(id),
       logs: (after) => jobs.logs(after, null),
     },
     // Which run of SillyTavern a page came from, so one left open across a
-    // catch-up or a restore cannot save its old settings over the new files.
+    // restore cannot save its old settings over the new files.
     // Called once requests arrive, like the tools.
     instance: () => runOf(supervisor.getState()),
-    // Why it is not answering, when it is not, for the words said in its
-    // place: a pause for another of the owner's devices reads as one.
     whyDown: async () => {
       const status = supervisor.getState().status;
-      if (status === 'starting' || status === 'running') return { state: 'starting' };
-      const sync = (await r2.getConfig()).sync ?? null;
-      return sync?.state === 'catching_up' && sync.ahead ? { state: 'paused', device: machineName(sync.ahead.label) } : { state: 'stopped' };
+      return status === 'starting' || status === 'running' ? { state: 'starting' } : { state: 'stopped' };
     },
     // Searching, translating and reading the prompts of a preset, on
     // SillyTavern's own page; see gateway-prompts.ts.
@@ -586,13 +563,12 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
       },
     },
   });
-  // Made after the supervisor it stops, and asked by the supervisor before every start.
-  let deviceSync: DeviceSync | null = null;
   /*
-   * Send what changed on a device that shares its data, a moment from now.
+   * Send what changed on a device that shares storage with other devices, a
+   * moment from now.
    *
    * One timer, moved by each call: several reasons arriving together are one
-   * send. Does nothing on a device that shares with none.
+   * send. Does nothing when no other device uses this storage.
    */
   let pushTimer: NodeJS.Timeout | null = null;
   let pushTarget: { pushNow(): Promise<void> } | null = null;
@@ -610,9 +586,6 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
     profileResolver: (installation) => profiles.getActiveForInstallation(installation.id),
     profileLifecycle: {
       prepare: async (profile, runtimePath) => {
-        // Before anything reads the profile: what another device wrote comes in
-        // first, so SillyTavern never starts on data that has been moved on.
-        await deviceSync?.beforeStart(profile);
         // A profile may still record an older installation removed after an update.
         const installation = await runtime.getInstallation(profile.installationId) ?? await runtime.getActiveInstallation();
         if (installation) {
@@ -739,25 +712,25 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
     logger: (line) => { jobs.append('backup', line); baseLogger(line); },
     saveSettings: () => saveManagerSettings({ store, backups, r2, runtime, tunnel, managerTunnel, gateway, logger: baseLogger }),
     metricsFile: metrics.filePath,
+    sillyTavernVersion: () => currentSillyTavernVersion(runtime),
     // Whether this bucket is still holding out a setup nobody here has
-    // answered; see `waitingOnHandover`.
+    // answered; only delays saving this machine's manager settings.
     handoverPending: async () => {
       const offer = await managerSettingsOffer({ store, backups, r2, runtime, tunnel, managerTunnel, gateway, logger: baseLogger });
       return offer.available ? offer.label : null;
     },
-    sharing: { watch: async () => { await sharing.watch(); }, handOver: async (label) => { await sharing.handOver(label); } },
   });
-  const sharing = new DeviceSync({
-    r2, backups,
-    stateDirectory: paths.state,
-    logger: (line) => { jobs.append('backup', line); baseLogger(line); },
-    isRunning: () => supervisor.getState().status === 'running',
-    stop: () => supervisor.stop('usedElsewhere'),
-    requestPush: () => { void scheduler.pushNow(); },
-  });
-  deviceSync = sharing;
+  /** Move any "for all users" extensions into the profile before sending. */
+  const adoptNow = async (): Promise<void> => {
+    if (backups.isOperationRunning()) return;
+    const current = prepared ?? await profiles.getActive().then((profile) =>
+      profile?.layout === 'data' && !isWaitingProfile(profile) ? { profile, runtimePath: profile.runtimePath } : null,
+    ).catch(() => null);
+    if (!current) return;
+    await adoptSharedExtensions({ runtimePath: current.runtimePath, userRoot: await backups.dataRoot(current.profile), logger }).catch(() => undefined);
+  };
   /*
-   * The last send of a device that shares its data, on the way down.
+   * The last send on the way down when other devices use this storage.
    *
    * SillyTavern is stopped first, so what it writes as it ends is in what is
    * sent. Bounded well inside what a launcher waits before it ends the
@@ -767,26 +740,30 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
   const sendBeforeClosing = async (): Promise<void> => {
     if (pushTimer) clearTimeout(pushTimer);
     pushTimer = null;
-    if (!await r2.syncPlace().catch(() => null)) return;
+    const r2Config = await r2.getConfig().catch(() => null);
+    if (!r2Config?.enabled || !r2Config.configured) return;
+    if (((await r2.devices().catch(() => null))?.others.length ?? 0) === 0) return;
     await supervisor.stop('shutdown').catch(() => undefined);
-    // Sent, then let go of, so the next device opened starts by itself.
-    await Promise.race([(async () => { await scheduler.pushNow(); await sharing.release(); })(), new Promise<void>((done) => { setTimeout(done, CLOSING_PUSH_MS).unref(); })]);
+    await Promise.race([
+      (async () => { await adoptNow(); await scheduler.pushNow(); })(),
+      new Promise<void>((done) => { setTimeout(done, CLOSING_PUSH_MS).unref(); }),
+    ]);
   };
-  // Stopped here on purpose: what changed is sent, and this device lets go, so
-  // the phone or computer picked up next starts without asking to take over.
+  // Stopped here on purpose: send what changed right away when other devices use this storage.
   jobs.onLine((line) => {
-    if (isLogEvent(line) && line.code === 'sillytavern.stoppedRequested') void (async () => { await scheduler.pushNow(); await sharing.release(); })();
+    if (isLogEvent(line) && line.code === 'sillytavern.stoppedRequested') {
+      void (async () => { await adoptNow(); await scheduler.pushNow(); })();
+    }
   });
   pushTarget = scheduler;
   scheduler.start();
-  // Does nothing on a device that shares with none, and nothing when no file moved.
+  // Does nothing when alone on storage, and nothing when no file moved.
   // An extension just installed for all users is moved into the profile first,
   // so it is in what is sent rather than waiting for the next start.
   const changeLook = setInterval(() => {
     if (supervisor.getState().status !== 'running') return;
     void (async () => {
-      const current = prepared;
-      if (current && !backups.isOperationRunning()) await adoptSharedExtensions({ runtimePath: current.runtimePath, userRoot: await backups.dataRoot(current.profile), logger }).catch(() => undefined);
+      await adoptNow();
       await scheduler.pushNow();
     })();
   }, CHANGE_LOOK_MS);
@@ -1082,10 +1059,7 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
     // every time it is opened. Told, the app drops it and loads a fresh one.
     jobs.onLine((line) => {
       if (isLogEvent(line) && (line.code === 'sillytavern.exited' || line.code === 'sillytavern.outOfMemory' || line.code.startsWith('sillytavern.stopped'))) {
-        // Why, when it was for another of the owner's devices: the app says
-        // that as a pause rather than as SillyTavern having gone away.
-        const reason = line.code === 'sillytavern.stoppedUsedElsewhere' ? { reason: 'usedElsewhere' } : {};
-        process.stdout.write(`${APP_EVENT_PREFIX}${JSON.stringify({ type: 'sillytavernStopped', ...reason })}\n`);
+        process.stdout.write(`${APP_EVENT_PREFIX}${JSON.stringify({ type: 'sillytavernStopped' })}\n`);
       }
     });
   }
@@ -1209,7 +1183,6 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
       r2,
       cloudflare,
       google,
-      sharing,
       metrics,
       activity,
       config,
@@ -1238,7 +1211,8 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
         return;
       }
       if (error instanceof R2Error) {
-        sendError(response, error.code === 'r2_not_configured' ? 409 : 400, error.code, error.message);
+        const status = error.code === 'device_unknown' ? 404 : error.code === 'r2_not_configured' ? 409 : 400;
+        sendError(response, status, error.code, error.message);
         return;
       }
       if (error instanceof ConfigError) {
@@ -1353,22 +1327,7 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
     // whoever runs SillyTavern themselves, or opens the console only to look
     // at backups on a machine they do not want a second process on.
     if (persisted.autoStartSillyTavern) {
-      /*
-       * Not when another device of the same person holds the shared data.
-       *
-       * Nobody pressed anything here: the manager came up with the machine, or
-       * with an app left open in the background. Starting would tell the
-       * device that is really in use to stop, in the middle of a chat. The
-       * console says where the data is in use and offers one button instead.
-       */
-      void (async () => {
-        const elsewhere = await deviceSync?.inUseElsewhere() ?? null;
-        if (elsewhere !== null) {
-          logger(logEvent('sync.notStarted', `[sync] SillyTavern was not started with the manager: ${elsewhere} is using this data; start it here to carry on from there`, { label: elsewhere }));
-          return;
-        }
-        await supervisor.start();
-      })().catch((error: unknown) => logger(logEvent('sillytavern.autoStartFailed', `[sillytavern] automatic startup failed: ${error instanceof Error ? error.message : 'unknown error'}`, { reason: error instanceof Error ? error.message : 'unknown error' })));
+      void supervisor.start().catch((error: unknown) => logger(logEvent('sillytavern.autoStartFailed', `[sillytavern] automatic startup failed: ${error instanceof Error ? error.message : 'unknown error'}`, { reason: error instanceof Error ? error.message : 'unknown error' })));
     } else {
       logger(logEvent('sillytavern.autoStartOff', '[sillytavern] not started: starting it with the manager is switched off'));
     }
@@ -1449,7 +1408,6 @@ async function handleRequest(options: {
   readonly r2: R2Manager;
   readonly cloudflare: CloudflareConnection | null;
   readonly google: GoogleConnection | null;
-  readonly sharing: DeviceSync;
   readonly metrics: MetricsStore;
   /** How much the manager itself is used; see `activity.ts`. */
   readonly activity: ActivityMeter;
@@ -1484,7 +1442,7 @@ async function handleRequest(options: {
   readonly onShutdownRequest: (() => void) | undefined;
   readonly onPushRequest: () => void;
 }): Promise<void> {
-  const { request, response, store, sessions, rateLimiter, handoffs, settingsComing, startedAt, publicOrigins, proxiedOrigin, ports, staticRoot, platform, logger, runtime, jobs, supervisor, tunnel, managerTunnel, earlyLink, gateway, profiles, backups, r2, cloudflare, google, sharing, metrics, activity, config, system, releases, online, notifications, push, proxy, publishProxies, budget, saver, diskSpace: measureDisk, readBackupHealth, shutdownToken, autoInstall, onShutdownRequest, onPushRequest } = options;
+  const { request, response, store, sessions, rateLimiter, handoffs, settingsComing, startedAt, publicOrigins, proxiedOrigin, ports, staticRoot, platform, logger, runtime, jobs, supervisor, tunnel, managerTunnel, earlyLink, gateway, profiles, backups, r2, cloudflare, google, metrics, activity, config, system, releases, online, notifications, push, proxy, publishProxies, budget, saver, diskSpace: measureDisk, readBackupHealth, shutdownToken, autoInstall, onShutdownRequest, onPushRequest } = options;
   // Whether the browser's side of this connection is HTTPS, which is not the
   // same question as whether ours is: a hosted console is reached over HTTPS
   // that a proxy terminates before us, and only the proxy's own header says so.
@@ -1872,7 +1830,7 @@ async function handleRequest(options: {
     if (method !== 'GET' && !requireCsrf(context, session.csrfToken)) {
       return;
     }
-    await handleRuntimeRequest(context, store, runtime, jobs, supervisor, tunnel, managerTunnel, gateway, profiles, backups, r2, cloudflare, metrics, activity, config, system, online, proxy, publishProxies, budget, logger, handoffs, saver, sessions, notifications, push, google, sharing, readBackupHealth, measureDisk);
+    await handleRuntimeRequest(context, store, runtime, jobs, supervisor, tunnel, managerTunnel, gateway, profiles, backups, r2, cloudflare, metrics, activity, config, system, online, proxy, publishProxies, budget, logger, handoffs, saver, sessions, notifications, push, google, readBackupHealth, measureDisk);
     return;
   }
 
@@ -1994,6 +1952,7 @@ async function startCloudBackup(deps: {
   readonly r2: R2Manager;
   readonly jobs: JobStore;
   readonly metrics: MetricsStore;
+  readonly sillyTavernVersion: () => Promise<string | null>;
   readonly saveSettings: () => Promise<boolean>;
 }): Promise<StartRefusal | { readonly jobId: string; readonly job: Job }> {
   const { profiles, backups, r2, jobs, metrics } = deps;
@@ -2016,8 +1975,9 @@ async function startCloudBackup(deps: {
     jobs.append('backup', metricsSent
       ? logEvent('r2.uploadNowMetrics', `[r2] the usage history is up to date in the bucket (${String(metricsSent.uploadedChunks)} chunk(s) sent)`, { chunks: metricsSent.uploadedChunks })
       : logEvent('r2.uploadNowMetricsSame', '[r2] the bucket already holds this usage history'));
+    const sillyTavernVersion = await deps.sillyTavernVersion().catch(() => null);
     await syncProfileToR2({
-      profile, backups, r2, tier: await r2.coldDue() ? 'cold' : 'hot', signal,
+      profile, backups, r2, tier: await r2.coldDue() ? 'cold' : 'hot', sillyTavernVersion, signal,
       logger: (line) => jobs.append('backup', line),
       onProgress: (progress) => {
         const { percent, params } = meter.update(progress);
@@ -2028,6 +1988,74 @@ async function startCloudBackup(deps: {
     .then(() => jobs.finishOperation(job.id, 'succeeded', null))
     .catch((error: unknown) => jobs.finishOperation(job.id, 'failed', error instanceof Error ? error.message : 'The R2 backup failed'));
   return { jobId: job.id, job };
+}
+
+/**
+ * Restore a cloud recovery point (or another device's data) straight into the
+ * active profile, shared by `/r2/snapshots/:id/restore` and `/devices/:id/take`.
+ */
+async function startCloudRestore(deps: {
+  readonly profile: Profile;
+  readonly backups: BackupStore;
+  readonly r2: R2Manager;
+  readonly jobs: JobStore;
+  readonly supervisor: ProcessSupervisor;
+  readonly runtime: RuntimeManager;
+}, request: {
+  readonly snapshot: R2Snapshot;
+  readonly mode: 'merge' | 'replace';
+  readonly trim?: boolean;
+  readonly force?: boolean;
+  readonly initialStep: LogEvent;
+  readonly afterInPlace?: () => Promise<void>;
+}): Promise<StartRefusal | { readonly jobId: string; readonly job: Job }> {
+  const { profile, backups, r2, jobs, supervisor, runtime } = deps;
+  const { snapshot, mode, trim, force, initialStep, afterInPlace } = request;
+  if (backups.isOperationRunning() || jobs.activeOperation()) {
+    return { error: { status: 409, code: 'backup_busy', message: 'Another backup or restore is already running' } };
+  }
+  const files = snapshot.files.map((file) => ({ name: file.name, sizeBytes: file.sizeBytes }));
+  // Asked here, as the library's restore asks it, so the refusal is a code
+  // the panel can translate rather than a job that fails in English.
+  if (!force && !backups.previewFiles(files, profile.layout).recognized) {
+    return { error: { status: 409, code: 'unrecognized_archive', message: 'This recovery point holds none of the folders a SillyTavern profile usually has' } };
+  }
+  await checkFits(backups, profile, { files }, mode, trim === true);
+  if (backups.isOperationRunning() || jobs.activeOperation()) {
+    return { error: { status: 409, code: 'backup_busy', message: 'Another backup or restore is already running' } };
+  }
+  const { job, signal } = jobs.createOperation('restore', initialStep);
+  const meter = new TransferMeter();
+  void Promise.resolve().then(() => restoreWithProcess({
+    profile, backups, source: { files }, mode, ...(force ? { force: true } : {}), supervisor, signal,
+    logger: (line) => jobs.append('backup', line),
+    onProgress: (progress, step) => jobs.updateOperation(job.id, progress, step),
+    safetyNet: saverSafetyNet(profile, backups, r2, runtime, (line) => jobs.append('backup', line)),
+    ...(afterInPlace ? { afterInPlace } : {}),
+    write: (restoreOptions) => restoreSnapshotInPlace({
+      profile, r2, backups, snapshot, mode, ...(force ? { force: true } : {}), ...(trim ? { trim: true } : {}), signal,
+      logger: (line) => jobs.append('backup', line),
+      ...(restoreOptions.swap ? { swap: restoreOptions.swap } : {}),
+      ...(restoreOptions.checkpoint ? { checkpoint: restoreOptions.checkpoint } : {}),
+      ...(restoreOptions.recheck ? { recheck: restoreOptions.recheck } : {}),
+      ...(restoreOptions.onStatus ? { onStatus: restoreOptions.onStatus } : {}),
+      onProgress: (progress) => {
+        const { percent, params } = meter.update(progress);
+        const base = restoreOptions.swap ? 5 : 25;
+        const span = restoreOptions.swap ? 0.8 : 0.6;
+        jobs.updateOperation(job.id, base + percent * span, logEvent('job.fetchingChunks', `Fetching ${String(params.done)} of ${String(params.total)} - ${String(params.rate)}, ${String(params.eta)} left`, params));
+      },
+    }),
+  }))
+    .then(() => jobs.finishOperation(job.id, 'succeeded', null))
+    .catch((error: unknown) => jobs.finishOperation(job.id, 'failed', error instanceof Error ? error.message : 'Restore failed', restoreFailure(error)));
+  return { jobId: job.id, job };
+}
+
+/** The active SillyTavern version installed on this machine, or null. */
+async function currentSillyTavernVersion(runtime: RuntimeManager): Promise<string | null> {
+  const active = await runtime.getActiveInstallation().catch(() => null);
+  return active?.status === 'ready' ? active.resolvedRef : null;
 }
 
 async function handleReset(context: RequestContext, deps: ResetDeps): Promise<void> {
@@ -2138,7 +2166,7 @@ async function adoptRestoredPort(deps: PortAdoptionDeps, port: number): Promise<
   }
 }
 
-async function handleRuntimeRequest(context: RequestContext, store: StateStore, runtime: RuntimeManager, jobs: JobStore, supervisor: ProcessSupervisor, tunnel: TunnelManager, managerTunnel: TunnelManager, gateway: AccessGateway, profiles: ProfileStore, backups: BackupStore, r2: R2Manager, cloudflare: CloudflareConnection | null, metrics: MetricsStore, activity: ActivityMeter, config: ConfigStore, system: SystemStore, online: OnlineKeeper, proxy: ProxyWorkerManager | null, publishProxies: () => void, budget: WorkerBudget, logger: LogSink, handoffs: HandoffStore, saver: SaverMode, sessions: SessionStore, notifications: NotificationCenter, push: WebPush, google: GoogleConnection | null, sharing: DeviceSync, readBackupHealth: () => Promise<BackupHealth>, measureDisk?: (path: string) => Promise<number | null>): Promise<void> {
+async function handleRuntimeRequest(context: RequestContext, store: StateStore, runtime: RuntimeManager, jobs: JobStore, supervisor: ProcessSupervisor, tunnel: TunnelManager, managerTunnel: TunnelManager, gateway: AccessGateway, profiles: ProfileStore, backups: BackupStore, r2: R2Manager, cloudflare: CloudflareConnection | null, metrics: MetricsStore, activity: ActivityMeter, config: ConfigStore, system: SystemStore, online: OnlineKeeper, proxy: ProxyWorkerManager | null, publishProxies: () => void, budget: WorkerBudget, logger: LogSink, handoffs: HandoffStore, saver: SaverMode, sessions: SessionStore, notifications: NotificationCenter, push: WebPush, google: GoogleConnection | null, readBackupHealth: () => Promise<BackupHealth>, measureDisk?: (path: string) => Promise<number | null>): Promise<void> {
   const { pathname, ports, request, response, searchParams } = context;
   const method = request.method ?? 'GET';
   const adoptSillyTavernPort = (port: number): Promise<void> =>
@@ -2384,7 +2412,13 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
       ...(typeof body.maxStorageBytes === 'number' ? { maxStorageBytes: body.maxStorageBytes } : {}),
       ...(typeof body.maxWriteOperations === 'number' ? { maxWriteOperations: body.maxWriteOperations } : {}),
     };
-    sendJson(response, 200, { config: await r2.update(input) });
+    const before = await r2.getConfig();
+    const updated = await r2.update(input);
+    const targetChanged = before.mode !== updated.mode || before.bucket !== updated.bucket || before.endpoint !== updated.endpoint;
+    if (updated.enabled && updated.configured && (!before.enabled || !before.configured || targetChanged)) {
+      await r2.devices({ atMostEvery: 0 }).catch(() => null);
+    }
+    sendJson(response, 200, { config: updated });
     return;
   }
   if (pathname === '/api/v1/r2/usage' && method === 'GET') {
@@ -2414,47 +2448,18 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
    * without being asked. See `manager-settings.ts`.
    */
   if (pathname === '/api/v1/r2/settings' && method === 'GET') {
-    /*
-     * Who holds the bucket, asked here because this is what a console asks as
-     * it opens.
-     *
-     * The claim is otherwise only read on the way into a write, and a manager
-     * with nothing to send does not write - so a machine that had the account
-     * taken from it went on saying "this machine is backing up", which is
-     * exactly the machine somebody opens the console on to find out why their
-     * backups stopped. One charged read, at most once a minute.
-     */
-    await r2.refreshClaim({ atMostEvery: 60_000 }).catch(() => undefined);
-    /*
-     * And not while this manager is already acting on it.
-     *
-     * Signing in on a blank machine starts the restore by itself, before the
-     * browser has even been redirected back. The console then opened, asked
-     * this, and put the card up - "this account holds the setup of another
-     * machine, restore it?" - over a restore that was seconds into doing
-     * exactly that. It flashed for a few seconds and vanished when the
-     * settings landed, which reads as a button somebody was too slow to press.
-     */
     const offer = jobs.activeOperation()
       ? NO_SETTINGS_OFFER
       : await managerSettingsOffer({ store, backups, r2, runtime, tunnel, managerTunnel, gateway, logger });
     const config = await r2.getConfig();
     if (!jobs.activeOperation()) offerWatch(r2).remember(settingsOfferKey(config), offer);
-    sendJson(response, 200, { settings: offer, owner: config.owner ?? null });
+    sendJson(response, 200, { settings: offer });
     return;
   }
-  /*
-   * "Not these" - the other answer, and the one that was only ever a note in
-   * one browser.
-   *
-   * It has to reach the manager, because the card is not the only thing
-   * waiting on it: until this machine has said what it wants, nothing of its
-   * own is uploaded over what the bucket is holding. A dismissal the server
-   * never heard about left that wait running for the life of the connection.
-   */
   if (pathname === '/api/v1/r2/settings/dismiss' && method === 'POST') {
     const record = await foreignManagerSettings({ store, backups, r2, runtime, tunnel, managerTunnel, gateway, logger });
     if (record) await r2.answerSettingsOffer(record.writtenAt);
+    await store.setPendingSettingsOffer(null).catch(() => undefined);
     offerWatch(r2).forget();
     sendJson(response, 200, { dismissed: record !== null });
     return;
@@ -2464,33 +2469,10 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
     sendJson(response, 200, { saved });
     return;
   }
-  /*
-   * Everything this account remembers about a machine, put back here, now.
-   *
-   * One press rather than the three it used to take - restore the settings,
-   * then notice which release they named and install it, then find the
-   * recovery point and restore that - each on a different card, each needing
-   * the reader to know the other two existed.
-   *
-   * It is the same work a Cloudflare sign-in does by itself on a blank
-   * machine, which is why it is the same function: there is one way a machine
-   * is put back together, and a press and a sign-in must not drift apart.
-   */
   if (pathname === '/api/v1/r2/restore' && method === 'POST') {
-    const lost = await lostTheAccount(r2);
-    if (lost) { sendError(response, 409, 'r2_in_use', displacedMessage(lost)); return; }
-    /*
-     * The release the bucket remembers, installed whatever is here already.
-     *
-     * Not the first-run install, which stands down the moment it finds an
-     * installation - right for something nobody asked for, and the opposite of
-     * what a press means when the machine is on the wrong release.
-     */
     const installRelease = async (wanted?: string | null): Promise<void> => {
       await beginInstallation({ runtime, jobs, supervisor, profiles, backups, r2, system, metrics, paths: store.paths, logger, ...(measureDisk ? { diskSpace: measureDisk } : {}) }, releaseToInstall(wanted));
     };
-    // Detached: this is minutes of installing and downloading, and the console
-    // follows it as the ordinary background job it is.
     void restoreAfterSignIn({
       store, backups, r2, runtime, jobs, profiles, gateway, metrics, supervisor,
       tunnel, managerTunnel, ports, firstInstall: installRelease, adoptSillyTavernPort, adoptKeepOnline, logger, force: true,
@@ -2501,20 +2483,14 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
     return;
   }
   if (pathname === '/api/v1/r2/settings/restore' && method === 'POST') {
-    const lost = await lostTheAccount(r2);
-    if (lost) { sendError(response, 409, 'r2_in_use', displacedMessage(lost)); return; }
     const body = await readJson(request);
     const record = await foreignManagerSettings({ store, backups, r2, runtime, tunnel, managerTunnel, gateway, logger });
     if (!record) { sendError(response, 404, 'manager_settings_missing', 'This account holds no manager settings'); return; }
     const result = await applyManagerSettings({ store, backups, r2, runtime, tunnel, managerTunnel, gateway, adoptSillyTavernPort, adoptKeepOnline, logger }, record, {
-      // Both default to on: somebody who asked for this asked for all of it,
-      // and the panel is what offers the parts separately.
       passwords: !isRecord(body) || body.passwords !== false,
       schedules: !isRecord(body) || body.schedules !== false,
       ports: { manager: ports.manager, access: ports.access },
     });
-    // The gateway is holding the credential and the binding this machine had
-    // a moment ago, neither of which is what it was just told to use.
     const restored = await store.getPersisted();
     gateway.setPassword(restored.accessPasswordHash, restored.accessPasscode);
     const security = await gateway.setLan(restored.accessLanEnabled);
@@ -2588,48 +2564,29 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
     // Restoring stops and restarts SillyTavern around the files, and before
     // it is installed there is none; installing recovers the newest point.
     if (isWaitingProfile(profile)) { sendError(response, 409, 'installation_required', 'Install SillyTavern before restoring into its profile'); return; }
-    const lost = await lostTheAccount(r2);
-    if (lost) { sendError(response, 409, 'r2_in_use', displacedMessage(lost)); return; }
     const body = await readJson(request);
     const mode = isRecord(body) && (body.mode === 'merge' || body.mode === 'replace') ? body.mode : null;
     if (!mode) { sendError(response, 400, 'invalid_restore_mode', 'Restore mode must be merge or replace'); return; }
     const force = isRecord(body) && body.force === true;
+    const trim = isRecord(body) && body.trim === true;
     const sourceProfileId = isRecord(body) && typeof body.profileId === 'string' && body.profileId ? body.profileId : profile.id;
     const snapshot = await r2.readSnapshot(sourceProfileId, snapshotRestoreMatch[1] ?? '');
-    // Asked here, as the library's restore asks it, so the refusal is a code
-    // the panel can translate rather than a job that fails in English.
-    if (!force && !backups.previewFiles(snapshot.files, profile.layout).recognized) {
-      sendError(response, 409, 'unrecognized_archive', 'This recovery point holds none of the folders a SillyTavern profile usually has');
-      return;
-    }
-    const files = snapshot.files.map((file) => ({ name: file.name, sizeBytes: file.sizeBytes }));
-    const trim = isRecord(body) && body.trim === true;
-    await checkFits(backups, profile, { files }, mode, trim);
-    const { job, signal } = jobs.createOperation('restore', logEvent('job.preparingRestore', 'Preparing restore'));
-    const meter = new TransferMeter();
-    void restoreWithProcess({
-      profile, backups, source: { files }, mode, ...(force ? { force: true } : {}), supervisor, signal,
-      logger: (line) => jobs.append('backup', line),
-      onProgress: (progress, step) => jobs.updateOperation(job.id, progress, step),
-      safetyNet: saverSafetyNet(profile, backups, r2, (line) => jobs.append('backup', line)),
-      write: (restoreOptions) => restoreSnapshotInPlace({
-        profile, r2, backups, snapshot, mode, ...(force ? { force: true } : {}), ...(trim ? { trim: true } : {}), signal,
-        logger: (line) => jobs.append('backup', line),
-        ...(restoreOptions.swap ? { swap: restoreOptions.swap } : {}),
-        ...(restoreOptions.checkpoint ? { checkpoint: restoreOptions.checkpoint } : {}),
-        ...(restoreOptions.recheck ? { recheck: restoreOptions.recheck } : {}),
-        ...(restoreOptions.onStatus ? { onStatus: restoreOptions.onStatus } : {}),
-        onProgress: (progress) => {
-          const { percent, params } = meter.update(progress);
-          const base = restoreOptions.swap ? 5 : 25;
-          const span = restoreOptions.swap ? 0.8 : 0.6;
-          jobs.updateOperation(job.id, base + percent * span, logEvent('job.fetchingChunks', `Fetching ${String(params.done)} of ${String(params.total)} - ${String(params.rate)}, ${String(params.eta)} left`, params));
-        },
-      }),
-    })
-      .then(() => jobs.finishOperation(job.id, 'succeeded', null))
-      .catch((error: unknown) => jobs.finishOperation(job.id, 'failed', error instanceof Error ? error.message : 'Restore failed', restoreFailure(error)));
-    sendJson(response, 202, { jobId: job.id, job });
+    // Restoring another device's current recovery point counts as taking from it.
+    const matchedDevice = await findDeviceForSnapshot(r2, sourceProfileId, snapshot.id);
+    const filtered = matchedDevice ? filterDeviceFiles(snapshot.files) : null;
+    const started = await startCloudRestore(
+      { profile, backups, r2, jobs, supervisor, runtime },
+      {
+        snapshot: filtered ? { ...snapshot, files: filtered.files } : snapshot,
+        mode,
+        ...(trim ? { trim: true } : {}),
+        ...(force ? { force: true } : {}),
+        initialStep: logEvent('job.preparingRestore', 'Preparing restore'),
+        ...(matchedDevice ? { afterInPlace: async () => { await r2.tookDevice(matchedDevice, snapshot, filtered?.unheld ?? []); } } : {}),
+      },
+    );
+    if ('error' in started) { sendError(response, started.error.status, started.error.code, started.error.message); return; }
+    sendJson(response, 202, started);
     return;
   }
   const snapshotMatch = /^\/api\/v1\/r2\/snapshots\/([^/]+)\/fetch$/u.exec(pathname);
@@ -2677,54 +2634,84 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
     return;
   }
   /*
-   * One person's devices sharing one set of data; see `device-sync.ts`.
-   *
-   * Starting and joining are the two ways onto the line. Either one ends with
-   * SillyTavern started again, because starting is where a device catches up
-   * and says it is the one in use; `resume` is that same start, for a device
-   * that was stopped because another one took over.
+   * Other devices on this cloud storage: check who is there, preview taking a
+   * device's data, take it via the shared restore path, or put it off for later.
    */
-  if (pathname === '/api/v1/sync' && method === 'GET') {
-    // Asked on purpose, so storage is read: this is how a device connected
-    // before the others started sharing finds out that they have.
-    if (searchParams.get('check') === '1') await r2.sharedLine().catch(() => null);
-    sendJson(response, 200, { sync: (await r2.getConfig()).sync ?? null, outcome: await sharing.outcome() });
+  if (pathname === '/api/v1/devices' && method === 'GET') {
+    const config = await r2.getConfig();
+    const connected = config.enabled && config.configured;
+    const devices = connected
+      ? await r2.devices(searchParams.get('check') === '1' ? { atMostEvery: 0 } : {}).catch(() => null)
+      : null;
+    sendJson(response, 200, { devices });
     return;
   }
-  if ((pathname === '/api/v1/sync/start' || pathname === '/api/v1/sync/join' || pathname === '/api/v1/sync/resume') && method === 'POST') {
+  const devicePreviewMatch = /^\/api\/v1\/devices\/([^/]+)\/preview$/u.exec(pathname);
+  if (devicePreviewMatch && method === 'POST') {
     const profile = await profiles.getActive();
-    if (!profile || isWaitingProfile(profile)) { sendError(response, 409, 'sync_no_profile', 'Install SillyTavern on this device before sharing its data'); return; }
-    try {
-      if (pathname.endsWith('/start')) await r2.startSharing(profile.id);
-      else if (pathname.endsWith('/join')) await r2.joinSharing(profile.id);
-      else if (!await r2.syncPlace()) { sendError(response, 409, 'sync_off', 'This device is not sharing its data'); return; }
-    } catch (error: unknown) {
-      if (error instanceof R2Error) { sendError(response, 409, error.code, error.message); return; }
-      throw error;
+    if (!profile) { sendError(response, 409, 'profile_required', 'Create or activate a profile before taking data from another device'); return; }
+    const deviceId = decodeRouteParam(devicePreviewMatch[1] ?? '');
+    const { device, snapshot } = await r2.readDevice(deviceId);
+    const { files: filtered } = filterDeviceFiles(snapshot.files);
+    const files = filtered.map((file) => ({ name: file.name, sizeBytes: file.sizeBytes }));
+    const preview = backups.previewFiles(files, profile.layout);
+    const hereVersion = await currentSillyTavernVersion(runtime);
+    sendJson(response, 200, {
+      ...preview,
+      losses: await backups.losses(profile, { files }),
+      ...(backups.saving ? { capacity: await capacityFor(backups, profile, { files }) } : {}),
+      device,
+      hereVersion,
+    });
+    return;
+  }
+  const deviceTakeMatch = /^\/api\/v1\/devices\/([^/]+)\/take$/u.exec(pathname);
+  if (deviceTakeMatch && method === 'POST') {
+    const profile = await profiles.getActive();
+    if (!profile) { sendError(response, 409, 'profile_required', 'Create or activate a profile before taking data from another device'); return; }
+    if (isWaitingProfile(profile)) { sendError(response, 409, 'installation_required', 'Install SillyTavern before taking data into its profile'); return; }
+    if (backups.isOperationRunning() || jobs.activeOperation()) {
+      sendError(response, 409, 'backup_busy', 'Another backup or restore is already running');
+      return;
     }
-    // Pressed again while the first press is still at work: that one is the answer.
-    if (supervisor.getState().status === 'starting') { sendJson(response, 202, { sync: (await r2.getConfig()).sync ?? null }); return; }
-    // Stopped first: catching up writes into the profile. A restart, not a
-    // stop somebody asked for: this device is about to be the one in use.
-    void supervisor.restart().catch((error: unknown) => logger(logEvent('sillytavern.autoStartFailed', `[sillytavern] automatic startup failed: ${error instanceof Error ? error.message : 'unknown error'}`, { reason: error instanceof Error ? error.message : 'unknown error' })));
-    sendJson(response, 202, { sync: (await r2.getConfig()).sync ?? null });
+    const body = await readJson(request);
+    const mode = isRecord(body) && (body.mode === 'merge' || body.mode === 'replace') ? body.mode : null;
+    if (!mode) { sendError(response, 400, 'invalid_restore_mode', 'Restore mode must be merge or replace'); return; }
+    const force = isRecord(body) && body.force === true;
+    const trim = isRecord(body) && body.trim === true;
+    const deviceId = decodeRouteParam(deviceTakeMatch[1] ?? '');
+    const { device, snapshot } = await r2.readDevice(deviceId);
+    const { files: filtered, unheld } = filterDeviceFiles(snapshot.files);
+    const name = machineName(device.label);
+    const started = await startCloudRestore(
+      { profile, backups, r2, jobs, supervisor, runtime },
+      {
+        snapshot: { ...snapshot, files: filtered },
+        mode,
+        ...(trim ? { trim: true } : {}),
+        ...(force ? { force: true } : {}),
+        initialStep: logEvent('device.taking', `Bringing over the data from ${name}`, { name }),
+        afterInPlace: async () => { await r2.tookDevice(device, snapshot, unheld); },
+      },
+    );
+    if ('error' in started) { sendError(response, started.error.status, started.error.code, started.error.message); return; }
+    sendJson(response, 202, started);
     return;
   }
-  if (pathname === '/api/v1/sync/leave' && method === 'POST') {
-    await r2.stopSharing();
-    sendJson(response, 200, { sync: (await r2.getConfig()).sync ?? null });
-    return;
-  }
-  if (pathname === '/api/v1/sync/outcome/dismiss' && method === 'POST') {
-    await sharing.dismissOutcome();
-    sendJson(response, 200, { outcome: null });
+  const deviceLaterMatch = /^\/api\/v1\/devices\/([^/]+)\/later$/u.exec(pathname);
+  if (deviceLaterMatch && method === 'POST') {
+    const deviceId = decodeRouteParam(deviceLaterMatch[1] ?? '');
+    await r2.putOffDevice(deviceId);
+    const config = await r2.getConfig();
+    const devices = config.enabled && config.configured ? await r2.devices().catch(() => null) : null;
+    sendJson(response, 200, { devices });
     return;
   }
   // One R2 backup now, whatever the clock says. It sends the whole profile
   // rather than the frequent subset, because someone asking for it by hand is
   // asking for a complete recovery point.
   if ((pathname === '/api/v1/r2/upload' || pathname === '/api/v1/r2/sync') && method === 'POST') {
-    const started = await startCloudBackup({ profiles, backups, r2, jobs, metrics, saveSettings: () => saveManagerSettings({ store, backups, r2, runtime, tunnel, managerTunnel, gateway, logger }, { force: true }) });
+    const started = await startCloudBackup({ profiles, backups, r2, jobs, metrics, sillyTavernVersion: () => currentSillyTavernVersion(runtime), saveSettings: () => saveManagerSettings({ store, backups, r2, runtime, tunnel, managerTunnel, gateway, logger }, { force: true }) });
     if ('error' in started) { sendError(response, started.error.status, started.error.code, started.error.message); return; }
     sendJson(response, 202, started);
     return;
@@ -3020,7 +3007,7 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
       profile, backups, source: { stream }, mode, ...(force ? { force: true } : {}), ...(trim ? { trim: true } : {}), supervisor, signal,
       logger: (line) => jobs.append('backup', line),
       onProgress: (progress, step) => jobs.updateOperation(job.id, progress, step),
-      safetyNet: saverSafetyNet(profile, backups, r2, (line) => jobs.append('backup', line)),
+      safetyNet: saverSafetyNet(profile, backups, r2, runtime, (line) => jobs.append('backup', line)),
       write: (restoreOptions) => {
         jobs.updateOperation(job.id, restoreOptions.swap ? 5 : 25, logEvent('job.receivingUpload', 'Receiving the upload'));
         return backups.restoreStream(profile, stream, restoreOptions);
@@ -3063,7 +3050,7 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
       const libraryPath = await backups.getArchivePath(imported.manifest.id);
       if (!libraryPath) { sendError(response, 500, 'backup_archive_missing', 'The uploaded archive could not be stored'); return; }
       const force = headerValue(request.headers['x-restore-force']) === 'yes';
-      const result = await restoreWithProcess({ profile, backups, archivePath: libraryPath, backupId: imported.manifest.id, mode, ...(force ? { force: true } : {}), supervisor, logger: (line) => jobs.append('backup', line), safetyNet: saverSafetyNet(profile, backups, r2, (line) => jobs.append('backup', line)) });
+      const result = await restoreWithProcess({ profile, backups, archivePath: libraryPath, backupId: imported.manifest.id, mode, ...(force ? { force: true } : {}), supervisor, logger: (line) => jobs.append('backup', line), safetyNet: saverSafetyNet(profile, backups, r2, runtime, (line) => jobs.append('backup', line)) });
       sendJson(response, 200, result);
     } finally {
       if (!retained) await backups.removeTemporary(archivePath);
@@ -3173,7 +3160,7 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
       const keepSafetyFor = isRecord(body) && typeof body.keepSafetyFor === 'string' && (BACKUP_PURPOSES as readonly string[]).includes(body.keepSafetyFor) ? body.keepSafetyFor as BackupPurpose : null;
       await checkFits(backups, profile, { archivePath }, mode, trim);
       const { job, signal } = jobs.createOperation('restore', logEvent('job.preparingRestore', 'Preparing restore'));
-      void restoreWithProcess({ profile, backups, archivePath, backupId: id, mode, ...(force ? { force: true } : {}), ...(trim ? { trim: true } : {}), ...(keepSafetyFor ? { safetyCopy: true } : {}), supervisor, signal, logger: (line) => jobs.append('backup', line), onProgress: (progress, step) => jobs.updateOperation(job.id, progress, step), safetyNet: saverSafetyNet(profile, backups, r2, (line) => jobs.append('backup', line)) })
+      void restoreWithProcess({ profile, backups, archivePath, backupId: id, mode, ...(force ? { force: true } : {}), ...(trim ? { trim: true } : {}), ...(keepSafetyFor ? { safetyCopy: true } : {}), supervisor, signal, logger: (line) => jobs.append('backup', line), onProgress: (progress, step) => jobs.updateOperation(job.id, progress, step), safetyNet: saverSafetyNet(profile, backups, r2, runtime, (line) => jobs.append('backup', line)) })
         .then(async ({ safetySnapshot }) => {
           if (keepSafetyFor && safetySnapshot) await backups.keep(safetySnapshot.id, keepSafetyFor).catch((error: unknown) => { const reason = error instanceof Error ? error.message : 'unknown error'; jobs.append('backup', logEvent('backup.keepFailed', `[backup] the copy from before the restore could not be kept: ${reason}`, { reason })); });
           if (discard) await backups.remove(id).catch((error: unknown) => { const reason = error instanceof Error ? error.message : 'unknown error'; jobs.append('backup', logEvent('backup.discardFailed', `[backup] the uploaded zip could not be removed after the restore: ${reason}`, { reason })); });
@@ -3502,18 +3489,6 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
     // machines on the account see where its hostname says nothing.
     r2.noteAddress(forwardedValue(context.request, 'x-forwarded-host') ?? headerValue(context.request.headers.host));
     /*
-     * Which also makes it the place to go and look at who holds the account.
-     *
-     * The claim is otherwise read on the way into a write, and a manager with
-     * nothing to send never writes - so a machine that had the account taken
-     * from it could sit there for hours believing it still had one. Somebody
-     * in front of the console is exactly the case worth spending a read on,
-     * and it is one small object every few minutes against a free allowance
-     * of millions. Not waited for: the answer lands in the next poll, and
-     * this one is the console's clock.
-     */
-    void r2.refreshClaim({ atMostEvery: CLAIM_LOOK_MS }).catch(() => undefined);
-    /*
      * And how much of the day's Worker allowance is left, on its own slow
      * clock inside this one. Not waited for either: the figure it fetches is
      * minutes old by the time Cloudflare reports it, so one more poll's delay
@@ -3523,8 +3498,8 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
     // Read once for the things below it, all of which come off it.
     const r2Now = await r2.getConfig();
     /*
-     * The setup another machine left in the bucket, on the same clock as the
-     * claim. Forgotten while this manager is acting on one, so the answer
+     * The setup another machine left in the bucket, on its own clock.
+     * Forgotten while this manager is acting on one, so the answer
      * read before a restore is not offered again after it; see
      * `SettingsOfferWatch`.
      */
@@ -3533,9 +3508,13 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
     const acting = jobs.activeOperation() !== null;
     const connected = r2Now.enabled && r2Now.configured;
     if (acting || !connected) offers.forget();
-    else offers.refresh(offerKey, () => managerSettingsOffer({ store, backups, r2, runtime, tunnel, managerTunnel, gateway, logger }), CLAIM_LOOK_MS);
+    else offers.refresh(offerKey, () => managerSettingsOffer({ store, backups, r2, runtime, tunnel, managerTunnel, gateway, logger }), SETTINGS_OFFER_LOOK_MS);
     const settingsOffer = acting || !connected ? NO_SETTINGS_OFFER : offers.current(offerKey);
-    const status: ConsoleStatus = {
+    // Read other devices from memory and refresh in the background at most
+    // every 30s so status stays fast and never blocks on storage I/O.
+    const devices = connected ? await r2.devices().catch(() => null) : null;
+    if (connected) void r2.devices({ atMostEvery: DEVICES_LOOK_MS }).catch(() => undefined);
+    const status: Omit<ConsoleStatus, 'r2Owner'> = {
       process: supervisor.getState(),
       ...(profiles.filling ? { profilesFilling: true } : {}),
       tunnel: await withProxyUrl(tunnel.getState(), proxy, cloudflare, 'sillyTavern', budget, await linkPreference(store, 'sillyTavern')),
@@ -3545,9 +3524,7 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
       install: jobs.activeInstallation(),
       operation: jobs.activeOperation(),
       ports: { port: ports.sillyTavern(), reserved: { manager: ports.manager, access: ports.access } },
-      r2Owner: r2Now.owner,
-      sync: r2Now.sync ?? null,
-      syncOutcome: r2Now.sync ? await sharing.outcome() : null,
+      devices,
       ...(settingsOffer ? { settingsOffer } : {}),
       r2Problem: r2Now.cloudflare?.problem ?? null,
       /*
@@ -4099,6 +4076,11 @@ export async function restoreWithProcess(options: {
    * on, and a stop partway leaves the profile mixed.
    */
   readonly safetyNet?: (signal: AbortSignal | undefined, report: (fraction: number, step: LogEvent) => void) => Promise<void>;
+  /**
+   * Runs right after the restored files are in place and before SillyTavern
+   * starts again or the backup operation slot is released.
+   */
+  readonly afterInPlace?: () => Promise<void>;
 }): Promise<{ preview: Awaited<ReturnType<BackupStore['restore']>>; safetySnapshot: Awaited<ReturnType<BackupStore['create']>> | null; process: ReturnType<ProcessSupervisor['getState']>; kept: KeptData | null }> {
   const { profile, backups, archivePath, mode, supervisor, signal, logger, onProgress } = options;
   const source = options.source ?? (archivePath !== undefined ? { archivePath } : undefined);
@@ -4142,7 +4124,7 @@ export async function restoreWithProcess(options: {
           ...(signal ? { signal } : {}),
           onProgress: ({ completed, total }) => onProgress?.(5 + (total > 0 ? (completed / total) * 80 : 80), logEvent('job.restoringFiles', `Restoring files (${completed}/${total})`, { completed, total })),
           onStatus: (step) => onProgress?.(step.code === 'restore.restoringFiles' ? 5 : RESTORE_STEP_PROGRESS[step.code] ?? 86, step),
-          swap: async (exchange) => { await stop(); swapped = true; await exchange(); },
+          swap: async (exchange) => { await stop(); swapped = true; await exchange(); await options.afterInPlace?.(); },
         }));
         onProgress?.(100, logEvent('job.restoreComplete', 'Restore complete'));
         return { preview, safetySnapshot: safetyCopy, process, kept: await backups.kept(profile) };
@@ -4190,6 +4172,7 @@ export async function restoreWithProcess(options: {
         onProgress: ({ completed, total }) => onProgress?.(25 + (total > 0 ? (completed / total) * 60 : 60), logEvent('job.restoringFiles', `Restoring files (${completed}/${total})`, { completed, total })),
         onStatus: (step) => onProgress?.(RESTORE_STEP_PROGRESS[step.code] ?? 86, step),
       });
+      await options.afterInPlace?.();
       onProgress?.(90, logEvent('job.startingSillyTavern', 'Starting SillyTavern'));
       const process = await pause.resume({ evenAfterCrash: true });
       onProgress?.(100, logEvent('job.restoreComplete', 'Restore complete'));
@@ -4239,7 +4222,7 @@ export async function restoreWithProcess(options: {
  * stops the restore before it writes anything - replacing data nobody could
  * get back is not a thing to do on a guess.
  */
-function saverSafetyNet(profile: Profile, backups: BackupStore, r2: R2Manager, log: LogSink): (signal: AbortSignal | undefined, report: (fraction: number, step: LogEvent) => void) => Promise<void> {
+function saverSafetyNet(profile: Profile, backups: BackupStore, r2: R2Manager, runtime: RuntimeManager, log: LogSink): (signal: AbortSignal | undefined, report: (fraction: number, step: LogEvent) => void) => Promise<void> {
   return async (signal, report) => {
     if (await isProfileEmpty(profile)) return;
     const config = await r2.getConfig();
@@ -4249,8 +4232,9 @@ function saverSafetyNet(profile: Profile, backups: BackupStore, r2: R2Manager, l
     }
     report(0, logEvent('job.savingToR2First', 'Saving the current data to R2 first'));
     try {
+      const sillyTavernVersion = await currentSillyTavernVersion(runtime);
       const saved = await syncProfileToR2({
-        profile, backups, r2, tier: 'hot',
+        profile, backups, r2, tier: 'hot', sillyTavernVersion,
         ...(signal ? { signal } : {}),
         logger: log,
         onProgress: (progress) => report(progress.totalBytes > 0 ? progress.completedBytes / progress.totalBytes : 0, logEvent('job.savingToR2First', 'Saving the current data to R2 first')),
@@ -4333,24 +4317,17 @@ async function handleGoogleRequest(context: RequestContext, google: GoogleConnec
     return;
   }
   if (pathname === '/api/v1/r2/google/disconnect' && method === 'POST') {
-    /*
-     * Revoked only when this machine is the one backing up.
-     *
-     * Google revokes the whole grant, so revoking from a machine that has
-     * moved on would also sign out the machine that took over and is backing
-     * up now. That one keeps it; this one just forgets its copy.
-     */
     const body = await readJson(context.request);
     const deleteBackups = isRecord(body) && body.deleteBackups === true;
     const before = await r2.getConfig();
-    const otherMachine = before.mode === 'google' && before.owner && !before.owner.mine ? before.owner.label : null;
-    /*
-     * Not from under a machine that is backing up: it would go on naming chunks
-     * that are gone. Deleted from that machine, or from Drive's own settings.
-     */
-    if (deleteBackups && otherMachine) {
-      sendError(response, 409, 'google_backups_in_use', `Another machine (${otherMachine}) is backing up to this Drive. Disconnect there to delete the backups.`);
-      return;
+    // Refuse to delete shared storage while other devices are still registered on it.
+    if (deleteBackups && before.mode === 'google') {
+      const seen = await r2.devices({ atMostEvery: 0 }).catch(() => null);
+      const otherNames = (seen?.others ?? []).map((device) => machineName(device.label));
+      if (otherNames.length > 0) {
+        sendError(response, 409, 'other_devices', `Other devices (${otherNames.join(', ')}) are using this storage. Disconnect them before deleting the backups.`, { devices: otherNames });
+        return;
+      }
     }
     if (deleteBackups) {
       try {
@@ -4360,17 +4337,17 @@ async function handleGoogleRequest(context: RequestContext, google: GoogleConnec
         return;
       }
     }
-    // The claim goes while there is still a grant to reach the Drive with.
-    if (before.mode === 'google' && !otherMachine && !deleteBackups) {
-      await r2.releaseOwnership().catch((error: unknown) => {
-        logger(logEvent('r2.claimReleaseFailed', `[r2] the bucket claim could not be given up: ${error instanceof Error ? error.message : 'unknown error'}`, { reason: error instanceof Error ? error.message : 'unknown error' }));
-      });
-    }
-    const result = await google.disconnect({ revoke: !otherMachine });
+    // Remove this device's card and revoke the OAuth grant only when no other
+    // device remains on this storage.
+    const alone = before.mode === 'google'
+      ? await r2.forgetThisDevice().catch(() => deleteBackups)
+      : false;
+    const result = await google.disconnect({ revoke: alone });
     // The account that was connected no longer opens this manager either.
     await store.releaseGoogleOwner();
+    await store.setPendingSettingsOffer(null);
     if ((await r2.getConfig()).mode === 'google') await r2.update({ enabled: false });
-    sendJson(response, 200, { ...result, keptFor: otherMachine, deletedBackups: deleteBackups, config: await r2.getConfig() });
+    sendJson(response, 200, { ...result, deletedBackups: deleteBackups, config: await r2.getConfig() });
     return;
   }
   sendError(response, 404, 'not_found', 'Route not found');
@@ -4415,7 +4392,7 @@ async function handleGoogleCallback(context: RequestContext, sessions: SessionSt
     const status = await google.completeConnect({ state, code: searchParams.get('code'), error: searchParams.get('error') });
     if (status.state === 'connected') {
       await r2.update({ mode: 'google', enabled: true });
-      await claimForThisMachine(r2, logger);
+      await r2.devices({ atMostEvery: 0 }).catch(() => null);
       // Connected by the signed-in owner, so this Google account may open the
       // manager from now on - which is what brings it back after a wipe.
       const account = await google.account();
@@ -4462,7 +4439,7 @@ async function completeGoogleSignIn(
     });
     if (status.state === 'connected') {
       await r2.update({ mode: 'google', enabled: true });
-      await claimForThisMachine(r2, logger);
+      await r2.devices({ atMostEvery: 0 }).catch(() => null);
     }
   } catch (error: unknown) {
     const code = isRecord(error) && typeof error.code === 'string' ? error.code : 'google_connect_failed';
@@ -4520,7 +4497,7 @@ async function handleCloudflareRequest(context: RequestContext, store: StateStor
     const name = isRecord(body) && typeof body.name === 'string' ? body.name.trim() : '';
     if (!name) { sendError(response, 400, 'invalid_bucket', 'A bucket name is required'); return; }
     const status = await cloudflare.chooseBucket(name);
-    if (status.state === 'connected') await claimForThisMachine(r2, logger);
+    if (status.state === 'connected') await r2.devices({ atMostEvery: 0 }).catch(() => null);
     sendJson(response, 200, { cloudflare: status, config: await r2.getConfig() });
     return;
   }
@@ -4532,7 +4509,7 @@ async function handleCloudflareRequest(context: RequestContext, store: StateStor
     if (status.state === 'connected') {
       if (status.account) await store.recordCloudflareOwner(status.account);
       await r2.update({ mode: 'cloudflare', enabled: true });
-      await claimForThisMachine(r2, logger);
+      await r2.devices({ atMostEvery: 0 }).catch(() => null);
       // There is somewhere to put the fixed addresses now. Not waited for: a
       // deploy takes seconds and the reader is waiting to see their account
       // connected, not to see two Workers appear.
@@ -4542,17 +4519,13 @@ async function handleCloudflareRequest(context: RequestContext, store: StateStor
     return;
   }
   if (pathname === '/api/v1/r2/cloudflare/disconnect' && method === 'POST') {
-    /*
-     * The Workers go before the grant does, because afterwards there is no
-     * grant to remove them with.
-     *
-     * Signing out has to leave nothing of ours behind in somebody's account -
-     * a Worker nobody can explain, still answering on their own subdomain, is
-     * the worst thing to find there. Best effort all the same: a removal that
-     * fails must not stop the sign-out the reader asked for, and the Worker
-     * that is left is one they can delete in the dashboard.
-     */
-    const account = proxy ? await cloudflare.workersAccount().catch(() => null) : null;
+    const before = await r2.getConfig();
+    const alone = before.mode === 'cloudflare'
+      ? await r2.forgetThisDevice().catch(() => false)
+      : false;
+    // Remove shared Workers and revoke the OAuth grant only when no other
+    // device remains on this storage.
+    const account = proxy && alone ? await cloudflare.workersAccount().catch(() => null) : null;
     if (proxy && account) {
       for (const target of PROXY_WORKER_TARGETS) {
         await proxy.remove(account.id, target).catch((error: unknown) => {
@@ -4561,14 +4534,10 @@ async function handleCloudflareRequest(context: RequestContext, store: StateStor
         });
       }
     }
-    // The claim in the bucket goes first, while there is still a grant to
-    // reach the bucket with. Left behind, the next machine to connect would
-    // have to argue with a claim nobody is behind any more.
-    await r2.releaseOwnership().catch((error: unknown) => {
-      logger(logEvent('r2.claimReleaseFailed', `[r2] the bucket claim could not be given up: ${error instanceof Error ? error.message : 'unknown error'}`, { reason: error instanceof Error ? error.message : 'unknown error' }));
-    });
-    const result = await cloudflare.disconnect();
+    const disconnectCloudflare = cloudflare.disconnect as (options?: { readonly revoke?: boolean }) => Promise<{ revoked: boolean; workerKeyRemoved: boolean; workerRemoved: boolean }>;
+    const result = await disconnectCloudflare.call(cloudflare, { revoke: alone });
     await proxy?.forget().catch(() => undefined);
+    await store.setPendingSettingsOffer(null);
     if ((await r2.getConfig()).mode === 'cloudflare') await r2.update({ enabled: false });
     sendJson(response, 200, { ...result, config: await r2.getConfig() });
     return;
@@ -4669,19 +4638,7 @@ async function handleCloudflareCallback(context: RequestContext, sessions: Sessi
       // Connected by somebody signed in, so this account opens the manager too.
       if (status.account) await signIn.store.recordCloudflareOwner(status.account);
       await r2.update({ mode: 'cloudflare', enabled: true });
-      /*
-       * And this machine becomes the one that backs up, because signing in is
-       * what decides that.
-       *
-       * The claim used to be taken only where the reader picked an account
-       * from a list. A sign-in that settles the account by itself - the grant
-       * reaches exactly one, or it is a reconnect to the one already chosen -
-       * came back connected and took nothing, so a machine reconnecting to an
-       * account another machine had taken sat there refused by a claim it had
-       * just out-signed-in. The rule is the same in both cases: whoever signed
-       * in last holds it.
-       */
-      await claimForThisMachine(r2, logger);
+      await r2.devices({ atMostEvery: 0 }).catch(() => null);
       // There is somewhere to put the fixed addresses again. Not waited for:
       // the reader is waiting on a redirect, not on two Workers.
       publishProxies();
@@ -4740,7 +4697,7 @@ async function completeCloudflareForLinks(
   const config = await r2.getConfig();
   if (config.mode === 'cloudflare' && (await cloudflare.status()).state === 'connected') {
     await r2.update({ enabled: true });
-    await claimForThisMachine(r2, logger);
+    await r2.devices({ atMostEvery: 0 }).catch(() => null);
   }
   publishProxies();
   redirect('links', undefined, '');
@@ -4856,17 +4813,7 @@ async function bringThisMachineBack(
   settings: ManagerSettingsDeps,
   running: { readonly job: Job; readonly signal: AbortSignal },
 ): Promise<void> {
-  const { r2, backups, jobs, profiles, metrics, ports, logger } = deps;
-  /*
-   * The bucket first, before anything needs to write to it.
-   *
-   * It may be claimed by whatever this machine used to be - the claim lives in
-   * the bucket precisely so that it outlives the disk - or by a different
-   * machine on the same account. Either way the person who just signed in
-   * holds the account and is sitting in front of this one, which is the whole
-   * of the argument.
-   */
-  await claimForThisMachine(r2, logger);
+  const { r2, backups, jobs, profiles, metrics, logger } = deps;
   const restored = await restoreSettings(deps, settings).catch((error: unknown) => {
     logger(logEvent('r2.settingsRestoreFailed', `[r2] the settings in the bucket could not be applied: ${error instanceof Error ? error.message : 'unknown error'}`, { reason: error instanceof Error ? error.message : 'unknown error' }));
     return null;
@@ -4978,32 +4925,20 @@ async function refillProfile(
   profile: Profile,
   running: { readonly job: Job; readonly signal: AbortSignal },
 ): Promise<void> {
-  const { r2, backups, jobs, supervisor, logger } = deps;
-  /*
-   * The backup slot is held across the whole of this, fetch included.
-   *
-   * The scheduler ticks every minute, and a minute into a restore it would
-   * find a profile holding whatever had arrived so far and write that to the
-   * bucket as a recovery point - which is then the newest one there, and the
-   * one the next machine would be given back. A backup of a profile caught
-   * mid-restore is worse than no backup: it is the shape of the reader's data
-   * with nothing in it.
-   *
-   * Reserved rather than queued, because the restore below takes the slot
-   * itself and waiting for a slot this already holds would wait forever.
-   */
+  const { r2, backups, jobs, supervisor, runtime, logger } = deps;
   const release = backups.reserve();
   try {
-    const newest = (await r2.listSnapshots())[0];
+    const newest = await findRecoveryPoint(r2, profile.id);
     if (!newest) {
       logger(logEvent('r2.recoveryFailed', '[r2] no recovery point in the bucket could be brought back: the bucket holds none', { reason: 'the bucket holds none' }));
       return;
     }
     const meter = new TransferMeter();
-    // Streamed straight into a staged copy beside the profile (or in place in
-    // saver mode); decideTrim returns no trim outside saver mode.
     const snapshot = await r2.readSnapshot(newest.profileId, newest.id);
-    const files = snapshot.files.map((file) => ({ name: file.name, sizeBytes: file.sizeBytes }));
+    const sourceDevice = await findDeviceForSnapshot(r2, newest.profileId, newest.id, { refreshIfUnchecked: true });
+    const filtered = sourceDevice ? filterDeviceFiles(snapshot.files) : null;
+    const restoredSnapshot = filtered ? { ...snapshot, files: filtered.files } : snapshot;
+    const files = restoredSnapshot.files.map((file) => ({ name: file.name, sizeBytes: file.sizeBytes }));
     const fit = await decideTrim(backups, profile, { files }, 'replace');
     if (!fit) {
       logger(logEvent('r2.recoveryTooLarge', '[r2] the newest recovery point is larger than this machine has room for, even without the files SillyTavern can do without, so it was not restored'));
@@ -5014,9 +4949,10 @@ async function refillProfile(
       signal: running.signal,
       logger: (line) => jobs.append('backup', line),
       onProgress: (progress, step) => jobs.updateOperation(running.job.id, progress, step),
-      safetyNet: saverSafetyNet(profile, backups, r2, (line) => jobs.append('backup', line)),
+      safetyNet: saverSafetyNet(profile, backups, r2, runtime, (line) => jobs.append('backup', line)),
+      ...(sourceDevice ? { afterInPlace: async () => { await r2.tookDevice(sourceDevice, snapshot, filtered?.unheld ?? []); } } : {}),
       write: (restoreOptions) => restoreSnapshotInPlace({
-        profile, r2, backups, snapshot, mode: 'replace', force: true, signal: running.signal,
+        profile, r2, backups, snapshot: restoredSnapshot, mode: 'replace', force: true, signal: running.signal,
         ...(restoreOptions.trim ? { trim: true } : {}),
         ...(restoreOptions.swap ? { swap: restoreOptions.swap } : {}),
         ...(restoreOptions.checkpoint ? { checkpoint: restoreOptions.checkpoint } : {}),
@@ -5051,56 +4987,6 @@ async function metricsFileIsEmpty(path: string): Promise<boolean> {
   } catch {
     return true;
   }
-}
-
-/**
- * The machine that just signed in becomes the machine that backs up.
- *
- * Signing in to Cloudflare is proof of holding the account, and the account
- * holder's newest manager is the one they mean: somebody who moved to a new
- * machine has thrown the old one away, and the old one is the one that used to
- * win. It used to take a button, on a console that first had to work out why
- * its backups had stopped - and what it was told was `401 unauthorized`.
- *
- * So it is not asked about any more. The claim in the bucket moves here, the
- * other machine's Worker key goes with it, and that machine finds out at its
- * next check and is told who took it and how to take it back: sign in again,
- * from there.
- *
- * Best effort. A sign-in that worked is not undone by a bucket that could not
- * be written to, and the claim is read before every write anyway.
- */
-/**
- * The machine that holds this Cloudflare account, when it is not this one.
- *
- * Read from what the last look at the bucket found rather than by looking
- * again: this is asked on the way into work that would write to the account,
- * and the answer is already on disk. Null is the ordinary case - nobody has
- * taken it, or there is no account.
- */
-async function lostTheAccount(r2: R2Manager): Promise<string | null> {
-  const owner = (await r2.getConfig()).owner;
-  return owner && !owner.mine ? owner.label : null;
-}
-
-/**
- * Why nothing can be put back from an account this machine no longer holds.
- *
- * The console has a card offering to rebuild this machine from what the
- * account remembers, and it was still offering it after another machine had
- * taken the account - over settings this manager could no longer read, with a
- * button that failed by saying the account held no settings at all. It holds
- * plenty; they are simply not this machine's to take any more.
- */
-function displacedMessage(label: string): string {
-  return `${label} signed in with this Cloudflare account, so nothing can be restored from it here. Sign in to Cloudflare again from this machine first.`;
-}
-
-async function claimForThisMachine(r2: R2Manager, logger: LogSink): Promise<void> {
-  await r2.takeOwnership().catch((error: unknown) => {
-    logger(logEvent('r2.takeOwnershipFailed', `[r2] this machine could not take the bucket: ${error instanceof Error ? error.message : 'unknown error'}`, { reason: error instanceof Error ? error.message : 'unknown error' }));
-    return null;
-  });
 }
 
 /** What finishing a Cloudflare sign-in needs beyond the connection itself. */
@@ -5206,7 +5092,10 @@ async function completeCloudflareSignIn(
     return;
   }
   try {
-    if (status.state === 'connected' && !await backingUpToDrive(r2)) await r2.update({ mode: 'cloudflare', enabled: true });
+    if (status.state === 'connected' && !await backingUpToDrive(r2)) {
+      await r2.update({ mode: 'cloudflare', enabled: true });
+      await r2.devices({ atMostEvery: 0 }).catch(() => null);
+    }
   } catch (error: unknown) {
     await giveBack();
     logger(logEvent('auth.cloudflareFailed', `[auth] signing in with Cloudflare failed: ${error instanceof Error ? error.message : 'unknown error'}`, { reason: error instanceof Error ? error.message : 'unknown error' }));
@@ -5260,9 +5149,12 @@ function isProtectedPath(pathname: string): boolean {
     || pathname.startsWith('/api/v1/profiles/')
     || pathname.startsWith('/api/v1/backups/')
     || pathname.startsWith('/api/v1/r2/')
-    || pathname === '/api/v1/sync'
-    || pathname.startsWith('/api/v1/sync/')
+    || pathname.startsWith('/api/v1/devices/')
     || pathname.startsWith('/api/v1/config/');
+}
+
+function decodeRouteParam(value: string): string {
+  try { return decodeURIComponent(value); } catch { return value; }
 }
 
 function parseConfigUpdateInput(value: unknown): ConfigUpdateInput {
@@ -6021,8 +5913,8 @@ function sendList<Row>(
   sendJson(response, 200, { [key]: result.rows, page: pageInfo(result, query.pageSize), ...extra });
 }
 
-function sendError(response: ServerResponse, statusCode: number, code: string, message: string): void {
-  const body: ApiErrorBody = { error: { code, message } };
+function sendError(response: ServerResponse, statusCode: number, code: string, message: string, details?: unknown): void {
+  const body: ApiErrorBody = { error: { code, message, ...(details !== undefined ? { details } : {}) } };
   sendJson(response, statusCode, body);
 }
 

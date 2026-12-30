@@ -107,3 +107,47 @@ test('a Google sign-in on a manager with a password says to use the password fir
   // And the grant it was refused with is handed back to Google.
   assert.equal(fake.calls.revoke, 1);
 });
+
+test('a refused Google sign-in on the password screen leaves an existing Drive connection untouched', async (t) => {
+  const { manager, base, fake } = await start({ password: PASSWORD });
+  t.after(() => manager.close());
+
+  // Connect Google Drive from the authenticated console first.
+  const login = await fetch(`${base}/api/v1/auth/login`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ password: PASSWORD }),
+  });
+  assert.equal(login.status, 200);
+  const cookie = cookieFrom(login);
+  assert.ok(cookie);
+  const csrf = (await login.json() as { session: { csrfToken: string } }).session.csrfToken;
+
+  const connect = await fetch(`${base}/api/v1/r2/google/connect`, {
+    method: 'POST',
+    headers: { cookie, 'x-csrf-token': csrf, origin: base },
+  });
+  assert.equal(connect.status, 200);
+  const connectUrl = new URL((await connect.json() as { url: string }).url);
+  const connectCode = fake.issueCode(connectUrl.searchParams.get('code_challenge') ?? '', 'owner@example.com');
+  const connected = await fetch(`${base}${GOOGLE_CALLBACK_PATH}?${new URLSearchParams({ state: connectUrl.searchParams.get('state') ?? '', code: connectCode }).toString()}`, {
+    redirect: 'manual',
+    headers: { cookie },
+  });
+  assert.equal(connected.headers.get('location'), '/?google=connected#data');
+
+  const beforeConfig = await (await fetch(`${base}/api/v1/r2`, { headers: { cookie } })).json() as { config: { mode: string; enabled: boolean; configured: boolean } };
+  assert.deepEqual([beforeConfig.config.mode, beforeConfig.config.enabled, beforeConfig.config.configured], ['google', true, true]);
+
+  // A stranger tries Google sign-in from the password screen -> refused.
+  const stranger = await signIn(base, fake, 'stranger@example.com');
+  assert.match(stranger.headers.get('location') ?? '', /google_error=google_not_owner/u);
+  assert.equal(cookieFrom(stranger), null);
+
+  // The existing Google Drive connection and R2 config are untouched.
+  const afterConfig = await (await fetch(`${base}/api/v1/r2`, { headers: { cookie } })).json() as { config: { mode: string; enabled: boolean; configured: boolean } };
+  assert.deepEqual([afterConfig.config.mode, afterConfig.config.enabled, afterConfig.config.configured], ['google', true, true]);
+  const googleStatus = await (await fetch(`${base}/api/v1/r2/google`, { headers: { cookie } })).json() as { google: { state: string; email: string } };
+  assert.equal(googleStatus.google.state, 'connected');
+  assert.equal(googleStatus.google.email, 'owner@example.com');
+});
