@@ -127,15 +127,17 @@ test('a deployed, current Worker only gets a new key, and another installation k
   assert.equal(account.secrets.get('STM_KEY_install0002'), `${second.expiresAt}.${second.key}`);
 });
 
-test('an older Worker is replaced', async () => {
+test('an older Worker is replaced and keeps another installation\'s key', async () => {
   const { account, api, fetchImpl } = await fakeCloudflare();
   const worker = new BackupWorker({ api, fetchImpl, sleep: noSleep });
-  await worker.open(ACCOUNT, 'sillytavern-manager-backup', 'install0001');
+  const first = await worker.open(ACCOUNT, 'sillytavern-manager-backup', 'install0001');
   if (account.deployed) account.deployed.version = WORKER_VERSION - 1;
   account.calls.length = 0;
-  await worker.open(ACCOUNT, 'sillytavern-manager-backup', 'install0001');
+  await worker.open(ACCOUNT, 'sillytavern-manager-backup', 'install0002');
   assert.ok(account.calls.includes(`PUT /workers/scripts/${WORKER_SCRIPT_NAME}`));
   assert.equal(account.deployed?.version, WORKER_VERSION);
+  assert.equal(account.secrets.get('STM_KEY_install0001'), `${first.expiresAt}.${first.key}`);
+  assert.equal(account.secrets.size, 2);
 });
 
 test('a Worker bound to another bucket is redeployed onto this one', async () => {

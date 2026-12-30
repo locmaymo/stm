@@ -1278,7 +1278,9 @@
       "uploadNowSettingsSame": "The bucket already holds these manager settings",
       "uploadNowMetrics": "The usage history is up to date in the bucket ({chunks} chunk(s) sent)",
       "uploadNowMetricsSame": "The bucket already holds this usage history",
-      "usageRecordSkipped": "The bucket’s own count of charged operations could not be updated: {reason}"
+      "usageRecordSkipped": "The bucket’s own count of charged operations could not be updated: {reason}",
+      "deviceCardSkipped": "The device card could not be updated in storage; the backup succeeded and the card will be written next time: {reason}",
+      "deviceIdRotated": "Another device is using the same device ID on this storage, so this device took a new ID"
     },
     "sync": {
       "catchUpFailed": "This device could not check for newer data before starting, so it starts on what it has: {reason}",

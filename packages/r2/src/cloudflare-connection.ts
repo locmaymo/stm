@@ -89,8 +89,6 @@ interface StoredConnection {
   readonly lastError: string | null;
   /** Set when Cloudflare refused for a reason the account owner has to fix there. */
   readonly problem: CloudflareAccountProblem | null;
-  /** The machine this manager handed the account to; see `surrender`. */
-  readonly displacedBy: string | null;
 }
 
 /**
@@ -181,7 +179,7 @@ export class CloudflareConnection {
       connectedAt: stored.connectedAt,
       lastError: stored.lastError,
       problem: stored.problem,
-      displacedBy: stored.displacedBy,
+      displacedBy: null,
     };
   }
 
@@ -296,9 +294,6 @@ export class CloudflareConnection {
       reconnectRequired: false,
       lastError: null,
       connectedAt: new Date(this.now()).toISOString(),
-      // Whatever took the account before, this sign-in is the newest one, so
-      // it is this machine's again and the note about losing it is not true.
-      displacedBy: null,
       // A reconnect to the same account keeps its bucket; anything else is chosen again below.
       account: previous.account,
       bucket: previous.bucket,
@@ -378,13 +373,14 @@ export class CloudflareConnection {
   }
 
   /**
-   * Sign out: this installation's Worker key goes, then the grant is revoked.
+   * Sign out: this installation's Worker key goes, the Worker itself goes if no
+   * other installation holds a key on it, and the grant is revoked at
+   * Cloudflare only when explicitly asked (`revoke: true`).
    *
    * The local grant is forgotten whatever Cloudflare answers, because the user
-   * asked for it to be gone. A revocation that failed is still reported, since
-   * the grant may then live on until the user revokes it in the dashboard.
+   * asked for it to be gone.
    */
-  public async disconnect(): Promise<{ revoked: boolean; workerKeyRemoved: boolean; workerRemoved: boolean }> {
+  public async disconnect(options: { readonly revoke?: boolean } = {}): Promise<{ revoked: boolean; workerKeyRemoved: boolean; workerRemoved: boolean }> {
     const stored = await this.load();
     let workerKeyRemoved = false;
     let workerRemoved = false;
@@ -405,85 +401,21 @@ export class CloudflareConnection {
           .then(async (keyIds) => keyIds.length === 0 && await this.worker.remove(stored.account?.id ?? ''))
           .catch(() => false);
       }
-      revoked = await revokeToken(this.client.clientId, stored.refreshToken, { fetchImpl: this.fetchImpl }).then(() => true, () => false);
+      if (options.revoke === true) {
+        revoked = await revokeToken(this.client.clientId, stored.refreshToken, { fetchImpl: this.fetchImpl }).then(() => true, () => false);
+      }
     }
     this.resetSession();
     this.accessToken = null;
     this.pending = [];
     this.offeredAccounts = [];
-    await this.save({ ...stored, refreshToken: null, scopes: [], account: null, bucket: null, connectedAt: null, reconnectRequired: false, lastError: null, problem: null, displacedBy: null });
+    await this.save({ ...stored, refreshToken: null, scopes: [], account: null, bucket: null, connectedAt: null, reconnectRequired: false, lastError: null, problem: null });
     return { revoked, workerKeyRemoved, workerRemoved };
   }
 
-  /** This installation, as the bucket's claim names it. Stable across reconnects. */
+  /** This installation's Worker key id. Stable across reconnects. */
   public async installationId(): Promise<string> {
     return (await this.load()).installationKeyId;
-  }
-
-  /**
-   * Stop another installation from reaching the bucket through the Worker.
-   *
-   * The claim in the bucket is what one manager reads to know it is not the
-   * one using this account, and a manager that respects it stops on its own.
-   * This is the other half: the key it signs with is taken off the Worker, so
-   * a machine that is not listening - an older version, one mid-run - stops
-   * too, at the first request rather than at the next check.
-   */
-  public async evict(keyId: string): Promise<boolean> {
-    const stored = await this.load();
-    if (!stored.account || !stored.scopes.includes(DEFAULT_SCOPES.workersScriptsWrite)) return false;
-    if (keyId === stored.installationKeyId) return false;
-    return await this.worker.removeKey(stored.account.id, keyId).then(() => true, () => false);
-  }
-
-  /**
-   * Give the account up, because another machine holds it now.
-   *
-   * The claim in the bucket says who is using this Cloudflare account, and a
-   * manager that reads somebody else's name in it has already lost. Until now
-   * that only stopped the backups: the grant stayed on disk and went on
-   * working, so this manager could still deploy Workers into the account,
-   * read and write objects over the REST API, and ask Cloudflare what the
-   * account had spent - all of it against an account that is not its to touch
-   * any more. The console said as much, in the one sentence it had for a
-   * Worker that would not answer: backups are going the slower way for now.
-   *
-   * So the credentials go, here, on the machine that lost. Nothing is left to
-   * reach the account with: no refresh token, no access token, no Worker
-   * session. What stays is the account and bucket it was using, because they
-   * are how a sign-in from here lands back on the same bucket rather than
-   * making a second one - and the name of the machine that took it, because
-   * that is the whole of what the reader needs to be told.
-   *
-   * This is deliberately local. Cloudflare's own revocation endpoint is not
-   * called: the grant this manager would revoke is one Cloudflare issued to
-   * this client for this user, and the machine that has just taken the account
-   * holds one issued the same way. Revoking from here to be thorough risks
-   * ending theirs too - on a machine nobody is watching, to tidy up a token
-   * that has already been thrown away. Signing out by hand still revokes,
-   * because that is somebody asking for it on the machine in front of them.
-   *
-   * Returns whether anything was given up, so a caller can say so once rather
-   * than on every check.
-   */
-  public async surrender(by: string, reason: string): Promise<boolean> {
-    const stored = await this.load();
-    if (!stored.refreshToken) return false;
-    this.resetSession();
-    this.accessToken = null;
-    this.refreshing = null;
-    this.pending = [];
-    this.offeredAccounts = [];
-    await this.save({
-      ...stored,
-      refreshToken: null,
-      scopes: [],
-      reconnectRequired: true,
-      problem: null,
-      lastError: reason.slice(0, 500),
-      displacedBy: by.slice(0, 120),
-    });
-    return true;
   }
 
   /**
@@ -690,7 +622,6 @@ export class CloudflareConnection {
         reconnectRequired: false,
         lastError: null,
         problem: null,
-        displacedBy: null,
       };
       await this.save(fresh);
     }
@@ -725,6 +656,8 @@ function parseStored(value: unknown): StoredConnection {
   }
   const account = isRecord(value.account) && typeof value.account.id === 'string' && typeof value.account.name === 'string' ? { id: value.account.id, name: value.account.name } : null;
   const bucket = isRecord(value.bucket) && typeof value.bucket.name === 'string' ? { name: value.bucket.name, jurisdiction: (typeof value.bucket.jurisdiction === 'string' ? value.bucket.jurisdiction : 'default') as R2Jurisdiction } : null;
+  // Legacy displaced state is treated simply as needing to sign in again.
+  const displaced = typeof value.displacedBy === 'string' && value.displacedBy.length > 0;
   return {
     schemaVersion: SCHEMA_VERSION,
     installationKeyId: value.installationKeyId,
@@ -733,10 +666,9 @@ function parseStored(value: unknown): StoredConnection {
     account,
     bucket,
     connectedAt: typeof value.connectedAt === 'string' ? value.connectedAt : null,
-    reconnectRequired: value.reconnectRequired === true,
+    reconnectRequired: value.reconnectRequired === true || displaced,
     lastError: typeof value.lastError === 'string' ? value.lastError : null,
     problem: value.problem === 'r2_not_enabled' ? 'r2_not_enabled' : null,
-    displacedBy: typeof value.displacedBy === 'string' && value.displacedBy ? value.displacedBy : null,
   };
 }
 

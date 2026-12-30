@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { hostname, type as systemType } from 'node:os';
 import { mkdir, open, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { formatBytes, logEvent, logLineText, type BackupContents, type LogSink, type ManagerSettingsRecord, type Profile, type R2CheckResult, type R2CloudflareUsage, type DeviceSyncStatus, type DevicesStatus, type OtherDevice, type R2Config, type R2ConnectionMode, type R2UsageResponse, type R2UsageWarning, type R2EnvironmentField, type R2Object, type R2SnapshotSummary, type R2Transfer, type R2Usage, type TransferProgress } from '../../contracts/src/index.js';
+import { formatBytes, logEvent, logLineText, type BackupContents, type DevicesStatus, type LogSink, type ManagerSettingsRecord, type OtherDevice, type Profile, type R2CheckResult, type R2CloudflareUsage, type R2Config, type R2ConnectionMode, type R2EnvironmentField, type R2Object, type R2SnapshotSummary, type R2Transfer, type R2Usage, type R2UsageResponse, type R2UsageWarning, type TransferProgress } from '../../contracts/src/index.js';
 import { describeContents } from '../../backup/src/contents.js';
 import { parseS3Endpoint, R2_FREE_TIER, readR2Usage } from '../../cloudflare/src/index.js';
 import { ioConcurrency, runPooled } from '../../platform/src/index.js';
@@ -10,15 +10,37 @@ import type { PlatformPaths } from '../../platform/src/index.js';
 import type { CloudflareConnection, KnownBucket } from './cloudflare-connection.js';
 import { DRIVE_TARGET_LABEL, type GoogleConnection } from './google-connection.js';
 import { DRIVE_TRANSFERS } from './drive-store.js';
+import {
+  contentKeyOf,
+  deviceCardKey,
+  DeviceStateStore,
+  DEVICES_PREFIX,
+  editsAtOrBelow,
+  ensureLegacyLine,
+  generateDeviceId,
+  generateNonce,
+  isValidDeviceId,
+  LEGACY_LINE_OBJECT,
+  mergeEdits,
+  parseDeviceCard,
+  parseDeviceKeyId,
+  readDeviceCard,
+  readSweepMark,
+  relationOf,
+  sameEdits,
+  SWEEP_OBJECT,
+  writeDeviceCard,
+  writeSweepMark,
+  type CachedDevice,
+  type DeviceCard,
+  type EditCounts,
+} from './devices.js';
 import { BlobLedger } from './ledger.js';
-import { DeviceLine, type Generation, type LineRecord, type LineState } from './line.js';
 import { S3ObjectStore, type R2Credentials } from './s3.js';
-import { R2Error, type Billing, type ObjectRecord, type ObjectStore } from './store.js';
-import type { SlotOptions } from './slot.js';
-import { claimIsStale, readClaim, writeClaim, CLAIM_OBJECT, CLAIM_REFRESH_MS, type BucketClaim } from './owner.js';
+import { R2Error, R2HttpError, type Billing, type ObjectRecord, type ObjectStore } from './store.js';
 import { addOperations, monthKey, readUsage, writeUsage, USAGE_FLUSH_MS, USAGE_OBJECT } from './usage-record.js';
-import { readManagerSettings, settingsUnchanged, writeManagerSettings, MANAGER_SETTINGS_MIN_INTERVAL_MS, MANAGER_SETTINGS_OBJECT, MANAGER_SETTINGS_PREVIOUS_OBJECT } from './manager-settings.js';
-import { readMetricsArchive, writeMetricsArchive, METRICS_OBJECT } from './metrics-archive.js';
+import { readManagerSettings, settingsUnchanged, writeManagerSettings, MANAGER_SETTINGS_MIN_INTERVAL_MS, MANAGER_SETTINGS_OBJECT, MANAGER_SETTINGS_PREFIX } from './manager-settings.js';
+import { readMetricsArchive, writeMetricsArchive, METRICS_OBJECT, METRICS_PREFIX } from './metrics-archive.js';
 import {
   blobKey,
   decodeBlob,
@@ -41,8 +63,7 @@ export { CloudflareConnection } from './cloudflare-connection.js';
 export type { KnownBucket } from './cloudflare-connection.js';
 export { GoogleConnection } from './google-connection.js';
 export type { GoogleAccount, GooglePurpose } from './google-connection.js';
-export type { Generation, LineRecord, LineState } from './line.js';
-export { planSync, sameContent, type SyncAction, type SyncPlan, type SyncPlanInput } from './sync-plan.js';
+export { contentKeyOf, mergeEdits, parseDeviceCard, relationOf, type DeviceCard, type DeviceVersion, type EditCounts } from './devices.js';
 export type { HashedFile, R2Snapshot } from './sync.js';
 
 const R2_STATE_FILE = 'r2-config.json';
@@ -59,10 +80,16 @@ const MASKED_SECRET = '********';
 const OBJECT_PREFIX = 'sillytavern-manager/';
 const BLOB_PREFIX = `${OBJECT_PREFIX}blobs/`;
 const SNAPSHOT_PREFIX = `${OBJECT_PREFIX}snapshots/`;
-const CLAIM_KEY = `${OBJECT_PREFIX}${CLAIM_OBJECT}`;
+const DEVICES_FULL_PREFIX = `${OBJECT_PREFIX}${DEVICES_PREFIX}`;
+const SETTINGS_FULL_PREFIX = `${OBJECT_PREFIX}${MANAGER_SETTINGS_PREFIX}`;
+const METRICS_FULL_PREFIX = `${OBJECT_PREFIX}${METRICS_PREFIX}`;
+const SYNC_PREFIX = `${OBJECT_PREFIX}sync/`;
+const SWEEP_KEY = `${OBJECT_PREFIX}${SWEEP_OBJECT}`;
+const LEGACY_LINE_KEY = `${OBJECT_PREFIX}${LEGACY_LINE_OBJECT}`;
+const LEGACY_CLAIM_KEY = `${OBJECT_PREFIX}owner.json`;
 const USAGE_KEY = `${OBJECT_PREFIX}${USAGE_OBJECT}`;
 const MANAGER_SETTINGS_KEY = `${OBJECT_PREFIX}${MANAGER_SETTINGS_OBJECT}`;
-const MANAGER_SETTINGS_PREVIOUS_KEY = `${OBJECT_PREFIX}${MANAGER_SETTINGS_PREVIOUS_OBJECT}`;
+const LEGACY_SETTINGS_PREVIOUS_KEY = `${OBJECT_PREFIX}manager-previous.json`;
 const METRICS_KEY = `${OBJECT_PREFIX}${METRICS_OBJECT}`;
 /** How long Cloudflare's usage figures are reused before asking again. */
 const CLOUD_USAGE_TTL_MS = 15 * 60 * 1000;
@@ -70,10 +97,8 @@ const CLOUD_USAGE_TTL_MS = 15 * 60 * 1000;
 const CLOUD_USAGE_GUARD_MAX_AGE_MS = 60 * 60 * 1000;
 /** A figure this close to its limit is worth saying something about. */
 const WARNING_RATIO = 0.8;
-/** How old a chunk nothing names must be before a sweep of shared storage removes it. */
-const SHARED_SWEEP_GRACE_MS = 24 * 60 * 60 * 1000;
-/** Where the devices sharing the data keep their order; see `line.ts`. */
-const SYNC_PREFIX = `${OBJECT_PREFIX}sync/`;
+/** How old an unreferenced chunk must be (by storage time) before a sweep removes it. */
+const SWEEP_GRACE_MS = 24 * 60 * 60 * 1000;
 /** One listing page. R2 caps it here too, so asking for more changes nothing. */
 const LIST_PAGE_KEYS = 1000;
 /**
@@ -198,14 +223,6 @@ interface StoredR2Config {
    */
   readonly lastMetrics: HashedFile | null;
   /**
-   * The bucket's claim as this manager last read it; see `owner.ts`.
-   *
-   * Kept here so the panel can say who holds the bucket without a request to
-   * R2 behind every poll of the settings. It is what was true at `checkedAt`,
-   * which is enough for a line on a card and never enough to act on.
-   */
-  readonly claim: { readonly keyId: string; readonly label: string; readonly claimedAt?: string; readonly lastSeenAt: string; readonly mine: boolean; readonly checkedAt: string } | null;
-  /**
    * The setup another machine left here that the reader has already answered.
    *
    * Held as the `writtenAt` of the record they answered about, so a machine
@@ -233,35 +250,10 @@ export interface R2ManagerOptions {
   /** The Google Drive connection, when this manager has a Google sign-in. */
   readonly google?: GoogleConnection;
   /**
-   * What this machine is called in the bucket's claim; see `machineLabel`
+   * What this machine is called on its device card; see `machineLabel`
    * for what is used when this is not given.
    */
   readonly installationLabel?: string;
-  /**
-   * Told when this machine gives the Cloudflare account up; see `surrenderAccount`.
-   *
-   * Everything this manager deployed into that account stopped being its own
-   * the moment somebody else signed in with it - including the two Workers
-   * that give the tunnels a fixed address, which the other machine has by now
-   * redeployed at its own tunnel. What is remembered here about them is
-   * therefore about somebody else's Worker.
-   */
-  readonly onSurrender?: () => void;
-  /** How long a device waits when it reaches for the next generation; for tests. */
-  readonly slot?: SlotOptions;
-}
-
-/** What the claim needs from a signed-in provider; see `signedIn`. */
-interface SignedInAccount {
-  /** How the account is named in messages: "signed in with this <name>". */
-  readonly name: string;
-  /** What the reader does to take it back, as the end of a sentence. */
-  readonly signInAgain: string;
-  installationId(): Promise<string>;
-  usable(): Promise<boolean>;
-  connectedAt(): Promise<string | null>;
-  surrender(by: string, reason: string): Promise<boolean>;
-  evict(keyId: string): Promise<boolean>;
 }
 
 export interface R2UpdateInput {
@@ -316,12 +308,6 @@ export interface R2SyncInput {
   /** The SillyTavern running here, for a device on another version to be told. */
   readonly sillyTavernVersion?: string | null;
   readonly tier?: 'hot' | 'cold';
-  /**
-   * False to put this device's data in storage without declaring it the newest
-   * state of the shared data: the copy taken before catching up with another
-   * device. Ignored on a device that shares with none.
-   */
-  readonly generation?: boolean;
   readonly signal?: AbortSignal;
   readonly onProgress?: (progress: TransferProgress) => void;
 }
@@ -353,13 +339,12 @@ export class R2Manager {
   private readonly logger: LogSink;
   private readonly fetchImpl: typeof fetch;
   private readonly ledger: BlobLedger;
-  /** This device's place among the devices sharing the data; see `line.ts`. */
-  private readonly line: DeviceLine;
-  /**
-   * The line found on storage this device is connected to and has not joined.
-   * Kept in memory: it is read again whenever this device tries to send.
-   */
-  private invitation: LineRecord | null = null;
+  /** Per-device cards and local state; see `devices.ts`. */
+  private readonly devicesStore: DeviceStateStore;
+  /** Single-flight refresh so concurrent `devices()` polls share one listing. */
+  private devicesRefresh: Promise<void> | null = null;
+  /** Exact cards read via `readDevice`, keyed by `deviceId:snapshotId`, for `tookDevice`. */
+  private readonly readCards = new Map<string, DeviceCard>();
   private readonly cloudflare: CloudflareConnection | null;
   private readonly google: GoogleConnection | null;
   private readonly fixedLabel: string | null;
@@ -367,7 +352,6 @@ export class R2Manager {
   private address: string | null = null;
   /** This installation's id, the last resort for a name; see `machineLabel`. */
   private installId: string | null = null;
-  private readonly onSurrender: (() => void) | null;
   private configState: StoredR2Config | null = null;
   /** The local backup interval an older version kept in this file, until it is handed over. */
   private legacyLocalInterval: number | null = null;
@@ -406,11 +390,10 @@ export class R2Manager {
     this.logger = options.logger ?? ((line) => console.log(logLineText(line)));
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.ledger = new BlobLedger({ path: join(this.paths.state, R2_LEDGER_FILE) });
-    this.line = new DeviceLine({ directory: this.paths.state, prefix: OBJECT_PREFIX, now: this.now, ...(options.slot ? { slot: options.slot } : {}) });
+    this.devicesStore = new DeviceStateStore(this.paths.state);
     this.cloudflare = options.cloudflare ?? null;
     this.google = options.google ?? null;
     this.fixedLabel = options.installationLabel ? options.installationLabel.slice(0, 120) : null;
-    this.onSurrender = options.onSurrender ?? null;
   }
 
   /**
@@ -504,10 +487,6 @@ export class R2Manager {
     const bucket = await this.bucketName();
     try {
       const config = await this.requireUsable();
-      // Pressing Check is the first thing done after connecting, and the
-      // answer somebody most needs then is that this account is already
-      // somebody else's.
-      await this.requireOwnership(config);
       const objects = await this.listAll(config, OBJECT_PREFIX);
       const found = summarizeObjects(objects);
       const previous = await this.currentPeriod(config);
@@ -616,17 +595,11 @@ export class R2Manager {
     return await this.exclusive(async () => {
       const targetSync = await this.syncTarget(await this.requireUsable());
       const config = targetSync.config;
+      const target = targetSync.target;
       let ledgerVerified = Boolean(input.ledgerVerified) || targetSync.listed;
-      await this.requireOwnership(config);
-      const place = await this.line.state();
-      const shared = place !== null && place.profileId === input.profile.id ? place : null;
-      // Whether this run moves the shared data on, or only puts this device's copy in storage.
-      const advance = shared !== null && input.generation !== false;
-      if (advance && (shared.files === null || shared.behind)) {
-        throw new R2Error('sync_behind', `${shared.behind?.label || 'Another device'} has newer data. This device takes that in before it sends its own.`);
-      }
-      const remoteProfile = shared?.lineId ?? input.profile.id;
-      if (shared && await this.trustLedger(config, shared)) ledgerVerified = true;
+      const client = this.client(config);
+      const sweepCheck = await this.trustLedger(config, target, client);
+      if (sweepCheck.rebuilt) ledgerVerified = true;
       const usage = await this.currentPeriod(config);
       // Cloudflare sees what this manager's own count cannot: another machine
       // on the same bucket, or objects put there some other way. The larger of
@@ -644,7 +617,6 @@ export class R2Manager {
         throw new R2Error('r2_operation_ceiling', `${writesUsed} charged writes have been used this month, at or above the ${config.maxWriteOperations} ceiling.`);
       }
 
-      const client = this.client(config);
       if (input.tier === 'cold' && !ledgerVerified) {
         // Verify that chunks recorded in the ledger are still in storage so
         // externally deleted blobs are re-uploaded from disk instead of leaving
@@ -726,23 +698,48 @@ export class R2Manager {
           .filter((source) => !carriedFallback.has(source.file.name))
           .map((source) => { const file = rehashed.get(source.file.name); return file ? { ...source, file } : source; });
         const carried = [...(input.carried ?? []), ...carriedFallback.values()];
-        const files = mergeFiles(sources, carried, dropped);
+        const deviceState = await this.devicesStore.forTarget(target, this.installId);
+        const inputNames = new Set<string>([
+          ...sources.filter((source) => !dropped.has(source.file.name)).map((source) => source.file.name),
+          ...carried.map((file) => file.name),
+        ]);
+        // Keep unheld files from another device until a file with that name appears here.
+        const keptUnheld = deviceState.unheld.filter((file) => !inputNames.has(file.name));
+        let files = mergeFiles(sources, [...carried, ...keptUnheld], dropped);
         const missing = [...unreadable].sort();
         const links = new Set(input.linked ?? []);
         const retry = missing.filter((name) => !links.has(name)).length;
         const contents = describeContents(files.map((file) => file.name), missing, input.plugins);
         const createdAt = this.now().toISOString();
-        const nextFingerprint = retry > 0
-          ? (config.lastFingerprint === input.fingerprint ? null : config.lastFingerprint)
-          : input.fingerprint;
+        const nextContentKey = contentKeyOf(files);
 
-        // While files stay unreadable we do not record the fingerprint as sent,
-        // so later runs retry — but avoid writing identical snapshots repeatedly.
-        const duplicate = retry > 0
-          && input.previous != null
+        const sameAsPrevious = input.previous != null
           && sameFileList(files, input.previous.files)
           && sameMissing(contents.missing, input.previous.contents?.missing);
-        if (duplicate) {
+        // Nothing new to send: reuse the previous snapshot, and still publish a
+        // device card pointing to it when this storage does not have ours yet.
+        if (sameAsPrevious && (retry > 0 || uploadedChunks === 0)) {
+          const needsCard = deviceState.nonce === null
+            || deviceState.cardSnapshotId !== input.previous.id
+            || deviceState.contentKey !== nextContentKey
+            || keptUnheld.length !== deviceState.unheld.length;
+          let cardOk = true;
+          if (needsCard) {
+            await this.markLegacyLine(client, target, input.previous.profileId);
+            cardOk = await this.publishDeviceCard(client, target, {
+              profileId: input.previous.profileId,
+              snapshotId: input.previous.id,
+              sillyTavernVersion: input.sillyTavernVersion ?? null,
+              fileCount: files.length,
+              contents,
+              contentKey: nextContentKey,
+              keptUnheld,
+              createdAt,
+            });
+          }
+          const nextFingerprint = (retry > 0 || !cardOk)
+            ? (config.lastFingerprint === input.fingerprint ? null : config.lastFingerprint)
+            : input.fingerprint;
           const nextUsage: StoredUsage = {
             ...usage,
             storageBytes: usage.storageBytes + uploadedBytes,
@@ -776,35 +773,50 @@ export class R2Manager {
           };
         }
 
+        // Re-check the sweep mark right before writing the snapshot: if another
+        // device swept while we were uploading, verify and re-upload any lost chunks.
+        const markNow = await readSweepMark(client, SWEEP_KEY);
+        if (markNow !== sweepCheck.mark) {
+          const repaired = await this.repairAfterSweep(config, target, client, files, sources, markNow, input.signal);
+          files = repaired.files;
+          uploadedChunks += repaired.uploadedChunks;
+          uploadedBytes += repaired.uploadedBytes;
+        }
+
+        const finalContents = describeContents(files.map((file) => file.name), missing, input.plugins);
+        const finalContentKey = contentKeyOf(files);
         const snapshot: R2Snapshot = {
           schemaVersion: 1,
-          id: snapshotId(createdAt, files, contents),
+          id: snapshotId(createdAt, files, finalContents),
           createdAt,
-          profileId: remoteProfile,
+          profileId: input.profile.id,
           profileName: input.profile.name,
           layout: input.profile.layout,
           fingerprint: input.fingerprint,
           files,
-          contents,
+          contents: finalContents,
         };
         const body = await encodeSnapshot(snapshot);
-        const key = snapshotKey(OBJECT_PREFIX, remoteProfile, snapshot.id);
+        const key = snapshotKey(OBJECT_PREFIX, input.profile.id, snapshot.id);
         await client.putObject(key, body, 'application/gzip');
-        /*
-         * Everything the recovery point names is in storage, so now it may be
-         * declared the newest state of the shared data. A device that loses
-         * the number has lost nothing else: what it just sent stays where it
-         * is, and is what its own changes are read back from when it catches up.
-         */
-        if (advance) {
-          const committed = await this.line.commit(client, snapshot.id, files, { id: this.installId ?? '', label: this.installationLabel() });
-          if (!committed.won) {
-            await this.recordCharges();
-            if (!committed.head) throw new R2Error('sync_busy', 'Storage was too slow to take this change in order. It is sent again on the next run.');
-            this.logger(logEvent('sync.superseded', `[sync] ${committed.head.device.label} moved the shared data on first, so this device stops sending until it has caught up`, { label: committed.head.device.label }));
-            throw new R2Error('sync_superseded', `${committed.head.device.label} is using this data now. This device catches up before it sends anything more.`);
-          }
-        }
+
+        // Keep older managers (1.3.0-1.3.6) from claiming owner.json or sweeping without grace.
+        await this.markLegacyLine(client, target, input.profile.id);
+
+        // Publish our device card; failure here must not fail the backup itself.
+        const cardWritten = await this.publishDeviceCard(client, target, {
+          profileId: input.profile.id,
+          snapshotId: snapshot.id,
+          sillyTavernVersion: input.sillyTavernVersion ?? null,
+          fileCount: files.length,
+          contents: finalContents,
+          contentKey: finalContentKey,
+          keptUnheld,
+          createdAt,
+        });
+        const nextFingerprint = (retry > 0 || !cardWritten)
+          ? (config.lastFingerprint === input.fingerprint ? null : config.lastFingerprint)
+          : input.fingerprint;
 
         const nextUsage: StoredUsage = {
           ...usage,
@@ -817,7 +829,7 @@ export class R2Manager {
           lastUploadAt: createdAt,
           ...(input.tier === 'cold' ? { lastColdUploadAt: createdAt } : {}),
           lastFingerprint: nextFingerprint,
-          lastSnapshot: { profileId: remoteProfile, id: snapshot.id },
+          lastSnapshot: { profileId: input.profile.id, id: snapshot.id },
           usage: nextUsage,
         });
         await this.recordCharges();
@@ -835,7 +847,7 @@ export class R2Manager {
             indexBytes: body.byteLength,
             fileCount: files.length,
             dataBytes: files.reduce((sum, file) => sum + file.sizeBytes, 0),
-            contents,
+            contents: finalContents,
           },
           fileCount: files.length,
           uploadedChunks,
@@ -870,7 +882,7 @@ export class R2Manager {
   /** The recovery points in the bucket, newest first. */
   public async listSnapshots(profileId?: string): Promise<R2SnapshotSummary[]> {
     const config = await this.load();
-    const prefix = profileId ? `${SNAPSHOT_PREFIX}${await this.remoteProfile(profileId)}/` : SNAPSHOT_PREFIX;
+    const prefix = profileId ? `${SNAPSHOT_PREFIX}${profileId}/` : SNAPSHOT_PREFIX;
     try {
       return (await this.listAll(config, prefix))
         .map((object) => toSnapshotSummary(object))
@@ -891,7 +903,7 @@ export class R2Manager {
    */
   public async latestSnapshot(profileId: string): Promise<R2Snapshot | null> {
     const config = await this.load();
-    const remembered = config.lastSnapshot?.profileId === await this.remoteProfile(profileId) ? config.lastSnapshot.id : null;
+    const remembered = config.lastSnapshot?.profileId === profileId ? config.lastSnapshot.id : null;
     if (remembered) {
       try {
         return await this.readSnapshot(profileId, remembered);
@@ -901,6 +913,66 @@ export class R2Manager {
     }
     const listed = (await this.listSnapshots(profileId))[0];
     return listed ? await this.readSnapshot(profileId, listed.id) : null;
+  }
+
+  /**
+   * The best recovery point for a blank machine: among the newest point of each
+   * profile (preferring what a device card points to), the newest one that holds
+   * chats; or the newest point overall when none holds chats.
+   */
+  public async newestForRecovery(exceptProfileId?: string): Promise<R2SnapshotSummary | null> {
+    const config = await this.load();
+    const client = this.client(config);
+    try {
+      const listed = (await this.listAll(config, SNAPSHOT_PREFIX, client))
+        .map((object) => toSnapshotSummary(object))
+        .filter((summary): summary is R2SnapshotSummary => summary !== null && summary.profileId !== exceptProfileId)
+        .sort((left, right) => right.id.localeCompare(left.id));
+      if (listed.length === 0) return null;
+
+      const byKey = new Map<string, R2SnapshotSummary>();
+      const newestByProfile = new Map<string, R2SnapshotSummary>();
+      for (const summary of listed) {
+        byKey.set(`${summary.profileId}/${summary.id}`, summary);
+        if (!newestByProfile.has(summary.profileId)) newestByProfile.set(summary.profileId, summary);
+      }
+
+      // Prefer the recovery point a device card explicitly points to for its profile.
+      const cardObjects = await this.listAll(config, DEVICES_FULL_PREFIX, client).catch(() => [] as ObjectRecord[]);
+      const bestCardAt = new Map<string, number>();
+      for (const object of cardObjects) {
+        const id = parseDeviceKeyId(object.key, OBJECT_PREFIX);
+        if (!id) continue;
+        const card = await readDeviceCard(client, object.key).catch(() => null);
+        if (!card || card.id !== id || card.profileId === exceptProfileId) continue;
+        const referenced = byKey.get(`${card.profileId}/${card.snapshotId}`);
+        if (!referenced) continue;
+        const at = Date.parse(card.at);
+        const previousAt = bestCardAt.get(card.profileId);
+        if (previousAt !== undefined && Number.isFinite(previousAt) && (!Number.isFinite(at) || at <= previousAt)) continue;
+        bestCardAt.set(card.profileId, at);
+        newestByProfile.set(card.profileId, referenced.contents === undefined && card.contents ? { ...referenced, contents: card.contents } : referenced);
+      }
+
+      const candidates = [...newestByProfile.values()].sort(compareSummariesNewestFirst);
+      for (const candidate of candidates) {
+        if (await this.summaryHasChats(client, candidate)) return candidate;
+      }
+      return candidates[0] ?? null;
+    } finally {
+      await this.recordCharges().catch(() => undefined);
+    }
+  }
+
+  private async summaryHasChats(client: ObjectStore, summary: R2SnapshotSummary): Promise<boolean> {
+    if (summary.contents !== undefined) return summary.contents.chats > 0;
+    try {
+      const snapshot = await decodeSnapshot(await client.getObject(snapshotKey(OBJECT_PREFIX, summary.profileId, summary.id)));
+      const contents = snapshot.contents ?? describeContents(snapshot.files.map((file) => file.name));
+      return contents.chats > 0;
+    } catch {
+      return false;
+    }
   }
 
   /** How many files the newest recovery point sent from here is short of, read from its name. */
@@ -924,7 +996,7 @@ export class R2Manager {
   public async readSnapshot(profileId: string, snapshotIdentifier: string): Promise<R2Snapshot> {
     const config = await this.load();
     try {
-      return await decodeSnapshot(await this.client(config).getObject(snapshotKey(OBJECT_PREFIX, await this.remoteProfile(profileId), snapshotIdentifier)));
+      return await decodeSnapshot(await this.client(config).getObject(snapshotKey(OBJECT_PREFIX, profileId, snapshotIdentifier)));
     } finally {
       await this.recordCharges();
     }
@@ -953,29 +1025,32 @@ export class R2Manager {
   }
 
   /**
-   * Thin the recovery points down to what retention asks for.
+   * Thin the recovery points of `profileId` down to what retention asks for.
    *
-   * Deleting the index is free and does not free any space on its own - the
-   * chunks it named are still there, shared with every other snapshot that
-   * wants them. Working out which ones nobody wants any more is the reconcile's
-   * job, because it is the expensive half.
+   * Never touches any other profile's recovery points, and never deletes a
+   * recovery point that any device card points to.
    */
   public async pruneSnapshots(profileId: string): Promise<R2SnapshotSummary[]> {
     return await this.exclusive(async () => {
       const config = await this.load();
-      const place = await this.line.state();
-      const shared = place !== null && place.profileId === profileId ? place : null;
-      // Only a device that holds the newest data knows which point the others start from.
-      if (shared && (shared.files === null || shared.behind)) return [];
-      const remote = shared?.lineId ?? profileId;
+      const client = this.client(config);
       const snapshots = await this.listSnapshots(profileId);
       const keep = selectRetained(snapshots, config);
-      // Whatever its date says: a device whose clock is wrong may have written it.
-      if (shared?.snapshotId) keep.add(shared.snapshotId);
+      if (config.lastSnapshot?.profileId === profileId) keep.add(config.lastSnapshot.id);
+      // Protect any recovery point referenced by a device card, whatever its age.
+      const cardObjects = await this.listAll(config, DEVICES_FULL_PREFIX, client);
+      for (const object of cardObjects) {
+        const id = parseDeviceKeyId(object.key, OBJECT_PREFIX);
+        if (!id) continue;
+        const card = await readDeviceCard(client, object.key);
+        if (card && card.id === id && card.profileId === profileId) keep.add(card.snapshotId);
+      }
       const removed = snapshots.filter((snapshot) => !keep.has(snapshot.id));
-      if (removed.length === 0) return [];
-      const client = this.client(config);
-      for (const snapshot of removed) await client.deleteObject(snapshotKey(OBJECT_PREFIX, remote, snapshot.id));
+      if (removed.length === 0) {
+        await this.recordCharges();
+        return [];
+      }
+      for (const snapshot of removed) await client.deleteObject(snapshotKey(OBJECT_PREFIX, profileId, snapshot.id));
       const usage = await this.currentPeriod(config);
       await this.save({
         ...config,
@@ -994,30 +1069,21 @@ export class R2Manager {
    * Make what the manager believes match what the bucket holds, and take back
    * the space nothing points at any more.
    *
-   * This is the only operation that lists the whole store, and the only one
-   * whose cost grows with how much is in it, which is why it runs on its own
-   * slow clock rather than with every backup.
+   * Always assumes another device may be mid-upload: only unreferenced chunks
+   * older than 24 hours (measured by storage's own `lastModified` clock) are
+   * collected, and `sync/sweep.json` is written before the first deletion so
+   * other devices rebuild their chunk ledger before trusting it.
    */
   public async reconcile(): Promise<R2ReconcileResult> {
     return await this.exclusive(async () => {
       const config = await this.requireUsable();
-      // The one operation that deletes by inference rather than by name, and
-      // the one that another machine's half-finished upload looks like rubbish to.
-      await this.requireOwnership(config);
+      const target = await this.storageTarget(config);
       const client = this.client(config);
       const objects = await this.listAll(config, OBJECT_PREFIX, client);
-      const { blobs, snapshotKeys, legacyObjectCount, legacyBytes } = summarizeObjects(objects);
+      const { blobs, snapshotKeys, metricsKeys, legacyObjectCount, legacyBytes } = summarizeObjects(objects);
       /*
        * A listing without the recovery point this machine wrote last is not
        * the whole bucket, whatever it says.
-       *
-       * This deletes everything no listed recovery point names, so a listing
-       * that lost its recovery points deletes chunks that are wanted. It
-       * happened on Google Drive: a page of another listing took the place of
-       * the second page of this one, and a thousand chunks of the newest point
-       * went. Nothing is collected then; the next sweep reads again. A bucket
-       * this machine knows of no recovery point in - a first upload stopped
-       * before its index - is still swept.
        */
       const remembered = config.lastSnapshot ? snapshotKey(OBJECT_PREFIX, config.lastSnapshot.profileId, config.lastSnapshot.id) : null;
       const lostRemembered = remembered !== null && !snapshotKeys.includes(remembered);
@@ -1037,34 +1103,32 @@ export class R2Manager {
       }
       const wanted = referencedHashes(snapshots);
       /*
-       * The usage log's chunks are named by its own index, not by any recovery
-       * point, and this sweep deletes by inference: without them the whole log
-       * would be collected as rubbish the first time a reconcile ran, and the
-       * next run would send all of it again.
-       *
-       * A missing index is not an empty one. If it cannot be read, nothing is
-       * collected at all rather than everything the log holds.
+       * Keep chunks referenced by every metrics archive (each device's
+       * `metrics/<deviceId>.json` and the legacy `metrics.json`).
        */
-      const archive = await readMetricsArchive(client, METRICS_KEY);
-      for (const chunk of archive?.chunks ?? []) wanted.add(chunk.hash);
+      for (const key of metricsKeys) {
+        const archive = await readMetricsArchive(client, key);
+        for (const chunk of archive?.chunks ?? []) wanted.add(chunk.hash);
+      }
+
+      // Measure "now" by storage's own clock (max lastModified in the listing),
+      // falling back to local clock only when no object carries a timestamp.
+      const storageNow = latestObjectTime(objects) ?? this.now().getTime();
+      const collectBefore = storageNow - SWEEP_GRACE_MS;
+
       let collectedBlobs = 0;
       let collectedBytes = 0;
       const collected: string[] = [];
-      /*
-       * On shared storage another device may be halfway through sending: its
-       * chunks are there and the recovery point naming them is not yet. Only
-       * chunks old enough for that to be over are collected, and the other
-       * devices are told chunks went; see `DeviceLine.sweepMark`.
-       */
-      const place = await this.line.state();
-      const collectBefore = place ? this.now().getTime() - SHARED_SWEEP_GRACE_MS : null;
       let marked = false;
       for (const [hash, object] of blobs) {
         if (wanted.has(hash)) continue;
-        if (collectBefore !== null) {
-          const stored = object.lastModified ? Date.parse(object.lastModified) : Number.NaN;
-          if (!Number.isFinite(stored) || stored > collectBefore) continue;
-          if (!marked) { await this.line.markSweep(client); marked = true; }
+        const stored = object.lastModified ? Date.parse(object.lastModified) : Number.NaN;
+        if (!Number.isFinite(stored) || stored > collectBefore) continue;
+        if (!marked) {
+          const markId = await writeSweepMark(client, SWEEP_KEY, this.now());
+          const state = await this.devicesStore.forTarget(target, this.installId);
+          await this.devicesStore.save({ ...state, sweep: markId });
+          marked = true;
         }
         await client.deleteObject(object.key);
         collected.push(hash);
@@ -1097,7 +1161,7 @@ export class R2Manager {
         legacyBytes,
         lastReconciledAt: this.now().toISOString(),
       };
-      await this.save({ ...(await this.load()), ledgerTarget: await this.storageTarget(config), usage });
+      await this.save({ ...(await this.load()), ledgerTarget: target, usage });
       await this.recordCharges();
       // The sweep is the most expensive thing the manager does to a bucket -
       // one listing per thousand objects - so what it spent is worth writing
@@ -1120,7 +1184,7 @@ export class R2Manager {
       const config = await this.requireUsable();
       const client = this.client(config);
       const objects = await this.listAll(config, OBJECT_PREFIX, client);
-      const legacy = objects.filter((object) => !object.key.startsWith(BLOB_PREFIX) && !object.key.startsWith(SNAPSHOT_PREFIX) && !object.key.startsWith(SYNC_PREFIX) && object.key !== CLAIM_KEY && object.key !== USAGE_KEY && object.key !== MANAGER_SETTINGS_KEY && object.key !== MANAGER_SETTINGS_PREVIOUS_KEY && object.key !== METRICS_KEY);
+      const legacy = objects.filter((object) => isLegacyObjectKey(object.key));
       let bytes = 0;
       for (const object of legacy) {
         await client.deleteObject(object.key);
@@ -1158,6 +1222,20 @@ export class R2Manager {
       if (config.mode === 'google') {
         await this.ledger.load();
         await this.ledger.reconcile([]);
+        const deviceState = await this.devicesStore.load(this.installId);
+        await this.devicesStore.save({
+          ...deviceState,
+          nonce: null,
+          pendingNonce: null,
+          ownLastModified: null,
+          ownEtag: null,
+          cardSnapshotId: null,
+          checkedAt: null,
+          others: {},
+          putOff: {},
+          sweep: null,
+          legacyLineMarked: false,
+        });
         await this.save({
           ...config,
           ledgerTarget: null,
@@ -1286,287 +1364,220 @@ export class R2Manager {
   }
 
   /**
-   * Take the bucket, or stop because another installation has it.
+   * Ensure this device's chunk ledger reflects any sweep another device ran.
    *
-   * One account, one manager. Two of them share a bucket without ever seeing
-   * each other: they upload under different profile ids, so neither reads the
-   * other's recovery points, while the sweep that collects chunks nothing
-   * points at is a whole-bucket operation and runs against whatever the other
-   * one has uploaded but not yet written an index for.
-   *
-   * The claim is read before anything is written, and this is also where it is
-   * kept alive: the holder writes it again every few hours, and a claim nobody
-   * has refreshed for days is taken without asking. That is what makes a
-   * machine whose disk was emptied - a hosted studio restarted, a reinstall -
-   * able to come back by itself rather than needing a button pressed.
-   *
-   * Only for a bucket connected by signing in. Manual keys are somebody
-   * carrying their own credentials between machines on purpose, and refusing
-   * them here would take away a way of working that already worked.
+   * Returns the current sweep mark and whether the ledger was rebuilt.
    */
-  private async requireOwnership(config: StoredR2Config): Promise<void> {
-    /*
-     * Devices that share the data are members, not rivals: each sends under
-     * the same line, the sweep leaves fresh chunks alone, and the order of
-     * their changes is settled by the line. The claim has nothing to decide.
-     */
-    if (await this.line.state()) return;
-    const account = this.signedIn(config);
-    if (!account) return;
-    const keyId = await account.installationId();
-    const now = this.now().getTime();
-    const claim = await readClaim(this.client(config), CLAIM_KEY);
-    /*
-     * Storage that other devices share is not taken over, however new this
-     * sign-in is. Taking it would cut those devices off - on Cloudflare, by
-     * removing their key - when what the person signing in here most likely
-     * wants is to be one of them. Asked only when the claim is not this
-     * machine's own, so a machine backing up alone pays nothing for it.
-     */
-    if (claim?.keyId !== keyId) await this.refuseSharedStorage(config);
-    if (claim && claim.keyId !== keyId && !claimIsStale(claim, now) && !await this.outranks(claim)) {
-      /*
-       * Another manager signed in with this account and took it.
-       *
-       * Signing in is what takes it now, so this is never a surprise to
-       * whoever did it - and it is always a surprise to this machine, which
-       * was backing up a minute ago and has no way of knowing why it stopped.
-       * The claim is the only place that says who, so it is written down here
-       * for the console to read: the answer is to sign in to Cloudflare again
-       * from this machine, which takes it back the same way.
-       */
-      await this.rememberClaim(claim, false);
-      await this.recordCharges();
-      this.logger(logEvent('r2.displaced', `[r2] ${claim.label} signed in with this ${account.name}, so this machine has stopped backing up; ${account.signInAgain} here to take it back`, { label: claim.label }));
-      await this.surrenderAccount(claim);
-      throw new R2Error('r2_in_use', `${claim.label} signed in with this ${account.name}, so this machine has stopped backing up. ${capitalize(account.signInAgain)} from this machine to take it back.`);
-    }
-    const mine: BucketClaim = {
-      schemaVersion: 1,
-      keyId,
-      label: this.installationLabel(),
-      claimedAt: claim?.keyId === keyId ? claim.claimedAt : new Date(now).toISOString(),
-      lastSeenAt: new Date(now).toISOString(),
-    };
-    // Writing it on every run would be a charged operation every five minutes
-    // for a fact that does not change.
-    const fresh = claim?.keyId === keyId && now - Date.parse(claim.lastSeenAt) < CLAIM_REFRESH_MS;
-    if (!fresh) {
-      await writeClaim(this.client(config), CLAIM_KEY, mine);
-      if (!claim) this.logger(logEvent('r2.claimed', `[r2] this machine (${mine.label}) is now the one backing up to this bucket`, { label: mine.label }));
-      else if (claim.keyId !== keyId && claimIsStale(claim, now)) this.logger(logEvent('r2.claimTaken', `[r2] the previous machine (${claim.label}) had not used this bucket for days, so this one took it over`, { label: claim.label }));
-      /*
-       * Or the claim is another machine's and this machine signed in after it
-       * was made, so it is this machine's to take; see `outranks`.
-       *
-       * It happens when the sign-in that should have taken it did not: the
-       * takeover is a Worker deploy and a write, and a console that came back
-       * from Cloudflare and started asking questions could finish reading the
-       * claim before the sign-in behind it finished writing one. The write
-       * that follows repairs it, rather than the machine that just signed in
-       * spending its life refused by the machine it replaced.
-       */
-      else if (claim.keyId !== keyId) {
-        await account.evict(claim.keyId).catch(() => false);
-        this.logger(logEvent('r2.claimTakenOver', `[r2] this machine took the bucket over from ${claim.label}`, { label: claim.label }));
-      }
-    }
-    await this.rememberClaim(fresh && claim ? claim : mine, true);
-    await this.recordCharges();
-  }
-
-  /**
-   * Hand the bucket to this machine, whatever the claim says.
-   *
-   * The other installation's Worker key goes with it, so a machine that is not
-   * reading the claim - an older version, one in the middle of a run - stops
-   * at its next request rather than at its next check.
-   */
-  public async takeOwnership(): Promise<R2Config> {
-    const config = await this.requireUsable();
-    const account = this.signedIn(config);
-    if (!account) throw new R2Error('r2_not_connected_account', 'Only a bucket connected by signing in has an owner to take over');
-    const keyId = await account.installationId();
-    const client = this.client(config);
-    // Shared storage is joined, not taken; see `requireOwnership`.
-    if (await this.line.state()) return await this.getConfig();
-    const sharedBy = await this.line.remote(client).catch(() => null);
-    if (sharedBy) {
-      this.invitation = sharedBy;
-      await this.forgetClaim();
-      return await this.getConfig();
-    }
-    const previous = await readClaim(client, CLAIM_KEY);
-    if (previous && previous.keyId !== keyId) {
-      await account.evict(previous.keyId).catch(() => false);
-      this.logger(logEvent('r2.claimTakenOver', `[r2] this machine took the bucket over from ${previous.label}`, { label: previous.label }));
-    }
-    const at = new Date(this.now()).toISOString();
-    await writeClaim(client, CLAIM_KEY, { schemaVersion: 1, keyId, label: this.installationLabel(), claimedAt: at, lastSeenAt: at });
-    await this.rememberClaim({ schemaVersion: 1, keyId, label: this.installationLabel(), claimedAt: at, lastSeenAt: at }, true);
-    await this.recordCharges();
-    return await this.getConfig();
-  }
-
-  /**
-   * Give the bucket up, so the next machine to connect does not have to argue
-   * with a claim nobody is behind any more. Best effort: a sign-out that
-   * cannot reach the bucket is still a sign-out.
-   */
-  public async releaseOwnership(): Promise<void> {
-    const config = await this.load();
-    const account = this.signedIn(config);
-    if (!account || !config.enabled) { await this.forgetClaim(); return; }
-    try {
-      const keyId = await account.installationId();
-      const client = this.client(config);
-      const claim = await readClaim(client, CLAIM_KEY);
-      if (claim?.keyId === keyId) await client.deleteObject(CLAIM_KEY);
-    } catch {
-      // The grant may already be gone. The claim goes stale on its own.
-    }
-    await this.forgetClaim();
-    await this.recordCharges();
-  }
-
-  /**
-   * Go and look at who holds the bucket, for a console somebody just opened.
-   *
-   * The claim is otherwise only read on the way into a write, and a manager
-   * whose profile has not changed does not write - so a machine that had the
-   * account taken from it went on showing "this machine is backing up" for as
-   * long as it had nothing to send. Which is precisely the machine somebody
-   * opens the console on to find out why their backups stopped.
-   *
-   * Rate-limited rather than free: it is one charged read, and the console
-   * asks whenever a page is opened. Never throws; a bucket that cannot be
-   * reached leaves what was last known in place, which is what the console
-   * already says it is showing.
-   */
-  public async refreshClaim(options: { readonly atMostEvery?: number } = {}): Promise<void> {
-    const config = await this.load();
-    const account = this.signedIn(config);
-    if (!account || !config.enabled) return;
-    // No claim is read on a device that shares the data, so none is acted on.
-    if (await this.line.state() || this.invitation) return;
-    const now = this.now().getTime();
-    const since = config.claim ? now - Date.parse(config.claim.checkedAt) : Number.POSITIVE_INFINITY;
-    if (options.atMostEvery !== undefined && Number.isFinite(since) && since < options.atMostEvery) return;
-    try {
-      if (!await account.usable()) return;
-      const keyId = await account.installationId();
-      const claim = await readClaim(this.client(config), CLAIM_KEY);
-      if (!claim) { await this.forgetClaim(); return; }
-      /*
-       * A claim this machine has already out-signed-in is not somebody else
-       * holding the account, it is a claim about to be replaced.
-       *
-       * Without this the console reported the machine it had just replaced as
-       * the holder for as long as it took the sign-in behind it to write - and
-       * on the surrender below, that report was final.
-       */
-      const mine = claim.keyId === keyId || await this.outranks(claim);
-      await this.rememberClaim(claim, mine);
-      /*
-       * And this is where a machine that lost the account finds out.
-       *
-       * Opening the console is the only thing that happens on a manager with
-       * nothing to send, so without this the credentials would sit here
-       * working - deploying Workers, reading the account's usage - until the
-       * next backup went looking. Everything the account can be reached with
-       * goes now, at the first look. A claim nobody has refreshed for days is
-       * not somebody else using the account, it is somebody who stopped, and
-       * this machine is allowed to take that one over.
-       */
-      if (!mine && !claimIsStale(claim, now)) await this.surrenderAccount(claim);
-      // The claim named is about to become this machine's, so the console
-      // should say this machine's name rather than the one being replaced.
-      else if (mine && claim.keyId !== keyId) await this.rememberClaim({ ...claim, keyId, label: this.installationLabel() }, true);
-    } catch {
-      // What was last known stays. The console says when it was known.
-    } finally {
-      await this.recordCharges().catch(() => undefined);
-    }
-  }
-
-  /**
-   * Whether this machine's sign-in is newer than the claim refusing it.
-   *
-   * The rule is that whoever signed in last holds the account, and this is
-   * where it is actually decided. It used to be decided by which machine
-   * happened to write to the bucket first, which is a race, and one the
-   * machine that had just signed in could lose: taking the claim means
-   * deploying a Worker and making a write, while the console that came back
-   * from Cloudflare a second earlier is already asking who holds the account.
-   * The new machine read the old machine's claim, believed it, gave up its own
-   * sign-in - and the console it had just been opened on carried the notice
-   * saying it had been replaced, by the machine it had itself replaced.
-   *
-   * Two timestamps settle it instead, and they settle it the same way whoever
-   * asks first: when this machine's grant was issued, against when that claim
-   * was made. Both are written by a Cloudflare sign-in, minutes or days apart,
-   * so the comparison does not turn on a second of clock drift.
-   */
-  private async outranks(claim: BucketClaim): Promise<boolean> {
-    const connectedAt = await this.signedIn(await this.load())?.connectedAt() ?? null;
-    if (!connectedAt) return false;
-    const signedIn = Date.parse(connectedAt);
-    const claimed = Date.parse(claim.claimedAt);
-    return Number.isFinite(signedIn) && Number.isFinite(claimed) && signedIn > claimed;
-  }
-
-  /**
-   * Throw this machine's Cloudflare credentials away, on the word of the claim.
-   *
-   * Stopping the backups was never the whole of it. The grant reaches every
-   * part of the account - the Workers that give the tunnels a fixed address,
-   * the objects in the bucket over the REST API, the usage figures - and a
-   * manager that has just read another machine's name in the claim has no
-   * business with any of it. So it keeps none of it; see
-   * `CloudflareConnection.surrender`.
-   *
-   * Said once. It is called from every check, and after the first one there is
-   * nothing left to give up.
-   */
-  private async surrenderAccount(claim: BucketClaim): Promise<void> {
-    const account = this.signedIn(await this.load());
-    if (!account) return;
-    const reason = `${claim.label} signed in with this ${account.name}, so this machine gave up its own sign-in. ${capitalize(account.signInAgain)} here to take the account back.`;
-    if (!await account.surrender(claim.label, reason)) return;
-    this.logger(logEvent('r2.accountSurrendered', `[r2] this machine has given up its sign-in, because ${claim.label} holds the ${account.name} now; nothing here can reach it until somebody signs in again`, { label: claim.label }));
-    this.onSurrender?.();
-  }
-
-  /** Stop, and remember why, when the storage is one other devices already share. */
-  private async refuseSharedStorage(config: StoredR2Config): Promise<void> {
-    const sharedBy = await this.line.remote(this.client(config));
-    if (!sharedBy) { this.invitation = null; return; }
-    this.invitation = sharedBy;
-    await this.forgetClaim();
-    await this.recordCharges();
-    throw new R2Error('sync_join_required', `This storage is shared between devices${sharedBy.createdBy ? ` (started on ${sharedBy.createdBy})` : ''}. Join them from this device before it sends or restores anything.`);
-  }
-
-  /**
-   * The list of chunks storage already holds, made good after another
-   * device's sweep; see `DeviceLine.sweepMark`.
-   */
-  private async trustLedger(config: StoredR2Config, place: LineState): Promise<boolean> {
-    const client = this.client(config);
-    const mark = await this.line.sweepMark(client);
-    if (mark === place.sweep) return false;
+  private async trustLedger(config: StoredR2Config, target: string, client: ObjectStore): Promise<{ readonly mark: string | null; readonly rebuilt: boolean }> {
+    const state = await this.devicesStore.forTarget(target, this.installId);
+    const mark = await readSweepMark(client, SWEEP_KEY);
+    if (mark === state.sweep) return { mark, rebuilt: false };
     const found = summarizeObjects(await this.listAll(config, BLOB_PREFIX, client));
     await this.ledger.load();
     await this.ledger.reconcile(found.blobs.keys());
-    await this.line.sawSweep(mark);
+    const latest = await this.devicesStore.forTarget(target, this.installId);
+    await this.devicesStore.save({ ...latest, sweep: mark });
     this.logger(logEvent('sync.ledgerRebuilt', `[sync] another device tidied storage, so the list of stored chunks was read again: ${found.blobs.size}`, { chunks: found.blobs.size }));
-    return true;
+    return { mark, rebuilt: true };
   }
 
-  /** The id a profile's recovery points are kept under: the line's, on a device that shares it. */
-  private async remoteProfile(profileId: string): Promise<string> {
-    const place = await this.line.state();
-    return place && place.profileId === profileId ? place.lineId : profileId;
+  /**
+   * Another device swept while this upload was running: re-list blobs, verify
+   * every chunk about to be named in the snapshot, and re-upload any that went.
+   */
+  private async repairAfterSweep(
+    config: StoredR2Config,
+    target: string,
+    client: ObjectStore,
+    files: HashedFile[],
+    sources: readonly SyncSource[],
+    markNow: string | null,
+    signal?: AbortSignal,
+  ): Promise<{ readonly files: HashedFile[]; readonly uploadedChunks: number; readonly uploadedBytes: number }> {
+    const found = summarizeObjects(await this.listAll(config, BLOB_PREFIX, client));
+    await this.ledger.load();
+    await this.ledger.reconcile(found.blobs.keys());
+    const state = await this.devicesStore.forTarget(target, this.installId);
+    await this.devicesStore.save({ ...state, sweep: markNow });
+    this.logger(logEvent('sync.ledgerRebuilt', `[sync] another device tidied storage, so the list of stored chunks was read again: ${found.blobs.size}`, { chunks: found.blobs.size }));
+
+    const sourceByName = new Map(sources.map((source) => [source.file.name, source]));
+    const claimed = new Set<string>();
+    const missingEntries: PlannedFile[] = [];
+    for (const file of files) {
+      const missingChunks = file.chunks.filter((chunk) => {
+        if (found.blobs.has(chunk.hash) || claimed.has(chunk.hash)) return false;
+        claimed.add(chunk.hash);
+        return true;
+      });
+      if (missingChunks.length === 0) continue;
+      const source = sourceByName.get(file.name);
+      if (!source) {
+        throw new R2Error('r2_sweep_missing_chunk', 'Another device swept storage while this backup was running, so a full check is needed before saving.');
+      }
+      missingEntries.push({ source, chunks: missingChunks });
+    }
+    if (missingEntries.length === 0) return { files, uploadedChunks: 0, uploadedBytes: 0 };
+
+    let uploadedChunks = 0;
+    let uploadedBytes = 0;
+    const uploadedHashes: string[] = [];
+    const rehashed = new Map<string, HashedFile>();
+    const dropped = new Set<string>();
+    await runPooled(missingEntries, this.transferConcurrency(config), async (entry) => {
+      throwIfStopped(signal);
+      let current: PlannedFile = entry;
+      let sent = await this.uploadChunks(client, current);
+      for (let attempt = 0; sent === 'changed' && attempt < CHANGED_FILE_RETRIES; attempt += 1) {
+        throwIfStopped(signal);
+        const refreshed = await hashFile(entry.source.file.name, entry.source.path);
+        if (!refreshed) { sent = 'gone'; break; }
+        rehashed.set(refreshed.name, refreshed);
+        current = { source: { file: refreshed, path: entry.source.path }, chunks: refreshed.chunks.filter((chunk) => !this.ledger.has(chunk.hash) && !uploadedHashes.includes(chunk.hash)) };
+        sent = await this.uploadChunks(client, current);
+      }
+      if (sent === 'gone' || sent === 'changed' || sent === 'unreadable') {
+        dropped.add(entry.source.file.name);
+        rehashed.delete(entry.source.file.name);
+      } else {
+        uploadedChunks += sent.hashes.length;
+        uploadedBytes += sent.bytes;
+        uploadedHashes.push(...sent.hashes);
+      }
+    });
+    await client.flush?.();
+    await this.ledger.add(uploadedHashes);
+    const updatedFiles = files
+      .filter((file) => !dropped.has(file.name))
+      .map((file) => rehashed.get(file.name) ?? file);
+    return { files: updatedFiles, uploadedChunks, uploadedBytes };
+  }
+
+  /** Write `sync/line.json` once per storage target so 1.3.0-1.3.6 managers stand down. */
+  private async markLegacyLine(client: ObjectStore, target: string, profileId: string): Promise<void> {
+    const state = await this.devicesStore.forTarget(target, this.installId);
+    if (state.legacyLineMarked) return;
+    try {
+      await ensureLegacyLine(client, LEGACY_LINE_KEY, profileId, this.installationLabel(), this.now());
+      const latest = await this.devicesStore.forTarget(target, this.installId);
+      await this.devicesStore.save({ ...latest, legacyLineMarked: true });
+    } catch {
+      // Best effort: retried on the next write.
+    }
+  }
+
+  /**
+   * Publish this device's card after its recovery point is in storage.
+   *
+   * Failure is logged and swallowed so the backup still succeeds; the caller
+   * leaves `lastFingerprint` unset so the next run tries again.
+   */
+  private async publishDeviceCard(
+    client: ObjectStore,
+    target: string,
+    info: {
+      readonly profileId: string;
+      readonly snapshotId: string;
+      readonly sillyTavernVersion: string | null;
+      readonly fileCount: number;
+      readonly contents: BackupContents;
+      readonly contentKey: string;
+      readonly keptUnheld: readonly HashedFile[];
+      readonly createdAt: string;
+    },
+  ): Promise<boolean> {
+    try {
+      let state = await this.devicesStore.forTarget(target, this.installId);
+      let deviceId = state.deviceId;
+      let baseEdits = state.edits;
+      let effectiveContentKey = state.contentKey;
+      let nextOthers: Record<string, CachedDevice> = { ...state.others };
+      let rotated = false;
+
+      // Check our card on storage before writing to detect a cloned data directory.
+      const existing = await readDeviceCard(client, deviceCardKey(OBJECT_PREFIX, deviceId));
+      if (existing && existing.id === deviceId) {
+        const isMine = existing.nonce === state.nonce || existing.nonce === state.pendingNonce;
+        if (isMine) {
+          if (state.pendingNonce === existing.nonce) {
+            baseEdits = mergeEdits(baseEdits, existing.edits);
+            if (existing.contentKey) effectiveContentKey = existing.contentKey;
+          }
+        } else {
+          // Another machine holds this deviceId; pick a new one and keep old edits.
+          const avoid = new Set<string>([deviceId, ...Object.keys(nextOthers)]);
+          const oldId = deviceId;
+          deviceId = generateDeviceId(avoid);
+          nextOthers[oldId] = { lastModified: null, etag: null, card: existing };
+          rotated = true;
+          this.logger(logEvent('r2.deviceIdRotated', '[r2] another device is using the same device ID on this storage, so this device took a new ID'));
+        }
+      }
+
+      // If another known device already has identical content, merge its edits.
+      for (const entry of Object.values(nextOthers)) {
+        if (info.contentKey && entry.card.contentKey && info.contentKey === entry.card.contentKey) {
+          baseEdits = mergeEdits(baseEdits, entry.card.edits);
+        }
+      }
+
+      const contentChanged = effectiveContentKey !== info.contentKey;
+      const nextEdits: Record<string, number> = { ...baseEdits };
+      if (contentChanged) {
+        nextEdits[deviceId] = (nextEdits[deviceId] ?? 0) + 1;
+      } else if (rotated && nextEdits[deviceId] === undefined) {
+        nextEdits[deviceId] = 0;
+      }
+
+      const nextNonce = generateNonce();
+      // Persist pendingNonce BEFORE putting the card so a power loss after PUT
+      // still recognises the written card as ours.
+      state = {
+        ...state,
+        deviceId,
+        others: nextOthers,
+        nonce: rotated ? null : state.nonce,
+        pendingNonce: nextNonce,
+        ownLastModified: rotated ? null : state.ownLastModified,
+        ownEtag: rotated ? null : state.ownEtag,
+        cardSnapshotId: rotated ? null : state.cardSnapshotId,
+        unheld: info.keptUnheld,
+      };
+      await this.devicesStore.save(state);
+
+      const card: DeviceCard = {
+        schemaVersion: 1,
+        id: deviceId,
+        label: this.installationLabel(),
+        at: info.createdAt,
+        profileId: info.profileId,
+        snapshotId: info.snapshotId,
+        sillyTavernVersion: info.sillyTavernVersion,
+        fileCount: info.fileCount,
+        contents: info.contents,
+        contentKey: info.contentKey,
+        edits: nextEdits,
+        nonce: nextNonce,
+      };
+      await writeDeviceCard(client, deviceCardKey(OBJECT_PREFIX, deviceId), card);
+
+      await this.devicesStore.save({
+        ...state,
+        edits: nextEdits,
+        contentKey: info.contentKey,
+        nonce: nextNonce,
+        pendingNonce: null,
+        ownLastModified: null,
+        ownEtag: null,
+        cardSnapshotId: info.snapshotId,
+        unheld: info.keptUnheld,
+      });
+      return true;
+    } catch (error: unknown) {
+      const reason = error instanceof Error ? error.message : 'unknown error';
+      this.logger(logEvent('r2.deviceCardSkipped', `[r2] the device card could not be updated in storage; the backup succeeded and the card will be written next time: ${reason}`, { reason }));
+      return false;
+    }
   }
 
   /**
@@ -1576,13 +1587,186 @@ export class R2Manager {
    * storage is connected. Never throws: storage that cannot be reached leaves
    * what was last known.
    */
-  public async devices(_options: { readonly atMostEvery?: number } = {}): Promise<DevicesStatus | null> {
-    throw new Error('Not written yet');
+  public async devices(options: { readonly atMostEvery?: number } = {}): Promise<DevicesStatus | null> {
+    const config = await this.load();
+    if (!config.enabled || !await this.isConnected(config)) return null;
+    let target: string;
+    try {
+      target = await this.storageTarget(config);
+    } catch {
+      return null;
+    }
+    let state = await this.devicesStore.forTarget(target, this.installId);
+    if (options.atMostEvery !== undefined) {
+      const age = state.checkedAt === null ? Number.POSITIVE_INFINITY : this.now().getTime() - Date.parse(state.checkedAt);
+      if (!Number.isFinite(age) || age >= options.atMostEvery) {
+        if (!this.devicesRefresh) {
+          this.devicesRefresh = this.refreshDevices(config, target).finally(() => { this.devicesRefresh = null; });
+        }
+        await this.devicesRefresh;
+        state = await this.devicesStore.forTarget(target, this.installId);
+      }
+    }
+    return this.buildDevicesStatus(state);
+  }
+
+  private async refreshDevices(config: StoredR2Config, target: string): Promise<void> {
+    try {
+      const client = this.client(config);
+      const listed = await this.listAll(config, DEVICES_FULL_PREFIX, client);
+      const byId = new Map<string, ObjectRecord>();
+      for (const object of listed) {
+        const id = parseDeviceKeyId(object.key, OBJECT_PREFIX);
+        if (id) byId.set(id, object);
+      }
+
+      const state = await this.devicesStore.forTarget(target, this.installId);
+      let deviceId = state.deviceId;
+      let edits: EditCounts = state.edits;
+      let contentKey = state.contentKey;
+      let nonce = state.nonce;
+      let pendingNonce = state.pendingNonce;
+      let ownLastModified = state.ownLastModified;
+      let ownEtag = state.ownEtag;
+      let cardSnapshotId = state.cardSnapshotId;
+      const nextOthers: Record<string, CachedDevice> = {};
+
+      // Inspect our own card first to catch a duplicate deviceId or power-loss recovery.
+      const ownObject = byId.get(deviceId);
+      if (ownObject) {
+        const unchanged = ownLastModified !== null
+          && ownObject.lastModified !== null
+          && ownObject.lastModified === ownLastModified
+          && (ownEtag === null || ownObject.etag === null || ownObject.etag === ownEtag);
+        if (!unchanged) {
+          const ownCard = await readDeviceCard(client, ownObject.key).catch(() => null);
+          if (ownCard && ownCard.id === deviceId) {
+            if (ownCard.nonce === nonce || ownCard.nonce === pendingNonce) {
+              if (pendingNonce === ownCard.nonce) {
+                nonce = ownCard.nonce;
+                pendingNonce = null;
+                edits = mergeEdits(edits, ownCard.edits);
+                if (ownCard.contentKey) contentKey = ownCard.contentKey;
+                cardSnapshotId = ownCard.snapshotId;
+              }
+              ownLastModified = ownObject.lastModified;
+              ownEtag = ownObject.etag;
+            } else {
+              // Another machine wrote our deviceId with a different nonce: take a new deviceId.
+              const avoid = new Set<string>([deviceId, ...byId.keys(), ...Object.keys(state.others)]);
+              const oldId = deviceId;
+              deviceId = generateDeviceId(avoid);
+              const nextEdits: Record<string, number> = { ...edits };
+              if (nextEdits[deviceId] === undefined) nextEdits[deviceId] = 0;
+              edits = nextEdits;
+              nonce = null;
+              pendingNonce = null;
+              ownLastModified = null;
+              ownEtag = null;
+              cardSnapshotId = null;
+              nextOthers[oldId] = { lastModified: ownObject.lastModified, etag: ownObject.etag, card: ownCard };
+              this.logger(logEvent('r2.deviceIdRotated', '[r2] another device is using the same device ID on this storage, so this device took a new ID'));
+            }
+          }
+        }
+      }
+
+      for (const [id, object] of byId) {
+        if (id === deviceId || nextOthers[id]) continue;
+        const cached = state.others[id];
+        if (cached && object.lastModified !== null && cached.lastModified === object.lastModified) {
+          nextOthers[id] = cached;
+          continue;
+        }
+        const card = await readDeviceCard(client, object.key).catch(() => null);
+        if (!card || card.id !== id) continue;
+        nextOthers[id] = { lastModified: object.lastModified, etag: object.etag, card };
+      }
+
+      // Matching contentKey means identical data: merge edits to component-wise max.
+      for (const entry of Object.values(nextOthers)) {
+        if (contentKey && entry.card.contentKey && contentKey === entry.card.contentKey) {
+          const merged = mergeEdits(edits, entry.card.edits);
+          if (!sameEdits(edits, merged)) edits = merged;
+        }
+      }
+
+      await this.devicesStore.save({
+        ...state,
+        deviceId,
+        edits,
+        contentKey,
+        nonce,
+        pendingNonce,
+        ownLastModified,
+        ownEtag,
+        cardSnapshotId,
+        others: nextOthers,
+        checkedAt: this.now().toISOString(),
+      });
+    } catch {
+      // Never throws: leave what was last known in place.
+    } finally {
+      await this.recordCharges().catch(() => undefined);
+    }
+  }
+
+  private buildDevicesStatus(state: {
+    readonly deviceId: string;
+    readonly edits: EditCounts;
+    readonly contentKey: string | null;
+    readonly checkedAt: string | null;
+    readonly others: Readonly<Record<string, CachedDevice>>;
+    readonly putOff: Readonly<Record<string, EditCounts>>;
+  }): DevicesStatus {
+    const mine = { edits: state.edits, contentKey: state.contentKey };
+    const entries = Object.values(state.others)
+      .filter((entry) => entry.card.id !== state.deviceId)
+      .map((entry) => {
+        const relation = relationOf(mine, { edits: entry.card.edits, contentKey: entry.card.contentKey });
+        return { card: entry.card, device: toOtherDevice(entry.card, relation) };
+      })
+      .sort((left, right) => compareTimestampsDesc(left.card.at, right.card.at) || left.card.id.localeCompare(right.card.id));
+
+    const aheadEntry = entries.find(({ card, device }) => {
+      if (device.relation !== 'newer' && device.relation !== 'both') return false;
+      const dismissed = state.putOff[device.id];
+      if (dismissed && editsAtOrBelow(card.edits, dismissed)) return false;
+      return true;
+    });
+
+    return {
+      thisDevice: { id: state.deviceId, label: this.installationLabel() },
+      others: entries.map((entry) => entry.device),
+      ahead: aheadEntry?.device ?? null,
+      checkedAt: state.checkedAt,
+    };
   }
 
   /** The newest data of another device, read from storage now. Throws `device_unknown`. */
-  public async readDevice(_id: string): Promise<{ readonly device: OtherDevice; readonly snapshot: R2Snapshot }> {
-    throw new Error('Not written yet');
+  public async readDevice(id: string): Promise<{ readonly device: OtherDevice; readonly snapshot: R2Snapshot }> {
+    if (!isValidDeviceId(id)) throw new R2Error('device_unknown', 'That device is not on this storage');
+    const config = await this.requireUsable();
+    const target = await this.storageTarget(config);
+    const client = this.client(config);
+    try {
+      const card = await readDeviceCard(client, deviceCardKey(OBJECT_PREFIX, id));
+      if (!card || card.id !== id) throw new R2Error('device_unknown', 'That device is not on this storage');
+      const snapshot = await decodeSnapshot(await client.getObject(snapshotKey(OBJECT_PREFIX, card.profileId, card.snapshotId)));
+      const state = await this.devicesStore.forTarget(target, this.installId);
+      const relation = relationOf({ edits: state.edits, contentKey: state.contentKey }, { edits: card.edits, contentKey: card.contentKey });
+      this.readCards.set(`${card.id}:${card.snapshotId}`, card);
+      if (card.id !== state.deviceId) {
+        const previous = state.others[card.id];
+        await this.devicesStore.save({
+          ...state,
+          others: { ...state.others, [card.id]: { lastModified: previous?.lastModified ?? null, etag: previous?.etag ?? null, card } },
+        });
+      }
+      return { device: toOtherDevice(card, relation), snapshot };
+    } finally {
+      await this.recordCharges().catch(() => undefined);
+    }
   }
 
   /**
@@ -1590,204 +1774,84 @@ export class R2Manager {
    * `unheld` names the files this device's file system cannot hold: they stay
    * in every recovery point this device sends until it holds them.
    */
-  public async tookDevice(_device: OtherDevice, _snapshot: R2Snapshot, _unheld: readonly string[] = []): Promise<void> {
-    throw new Error('Not written yet');
+  public async tookDevice(device: OtherDevice, snapshot: R2Snapshot, unheld: readonly string[] = []): Promise<void> {
+    const config = await this.load();
+    let target: string | null = null;
+    try { target = await this.storageTarget(config); } catch { target = null; }
+    const state = await this.devicesStore.forTarget(target, this.installId);
+    const theirCard = this.readCards.get(`${device.id}:${snapshot.id}`) ?? state.others[device.id]?.card ?? null;
+    const nextEdits = theirCard ? mergeEdits(state.edits, theirCard.edits) : state.edits;
+    const nextContentKey = contentKeyOf(snapshot.files);
+    const unheldSet = new Set(unheld);
+    const nextUnheld = unheldSet.size === 0 ? [] : snapshot.files.filter((file) => unheldSet.has(file.name));
+    const nextPutOff = { ...state.putOff };
+    delete nextPutOff[device.id];
+    await this.devicesStore.save({
+      ...state,
+      edits: nextEdits,
+      contentKey: nextContentKey,
+      unheld: nextUnheld,
+      putOff: nextPutOff,
+    });
+    if (config.lastFingerprint !== null) {
+      await this.save({ ...config, lastFingerprint: null });
+    }
   }
 
   /** Stop offering a device until it sends something newer than it has now. */
-  public async putOffDevice(_id: string): Promise<void> {
-    throw new Error('Not written yet');
+  public async putOffDevice(id: string): Promise<void> {
+    const config = await this.load();
+    let target: string | null = null;
+    try { target = await this.storageTarget(config); } catch { target = null; }
+    const state = await this.devicesStore.forTarget(target, this.installId);
+    const cached = state.others[id];
+    if (!cached) return;
+    await this.devicesStore.save({
+      ...state,
+      putOff: { ...state.putOff, [id]: { ...cached.card.edits } },
+    });
   }
 
   /** Take this device's card away, for one that is being disconnected. True when no other device is left. Best effort. */
   public async forgetThisDevice(): Promise<boolean> {
-    throw new Error('Not written yet');
+    const config = await this.load();
+    let target: string;
+    try {
+      target = await this.storageTarget(config);
+    } catch {
+      return true;
+    }
+    const state = await this.devicesStore.forTarget(target, this.installId);
+    const client = this.client(config);
+    let othersLeft = false;
+    try {
+      await client.deleteObject(deviceCardKey(OBJECT_PREFIX, state.deviceId)).catch(() => undefined);
+      try {
+        const listed = await this.listAll(config, DEVICES_FULL_PREFIX, client);
+        othersLeft = listed.some((object) => {
+          const id = parseDeviceKeyId(object.key, OBJECT_PREFIX);
+          return id !== null && id !== state.deviceId;
+        });
+      } catch {
+        othersLeft = Object.keys(state.others).some((id) => id !== state.deviceId);
+      }
+      await this.devicesStore.save({
+        ...state,
+        nonce: null,
+        pendingNonce: null,
+        ownLastModified: null,
+        ownEtag: null,
+        cardSnapshotId: null,
+      });
+    } finally {
+      await this.recordCharges().catch(() => undefined);
+    }
+    return !othersLeft;
   }
 
   /** What this device is called where the others read about it. */
   public deviceLabel(): string {
     return this.installationLabel();
-  }
-
-  /** This device's place among the devices sharing the data, or null. */
-  public async syncPlace(): Promise<LineState | null> {
-    return await this.line.state();
-  }
-
-  /** The line this storage holds, read from storage; null when nobody shares it. */
-  public async sharedLine(): Promise<LineRecord | null> {
-    const config = await this.requireUsable();
-    try {
-      const record = await this.line.remote(this.client(config));
-      if (!await this.line.state()) this.invitation = record;
-      return record;
-    } finally {
-      await this.recordCharges();
-    }
-  }
-
-  /**
-   * Start sharing this profile's data with other devices, from this one.
-   *
-   * If another device got there first, this one is on that device's line and
-   * has to catch up like any other that joins.
-   */
-  public async startSharing(profileId: string): Promise<LineState> {
-    return await this.exclusive(async () => {
-      const config = await this.onTarget(await this.requireUsable());
-      const existing = await this.line.state();
-      if (existing) return existing;
-      const { record, created } = await this.line.create(this.client(config), profileId, this.installationLabel());
-      const state = await this.line.join(record, profileId, created ? [] : null);
-      this.invitation = null;
-      await this.forgetClaim();
-      await this.recordCharges();
-      if (created) this.logger(logEvent('sync.started', '[sync] this device now shares its data with the other devices on this storage'));
-      else this.logger(logEvent('sync.joined', `[sync] this device joined the devices sharing this storage (started on ${record.createdBy})`, { label: record.createdBy }));
-      return state;
-    });
-  }
-
-  /** Put this device on the line the storage already holds. */
-  public async joinSharing(profileId: string): Promise<LineState> {
-    return await this.exclusive(async () => {
-      const config = await this.onTarget(await this.requireUsable());
-      const existing = await this.line.state();
-      if (existing) return existing;
-      const record = await this.line.remote(this.client(config));
-      if (!record) throw new R2Error('sync_not_shared', 'No other device shares this storage yet');
-      const state = await this.line.join(record, profileId, null);
-      this.invitation = null;
-      await this.forgetClaim();
-      await this.recordCharges();
-      this.logger(logEvent('sync.joined', `[sync] this device joined the devices sharing this storage (started on ${record.createdBy})`, { label: record.createdBy }));
-      return state;
-    });
-  }
-
-  /** Take this device off the line. What is in storage stays for the others. */
-  public async stopSharing(): Promise<void> {
-    await this.line.leave();
-    this.logger(logEvent('sync.left', '[sync] this device no longer shares its data'));
-  }
-
-  /**
-   * The newest state of the shared data, if another device wrote one this
-   * device does not have. Finding one is remembered: from then on this device
-   * sends nothing until it has caught up.
-   */
-  public async sharedHead(): Promise<Generation | null> {
-    const config = await this.requireUsable();
-    const place = await this.line.state();
-    if (!place) return null;
-    try {
-      const head = await this.line.head(this.client(config), place.seq);
-      if (head) await this.line.fellBehind(head);
-      return head;
-    } finally {
-      await this.recordCharges();
-    }
-  }
-
-  /** Read the recovery point a generation names. */
-  public async readShared(generation: Generation): Promise<R2Snapshot> {
-    const place = await this.line.state();
-    if (!place) throw new R2Error('sync_off', 'This device is not syncing');
-    return await this.readSnapshot(place.lineId, generation.snapshotId);
-  }
-
-  /**
-   * Record that this device now holds exactly what a generation holds, so the
-   * next backup compares against that and not against what was here before.
-   */
-  public async adoptShared(generation: Generation, files: readonly HashedFile[], unheld: readonly string[] = []): Promise<void> {
-    const place = await this.line.state();
-    if (!place) throw new R2Error('sync_off', 'This device is not syncing');
-    await this.line.adopt(generation, files, unheld);
-    await this.save({ ...(await this.load()), lastSnapshot: { profileId: place.lineId, id: generation.snapshotId }, lastFingerprint: null });
-  }
-
-  /** A device that joined a line with nothing on it yet starts from nothing. */
-  public async settleShared(): Promise<void> {
-    await this.line.settle();
-  }
-
-  /**
-   * Say that this device is the one in use now, without anything having changed.
-   *
-   * A device being sat down at writes the next generation over the same
-   * recovery point. Nothing is sent; what it does is let the device that was
-   * in use before find out within a minute, and stop, instead of finding out
-   * when the two of them have both changed something.
-   *
-   * False when another device moved the line on first, or this device has to
-   * catch up before it may.
-   */
-  public async takeTurn(): Promise<boolean> {
-    return await this.exclusive(async () => {
-      const config = await this.requireUsable();
-      const place = await this.line.state();
-      if (!place || place.files === null || place.behind) return false;
-      if (place.mine || !place.snapshotId) return true;
-      try {
-        const committed = await this.line.commit(this.client(config), place.snapshotId, place.files, { id: this.installId ?? '', label: this.installationLabel() });
-        return committed.won;
-      } finally {
-        await this.recordCharges();
-      }
-    });
-  }
-
-  /**
-   * Say that this device is no longer the one in use, without anything having changed.
-   *
-   * The counterpart of `takeTurn`, written as SillyTavern stops here on purpose
-   * or the manager closes. Without it the last generation this device wrote
-   * went on saying it was in use, and the next device to be opened would not
-   * start on its own: it said the data was in use on a computer that had been
-   * switched off.
-   *
-   * Only from the device in use, and so only after what it changed is sent.
-   * `idle` is asked last, in the same queue `takeTurn` waits in, so a start
-   * that began meanwhile can still call it off. True when the mark was written.
-   */
-  public async releaseTurn(idle: () => boolean = () => true): Promise<boolean> {
-    return await this.exclusive(async () => {
-      const config = await this.requireUsable();
-      const place = await this.line.state();
-      if (!place || place.files === null || place.behind || !place.mine || !place.snapshotId || !idle()) return false;
-      try {
-        const committed = await this.line.commit(this.client(config), place.snapshotId, place.files, { id: this.installId ?? '', label: this.installationLabel() }, { released: true });
-        return committed.won;
-      } finally {
-        await this.recordCharges();
-      }
-    });
-  }
-
-  private async syncStatus(): Promise<DeviceSyncStatus | null> {
-    const place = await this.line.state();
-    if (!place) {
-      if (!this.invitation) return null;
-      return { state: 'invited', generation: 0, syncedAt: null, writtenBy: null, ahead: { label: this.invitation.createdBy, at: this.invitation.createdAt } };
-    }
-    return {
-      state: place.files === null || place.behind ? 'catching_up' : 'ready',
-      generation: place.seq,
-      syncedAt: place.syncedAt,
-      writtenBy: place.writtenBy,
-      ahead: place.behind ? { label: place.behind.label, at: place.behind.at } : null,
-    };
-  }
-
-  private async rememberClaim(claim: BucketClaim, mine: boolean): Promise<void> {
-    const config = await this.load();
-    const next = { keyId: claim.keyId, label: claim.label, claimedAt: claim.claimedAt, lastSeenAt: claim.lastSeenAt, mine, checkedAt: new Date(this.now()).toISOString() };
-    const current = config.claim;
-    // Written even when only `checkedAt` moved: it is what the rate limit on
-    // `refreshClaim` reads, and a stale one would stop it ever looking again.
-    if (current && current.keyId === next.keyId && current.mine === next.mine && current.claimedAt === next.claimedAt && current.lastSeenAt === next.lastSeenAt && this.now().getTime() - Date.parse(current.checkedAt) < CLAIM_REFRESH_MS) return;
-    await this.save({ ...config, claim: next });
   }
 
   /**
@@ -1820,45 +1884,10 @@ export class R2Manager {
     await this.save({ ...config, settingsOfferAnswered: writtenAt });
   }
 
-  private async forgetClaim(): Promise<void> {
-    const config = await this.load();
-    if (config.claim === null) return;
-    await this.save({ ...config, claim: null });
-  }
-
-  /**
-   * The sign-in behind the bucket, for the claim, whichever provider it is.
-   *
-   * Null for manual keys: those are somebody carrying credentials between
-   * machines on purpose, and the claim does not apply to them.
-   */
-  private signedIn(config: StoredR2Config): SignedInAccount | null {
-    if (config.mode === 'cloudflare' && this.cloudflare) {
-      const cloudflare = this.cloudflare;
-      return {
-        name: 'Cloudflare account',
-        signInAgain: 'sign in to Cloudflare again',
-        installationId: async () => await cloudflare.installationId(),
-        usable: async () => await cloudflare.usable(),
-        connectedAt: async () => (await cloudflare.status()).connectedAt,
-        surrender: async (by, reason) => await cloudflare.surrender(by, reason),
-        evict: async (keyId) => await cloudflare.evict(keyId),
-      };
-    }
-    if (config.mode === 'google' && this.google) {
-      const google = this.google;
-      return {
-        name: 'Google Drive',
-        signInAgain: 'connect Google Drive again',
-        installationId: async () => await google.installationId(),
-        usable: async () => await google.usable(),
-        connectedAt: async () => (await google.status()).connectedAt,
-        surrender: async (by, reason) => await google.surrender(by, reason),
-        // Drive has no per-machine key to take away; the claim is the whole of it.
-        evict: async () => false,
-      };
-    }
-    return null;
+  private async isConnected(config: StoredR2Config): Promise<boolean> {
+    if (config.mode === 'google') return (await this.google?.status())?.state === 'connected';
+    if (config.mode === 'cloudflare') return (await this.cloudflare?.status())?.state === 'connected';
+    return Boolean(config.endpoint && config.bucket && config.accessKeyId && config.secretAccessKey);
   }
 
   private async requireUsable(): Promise<StoredR2Config> {
@@ -1912,15 +1941,16 @@ export class R2Manager {
     return (await this.syncTarget(config)).config;
   }
 
-  private async syncTarget(config: StoredR2Config): Promise<{ readonly config: StoredR2Config; readonly listed: boolean }> {
+  private async syncTarget(config: StoredR2Config): Promise<{ readonly config: StoredR2Config; readonly target: string; readonly listed: boolean }> {
     await this.ledger.load();
     const target = await this.storageTarget(config);
+    await this.devicesStore.forTarget(target, this.installId);
     const recorded = config.ledgerTarget === null ? null : canonicalTarget(config.ledgerTarget);
     if (recorded === target || (recorded === null && config.mode === 'keys')) {
-      if (config.ledgerTarget === target) return { config, listed: false };
+      if (config.ledgerTarget === target) return { config, target, listed: false };
       const adopted = { ...config, ledgerTarget: target };
       await this.save(adopted);
-      return { config: adopted, listed: false };
+      return { config: adopted, target, listed: false };
     }
     const found = summarizeObjects(await this.listAll(config, OBJECT_PREFIX));
     await this.ledger.reconcile(found.blobs.keys());
@@ -1943,7 +1973,7 @@ export class R2Manager {
     };
     await this.save(switched);
     this.logger(logEvent('r2.targetChanged', `[r2] backups now go to a different bucket, which already holds ${found.blobs.size} chunk(s); only what it is missing is sent`, { chunks: found.blobs.size }));
-    return { config: switched, listed: true };
+    return { config: switched, target, listed: true };
   }
 
   /**
@@ -2074,12 +2104,7 @@ export class R2Manager {
   }
 
   /**
-   * Keep the manager's own settings in the bucket, if they have moved.
-   *
-   * Called on the scheduler's clock with whatever the manager is currently set
-   * to. Almost every call does nothing: the record is compared with the last
-   * one sent, and these are things a person changes by hand. See
-   * `manager-settings.ts` for what is in it and why.
+   * Keep this device's own manager settings in storage (`settings/<deviceId>.json`).
    *
    * Never throws. A bucket that cannot be reached means the settings are not
    * backed up this time, which is not a reason to fail whatever asked.
@@ -2089,74 +2114,21 @@ export class R2Manager {
     if (!config.enabled) return false;
     const now = this.now();
     const full: ManagerSettingsRecord = { ...record, schemaVersion: 1, label: this.installationLabel(), writtenAt: now.toISOString() };
-    /*
-     * The shortcut that makes this free on the scheduler's clock, and that a
-     * person pressing a button must not be given.
-     *
-     * Somebody who presses Back up now is asking about the bucket, not about
-     * what this process happens to remember sending. The memory is wrong
-     * whenever the bucket has moved underneath it - another machine wrote
-     * over the record, or this one failed a write and does not know it - and
-     * in exactly those cases the press has to go and look.
-     */
-    // Whose setup it is counts here too, and for the same reason it counts
-    // against the stored record below: it is not part of the comparison.
     if (!options.force && settingsUnchanged(this.settingsSent, full) && this.settingsSent?.installId === full.installId && now.getTime() - this.settingsSentAt < MANAGER_SETTINGS_MIN_INTERVAL_MS) return false;
     try {
       const usable = await this.requireUsable();
-      /*
-       * And only if this machine is the one using the bucket.
-       *
-       * This is a write like any other and it was the one that skipped the
-       * claim - so a manager that had lost the account went on replacing the
-       * record describing the machine that now holds it, every time one of
-       * its own settings moved. Seen on a live account: a console offering to
-       * rebuild a machine from an account, over a record that had been
-       * overwritten minutes earlier by the machine that was locked out.
-       *
-       * It is also the check that makes a machine find out it has been
-       * displaced, on a manager that has no profile data to send and would
-       * otherwise never read the claim at all.
-       */
-      await this.requireOwnership(usable);
-      const client = this.client(config);
-      // Read first: a record that already says this is one nothing has to be
-      // paid for. This is what stops a manager which restarts often from
-      // writing the same settings on every start.
-      const stored = await readManagerSettings(client, MANAGER_SETTINGS_KEY);
-      /*
-       * Unchanged, and this machine's - both, because the record says whose
-       * setup it is and that is not part of the comparison.
-       *
-       * A machine that has just restored another machine's settings has
-       * settings identical to the record it restored, so the write was
-       * skipped and the record went on naming the machine it came from. The
-       * console then offered that machine's setup to the machine already
-       * running it, for the life of the bucket.
-       */
+      const target = await this.storageTarget(usable);
+      const state = await this.devicesStore.forTarget(target, this.installId);
+      const client = this.client(usable);
+      const key = `${SETTINGS_FULL_PREFIX}${state.deviceId}.json`;
+      const stored = await readManagerSettings(client, key);
       if (settingsUnchanged(stored, full) && stored?.installId === full.installId) {
         this.settingsSent = stored;
         this.settingsSentAt = now.getTime();
         await this.recordCharges();
         return false;
       }
-      /*
-       * The record being replaced, kept, when it belongs to another machine.
-       *
-       * This is a handover: one bucket describes one machine, and this one is
-       * now that machine. But the console may be in the middle of offering to
-       * put the other machine back, and this write is the only thing standing
-       * between the reader and that offer - a minute after signing in, the
-       * card still named the old machine while the record behind it had
-       * already become this one's.
-       *
-       * Best effort, and before the write rather than after: a copy that fails
-       * must not stop this machine's settings from being kept at all.
-       */
-      if (stored && stored.installId && full.installId && stored.installId !== full.installId) {
-        await writeManagerSettings(client, MANAGER_SETTINGS_PREVIOUS_KEY, stored).catch(() => undefined);
-      }
-      await writeManagerSettings(client, MANAGER_SETTINGS_KEY, full);
+      await writeManagerSettings(client, key, full);
       this.settingsSent = full;
       this.settingsSentAt = now.getTime();
       await this.recordCharges();
@@ -2169,38 +2141,21 @@ export class R2Manager {
   }
 
   /**
-   * Send whatever of the usage log the bucket does not already hold.
-   *
-   * The log of what was asked of each provider is append-only and grows for as
-   * long as the manager is used, so it goes up in chunks like the profile
-   * does, not as a document rewritten whole: appending changes only the chunk
-   * at the end, and the ledger already knows about every chunk before it. One
-   * chunk and one index per run, however large the log has become.
-   *
-   * Runs on the slow clock. The log is written on every request SillyTavern
-   * makes, so on the fast one it would be the only thing ever being sent.
+   * Send whatever of this device's usage log (`metrics/<deviceId>.json`) the
+   * bucket does not already hold.
    */
   public async syncMetricsFile(path: string, options: { readonly force?: boolean } = {}): Promise<{ readonly uploadedChunks: number; readonly sizeBytes: number } | null> {
     const config = await this.load();
     if (!config.enabled) return null;
     const file = await hashFile(METRICS_OBJECT, path);
     if (!file || file.chunks.length === 0) return null;
-    /*
-     * Nothing has been appended since the last run: the whole point of the
-     * stat is to make that case cost nothing at all.
-     *
-     * Skipped for a press, for the same reason the settings skip theirs. The
-     * record it compares against is this machine's note of what it believes
-     * it sent, and a press is how somebody asks whether that belief is true.
-     * The chunks it then finds are almost always already in the ledger, so
-     * looking costs a hash of a file this machine already has and nothing on
-     * the network.
-     */
     if (!options.force && looksUnchanged(config.lastMetrics ?? undefined, file.sizeBytes, file.mtimeMs)) return null;
     return await this.exclusive(async () => {
-      const usable = await this.onTarget(await this.requireUsable());
-      await this.requireOwnership(usable);
+      const targetSync = await this.syncTarget(await this.requireUsable());
+      const usable = targetSync.config;
       const client = this.client(usable);
+      await this.trustLedger(usable, targetSync.target, client);
+      const state = await this.devicesStore.forTarget(targetSync.target, this.installId);
       await this.ledger.load();
       const missing = file.chunks.filter((chunk) => !this.ledger.has(chunk.hash));
       const sent = missing.length === 0
@@ -2210,7 +2165,8 @@ export class R2Manager {
       if (sent === 'gone' || sent === 'changed' || sent === 'unreadable') return null;
       await client.flush?.();
       await this.ledger.add(sent.hashes);
-      await writeMetricsArchive(client, METRICS_KEY, { schemaVersion: 1, updatedAt: this.now().toISOString(), sizeBytes: file.sizeBytes, chunks: file.chunks });
+      const key = `${METRICS_FULL_PREFIX}${state.deviceId}.json`;
+      await writeMetricsArchive(client, key, { schemaVersion: 1, updatedAt: this.now().toISOString(), sizeBytes: file.sizeBytes, chunks: file.chunks });
       await this.save({ ...(await this.load()), lastMetrics: file });
       await this.recordCharges();
       this.logger(logEvent('r2.metricsSynced', `[r2] sent ${sent.hashes.length} chunk(s) of the usage log, now ${formatBytes(file.sizeBytes)}`, { chunks: sent.hashes.length, size: formatBytes(file.sizeBytes) }));
@@ -2219,18 +2175,17 @@ export class R2Manager {
   }
 
   /**
-   * Put the usage log back, for a machine that has none.
-   *
-   * Only ever onto a machine with nothing of its own: this is a log, and two
-   * of them cannot be merged by concatenation - the result would double-count
-   * whatever both already had. A machine that has been running keeps what it
-   * recorded itself.
+   * Put the usage log back, reading this device's own archive first and then
+   * falling back to the legacy `metrics.json`.
    */
   public async restoreMetricsFile(path: string): Promise<{ readonly sizeBytes: number } | null> {
     const config = await this.requireUsable();
+    const target = await this.storageTarget(config);
+    const state = await this.devicesStore.forTarget(target, this.installId);
     const client = this.client(config);
     try {
-      const archive = await readMetricsArchive(client, METRICS_KEY);
+      const own = await readMetricsArchive(client, `${METRICS_FULL_PREFIX}${state.deviceId}.json`);
+      const archive = own && own.chunks.length > 0 ? own : await readMetricsArchive(client, METRICS_KEY);
       if (!archive || archive.chunks.length === 0) return null;
       await mkdir(dirname(path), { recursive: true });
       const handle = await open(path, 'w');
@@ -2250,54 +2205,46 @@ export class R2Manager {
   }
 
   /**
-   * The settings waiting in the bucket, if any machine has left some.
-   *
-   * Deliberately not part of any automatic path: what comes back is offered to
-   * whoever is looking at the panel, and applied only if they say so.
+   * The newest manager settings written by another device (including the legacy
+   * `manager.json` when it does not belong to this device).
    */
   public async loadManagerSettings(): Promise<ManagerSettingsRecord | null> {
     const config = await this.requireUsable();
+    const target = await this.storageTarget(config);
+    const state = await this.devicesStore.forTarget(target, this.installId);
+    const client = this.client(config);
     try {
-      return await readManagerSettings(this.client(config), MANAGER_SETTINGS_KEY);
+      const candidates: ManagerSettingsRecord[] = [];
+      const listed = await this.listAll(config, SETTINGS_FULL_PREFIX, client);
+      for (const object of listed) {
+        const id = parsePrefixedJsonId(object.key, SETTINGS_FULL_PREFIX);
+        if (!id || id === state.deviceId) continue;
+        const record = await readManagerSettings(client, object.key).catch(() => null);
+        if (record) candidates.push(record);
+      }
+      const legacy = await readManagerSettings(client, MANAGER_SETTINGS_KEY).catch(() => null);
+      if (legacy && !isOwnManagerSettings(legacy, state.deviceId, this.installId)) {
+        candidates.push(legacy);
+      }
+      if (candidates.length === 0) return null;
+      candidates.sort((left, right) => compareTimestampsDesc(left.writtenAt, right.writtenAt));
+      return candidates[0] ?? null;
     } finally {
       await this.recordCharges().catch(() => undefined);
     }
   }
 
-  /**
-   * Throw the kept copy away, once somebody has done something about it.
-   *
-   * It exists to survive the window between a handover and the reader
-   * answering the card, and a copy nobody threw away would be offered again
-   * for the life of the bucket - including to the machine that has just
-   * finished restoring it.
-   *
-   * Best effort: an offer that comes back once is a card to dismiss, not data
-   * lost.
-   */
-  public async forgetPreviousManagerSettings(): Promise<void> {
-    const config = await this.load();
-    if (!config.enabled) return;
-    try {
-      await this.client(config).deleteObject(MANAGER_SETTINGS_PREVIOUS_KEY);
-    } catch {
-      // Already gone is the outcome that was wanted.
-    } finally {
-      await this.recordCharges().catch(() => undefined);
-    }
-  }
-
-  /**
-   * The record this bucket held before the machine using it changed.
-   *
-   * Written only on a handover; see `MANAGER_SETTINGS_PREVIOUS_OBJECT`. The
-   * console reads it when the current record turns out to be this machine's
-   * own, which is what a machine that has already signed in finds.
-   */
-  public async loadPreviousManagerSettings(): Promise<ManagerSettingsRecord | null> {
+  /** This device's own manager settings in storage, falling back to legacy `manager.json` if it is ours. */
+  public async loadOwnManagerSettings(): Promise<ManagerSettingsRecord | null> {
     const config = await this.requireUsable();
+    const target = await this.storageTarget(config);
+    const state = await this.devicesStore.forTarget(target, this.installId);
+    const client = this.client(config);
     try {
-      return await readManagerSettings(this.client(config), MANAGER_SETTINGS_PREVIOUS_KEY);
+      const own = await readManagerSettings(client, `${SETTINGS_FULL_PREFIX}${state.deviceId}.json`);
+      if (own) return own;
+      const legacy = await readManagerSettings(client, MANAGER_SETTINGS_KEY);
+      return legacy && isOwnManagerSettings(legacy, state.deviceId, this.installId) ? legacy : null;
     } finally {
       await this.recordCharges().catch(() => undefined);
     }
@@ -2344,8 +2291,6 @@ export class R2Manager {
       usage: toPublicUsage(usage),
       lastFingerprint: config.lastFingerprint,
       lastRecovery: config.lastRecovery,
-      owner: config.claim ? { label: config.claim.label, claimedAt: config.claim.claimedAt ?? config.claim.lastSeenAt, lastSeenAt: config.claim.lastSeenAt, mine: config.claim.mine } : null,
-      sync: await this.syncStatus(),
     };
   }
 
@@ -2444,10 +2389,6 @@ export class R2Manager {
     this.writeQueue = previous.then(operation, operation);
     await this.writeQueue;
   }
-}
-
-function capitalize(text: string): string {
-  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 function usageWarnings(report: Pick<R2CloudflareUsage, 'bucket' | 'account'>, config: StoredR2Config): R2UsageWarning[] {
@@ -2625,10 +2566,72 @@ function throwIfStopped(signal?: AbortSignal): void {
   if (signal?.aborted) throw new R2Error('r2_upload_stopped', 'The upload was stopped');
 }
 
+function toOtherDevice(card: DeviceCard, relation: OtherDevice['relation']): OtherDevice {
+  return {
+    id: card.id,
+    label: card.label,
+    at: card.at,
+    profileId: card.profileId,
+    snapshotId: card.snapshotId,
+    sillyTavernVersion: card.sillyTavernVersion,
+    fileCount: card.fileCount,
+    ...(card.contents ? { contents: card.contents } : {}),
+    relation,
+  };
+}
+
+function compareTimestampsDesc(left: string, right: string): number {
+  const a = Date.parse(left);
+  const b = Date.parse(right);
+  if (Number.isFinite(a) && Number.isFinite(b) && a !== b) return b - a;
+  return right.localeCompare(left);
+}
+
+function compareSummariesNewestFirst(left: R2SnapshotSummary, right: R2SnapshotSummary): number {
+  return compareTimestampsDesc(left.createdAt, right.createdAt) || right.id.localeCompare(left.id);
+}
+
+function latestObjectTime(objects: readonly ObjectRecord[]): number | null {
+  let latest = Number.NEGATIVE_INFINITY;
+  for (const object of objects) {
+    if (!object.lastModified) continue;
+    const parsed = Date.parse(object.lastModified);
+    if (Number.isFinite(parsed) && parsed > latest) latest = parsed;
+  }
+  return Number.isFinite(latest) ? latest : null;
+}
+
+function parsePrefixedJsonId(key: string, prefix: string): string | null {
+  if (!key.startsWith(prefix) || !key.endsWith('.json')) return null;
+  const id = key.slice(prefix.length, -'.json'.length);
+  if (!id || id.includes('/') || !isValidDeviceId(id)) return null;
+  return id;
+}
+
+function isOwnManagerSettings(record: ManagerSettingsRecord, deviceId: string, installId: string | null): boolean {
+  if (!record.installId) return false;
+  return record.installId === deviceId || (installId !== null && record.installId === installId);
+}
+
+function isLegacyObjectKey(key: string): boolean {
+  return !key.startsWith(BLOB_PREFIX)
+    && !key.startsWith(SNAPSHOT_PREFIX)
+    && !key.startsWith(DEVICES_FULL_PREFIX)
+    && !key.startsWith(SETTINGS_FULL_PREFIX)
+    && !key.startsWith(METRICS_FULL_PREFIX)
+    && !key.startsWith(SYNC_PREFIX)
+    && key !== LEGACY_CLAIM_KEY
+    && key !== USAGE_KEY
+    && key !== MANAGER_SETTINGS_KEY
+    && key !== LEGACY_SETTINGS_PREVIOUS_KEY
+    && key !== METRICS_KEY;
+}
+
 /** What a listing of the manager's prefix holds, sorted by kind. */
-function summarizeObjects(objects: readonly ObjectRecord[]): { blobs: Map<string, ObjectRecord>; snapshotKeys: string[]; legacyObjectCount: number; legacyBytes: number; totalBytes: number } {
+function summarizeObjects(objects: readonly ObjectRecord[]): { blobs: Map<string, ObjectRecord>; snapshotKeys: string[]; metricsKeys: string[]; legacyObjectCount: number; legacyBytes: number; totalBytes: number } {
   const blobs = new Map<string, ObjectRecord>();
   const snapshotKeys: string[] = [];
+  const metricsKeys: string[] = [];
   let legacyObjectCount = 0;
   let legacyBytes = 0;
   let totalBytes = 0;
@@ -2640,19 +2643,17 @@ function summarizeObjects(objects: readonly ObjectRecord[]): { blobs: Map<string
       continue;
     }
     if (object.key.startsWith(SNAPSHOT_PREFIX)) { snapshotKeys.push(object.key); continue; }
-    // Which installation holds the bucket, what the bucket has been charged
-    // for, and how the manager that wrote it is set up. None of them is data,
-    // none is an archive, and none is something the legacy sweep may take
-    // away from the manager that wrote it.
-    if (object.key === CLAIM_KEY || object.key === USAGE_KEY || object.key === MANAGER_SETTINGS_KEY || object.key === MANAGER_SETTINGS_PREVIOUS_KEY || object.key === METRICS_KEY) continue;
-    // The order the devices sharing this storage keep among themselves.
-    if (object.key.startsWith(SYNC_PREFIX)) continue;
+    if (object.key === METRICS_KEY || parsePrefixedJsonId(object.key, METRICS_FULL_PREFIX) !== null) {
+      metricsKeys.push(object.key);
+      continue;
+    }
+    if (!isLegacyObjectKey(object.key)) continue;
     // Whole-ZIP archives from the version before this one. They are not
     // read and not deleted behind the operator's back; the panel offers it.
     legacyObjectCount += 1;
     legacyBytes += object.sizeBytes;
   }
-  return { blobs, snapshotKeys, legacyObjectCount, legacyBytes, totalBytes };
+  return { blobs, snapshotKeys, metricsKeys, legacyObjectCount, legacyBytes, totalBytes };
 }
 
 /**
@@ -2712,6 +2713,8 @@ function parseStoredConfig(value: unknown): StoredR2Config {
   delete current.accountId;
   // The local backup interval moved to the backup library; see legacyLocalIntervalMinutes.
   delete current.localIntervalMinutes;
+  // Bucket ownership claims were replaced by per-device cards.
+  delete current.claim;
   const config: StoredR2Config = {
     ...defaults,
     ...current,
@@ -2739,7 +2742,6 @@ function defaultStoredConfig(now: Date): StoredR2Config {
     lastSnapshot: null,
     lastRecovery: null,
     lastMetrics: null,
-    claim: null,
     settingsOfferAnswered: null,
     usage: {
       storageBytes: 0,

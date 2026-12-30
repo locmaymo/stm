@@ -47,10 +47,13 @@ function sharedBucket(): { fetchImpl: typeof fetch; objects: Map<string, Buffer>
     const method = init?.method ?? 'GET';
     const key = decodeURIComponent(url.pathname.split('/').slice(2).join('/'));
     if (method === 'GET' && url.searchParams.get('list-type') === '2') {
-      return new Response('<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>', { status: 200 });
+      const prefix = url.searchParams.get('prefix') ?? '';
+      const contents = [...objects.keys()].filter((name) => name.startsWith(prefix)).sort()
+        .map((name) => `<Contents><Key>${name}</Key><Size>${objects.get(name)?.byteLength ?? 0}</Size><LastModified>2026-09-19T09:00:00.000Z</LastModified><ETag>"e"</ETag></Contents>`).join('');
+      return new Response(`<ListBucketResult><IsTruncated>false</IsTruncated>${contents}</ListBucketResult>`, { status: 200 });
     }
     if (method === 'PUT') {
-      if (key.endsWith('manager.json')) counters.writes += 1;
+      if (key.includes('/settings/') || key.endsWith('manager.json')) counters.writes += 1;
       objects.set(key, Buffer.from(await new Response(init?.body ?? null).arrayBuffer()));
       return new Response('', { status: 200 });
     }
@@ -64,10 +67,11 @@ function sharedBucket(): { fetchImpl: typeof fetch; objects: Map<string, Buffer>
   return { fetchImpl, objects, get writes() { return counters.writes; } };
 }
 
-async function machine(fetchImpl: typeof fetch, label: string): Promise<R2Manager> {
+async function machine(fetchImpl: typeof fetch, label: string, now?: () => Date): Promise<R2Manager> {
   const root = await mkdtemp(join(tmpdir(), `stm-settings-${label}-`));
   const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
-  const manager = new R2Manager({ paths, env: { STM_DATA_DIR: root }, logger: () => undefined, fetchImpl, installationLabel: label });
+  const manager = new R2Manager({ paths, env: { STM_DATA_DIR: root }, logger: () => undefined, fetchImpl, installationLabel: label, ...(now ? { now } : {}) });
+  manager.noteInstallation(`install-${label}`);
   await manager.update({ ...CREDENTIALS });
   return manager;
 }
@@ -106,21 +110,25 @@ test('a record read back from the bucket matches the one that was written', () =
   assert.equal(settingsUnchanged(read, written), true);
 });
 
-test('one machine leaves its settings, and the next one finds them', async () => {
+test('one machine leaves its settings under settings/<deviceId>.json, and another finds the newest of other machines', async () => {
   const bucket = sharedBucket();
-  const first = await machine(bucket.fetchImpl, 'laptop');
+  let clock = Date.parse('2026-09-19T09:00:00.000Z');
+  const first = await machine(bucket.fetchImpl, 'laptop', () => new Date(clock));
 
-  assert.equal(await first.saveManagerSettings(SETTINGS), true);
-  assert.ok(bucket.objects.has('sillytavern-manager/manager.json'));
+  assert.equal(await first.saveManagerSettings({ ...SETTINGS, installId: 'install-laptop' }), true);
+  assert.ok(bucket.objects.has('sillytavern-manager/settings/install-laptop.json'));
 
-  // Saying the same thing again costs nothing: the manager compares before it
-  // writes, so a machine that restarts often does not pay for each start.
-  assert.equal(await first.saveManagerSettings(SETTINGS), false);
+  // Saying the same thing again costs nothing.
+  assert.equal(await first.saveManagerSettings({ ...SETTINGS, installId: 'install-laptop' }), false);
   assert.equal(bucket.writes, 1);
 
-  // A different machine entirely - a new computer, or a studio that starts
-  // each time from nothing.
-  const second = await machine(bucket.fetchImpl, 'studio');
+  // loadManagerSettings returns only OTHER devices; loadOwnManagerSettings returns our own.
+  assert.equal(await first.loadManagerSettings(), null);
+  assert.equal((await first.loadOwnManagerSettings())?.label, 'laptop');
+
+  // A second machine sees the first's settings.
+  clock += 60_000;
+  const second = await machine(bucket.fetchImpl, 'studio', () => new Date(clock));
   const found = await second.loadManagerSettings();
   assert.equal(found?.label, 'laptop');
   assert.equal(found?.accessPasswordHash, SETTINGS.accessPasswordHash);
@@ -129,11 +137,24 @@ test('one machine leaves its settings, and the next one finds them', async () =>
   assert.equal(found?.r2.keepDaily, 14);
   assert.equal(found?.versionSelector, 'staging');
   assert.equal(found?.versionRef, 'staging');
-  // How this machine was kept online travels with the rest of its setup: a
-  // machine rebuilt without it came back checking every quarter of an hour
-  // whatever the reader had chosen, or checking when they had turned it off.
   assert.equal(found?.keepOnline, true);
   assert.equal(found?.keepOnlineMinutes, 45);
+
+  // A third machine writes newer settings; second gets the newest of the others.
+  clock += 60_000;
+  const third = await machine(bucket.fetchImpl, 'phone', () => new Date(clock));
+  assert.equal(await third.saveManagerSettings({ ...SETTINGS, installId: 'install-phone', sillyTavernPort: 8199 }), true);
+  assert.equal((await second.loadManagerSettings())?.label, 'phone');
+  assert.equal((await second.loadManagerSettings())?.sillyTavernPort, 8199);
+
+  // Legacy manager.json from another machine is also considered if newer, and ignored if ours.
+  const legacyOther: ManagerSettingsRecord = { ...SETTINGS, installId: 'legacy-other', label: 'old-pc', writtenAt: new Date(clock + 60_000).toISOString() };
+  bucket.objects.set('sillytavern-manager/manager.json', Buffer.from(JSON.stringify(legacyOther), 'utf8'));
+  assert.equal((await second.loadManagerSettings())?.label, 'old-pc');
+
+  const legacyMine: ManagerSettingsRecord = { ...SETTINGS, installId: 'install-studio', label: 'studio', writtenAt: new Date(clock + 120_000).toISOString() };
+  bucket.objects.set('sillytavern-manager/manager.json', Buffer.from(JSON.stringify(legacyMine), 'utf8'));
+  assert.equal((await second.loadManagerSettings())?.label, 'phone');
 });
 
 test('a bucket nobody has set up yet simply has nothing to offer', async () => {
@@ -149,5 +170,5 @@ test('settings are not sent from a manager whose backups are switched off', asyn
   // Nothing about this machine goes anywhere while it is told not to send
   // anything, which is the whole promise of that switch.
   assert.equal(await off.saveManagerSettings(SETTINGS), false);
-  assert.equal(bucket.objects.has('sillytavern-manager/manager.json'), false);
+  assert.equal(bucket.objects.size, 0);
 });

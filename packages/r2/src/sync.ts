@@ -241,7 +241,7 @@ async function readFully(handle: FileHandle, buffer: Buffer, position: number): 
   return filled;
 }
 
-function parseHashedFile(value: unknown): HashedFile {
+export function parseHashedFile(value: unknown): HashedFile {
   if (!isRecord(value)) throw new SyncError('unreadable_snapshot', 'A stored snapshot holds an entry that is not an object');
   const chunks = value.chunks;
   if (!Array.isArray(chunks)) throw new SyncError('unreadable_snapshot', 'A stored snapshot entry carries no chunk list');
@@ -270,7 +270,7 @@ function requireNumber(value: unknown, field: string): number {
   return value;
 }
 
-function parseContents(value: unknown): BackupContents | undefined {
+export function parseContents(value: unknown): BackupContents | undefined {
   if (!isRecord(value)) return undefined;
   const missing = isRecord(value.missing) ? value.missing : null;
   if (

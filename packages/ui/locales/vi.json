@@ -1278,7 +1278,9 @@
       "uploadNowSettingsSame": "Kho lưu trữ đã có sẵn thiết lập này của trình quản lý",
       "uploadNowMetrics": "Lịch sử sử dụng đã được cập nhật trong kho lưu trữ (đã gửi {chunks} mảnh)",
       "uploadNowMetricsSame": "Kho lưu trữ đã có sẵn lịch sử sử dụng này",
-      "usageRecordSkipped": "Không cập nhật được số thao tác tính phí mà kho lưu trữ tự ghi: {reason}"
+      "usageRecordSkipped": "Không cập nhật được số thao tác tính phí mà kho lưu trữ tự ghi: {reason}",
+      "deviceCardSkipped": "Không cập nhật được thẻ máy trên kho lưu trữ; bản sao lưu vẫn thành công và thẻ sẽ được ghi lại lần sau: {reason}",
+      "deviceIdRotated": "Có một thiết bị khác đang dùng cùng mã thiết bị trên kho này, nên máy này đã lấy mã mới"
     },
     "sync": {
       "catchUpFailed": "Máy này không kiểm tra được dữ liệu mới trước khi chạy, nên chạy trên dữ liệu đang có: {reason}",

@@ -23,7 +23,11 @@ export interface MetricsArchive {
   readonly chunks: readonly FileChunk[];
 }
 
+/** Legacy single-machine metrics archive, still read as a fallback. */
 export const METRICS_OBJECT = 'metrics.json';
+
+/** Per-device metrics archives live under `metrics/<deviceId>.json`. */
+export const METRICS_PREFIX = 'metrics/';
 
 export async function readMetricsArchive(store: ObjectStore, key: string): Promise<MetricsArchive | null> {
   let body: Buffer;

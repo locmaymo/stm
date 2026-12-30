@@ -24,8 +24,9 @@ function profile(): Profile {
   };
 }
 
-function bucket(): { fetchImpl: typeof fetch; objects: Map<string, Buffer>; puts: string[] } {
+function bucket(now: () => Date = () => new Date('2026-09-11T00:00:00.000Z')): { fetchImpl: typeof fetch; objects: Map<string, Buffer>; modified: Map<string, string>; puts: string[] } {
   const objects = new Map<string, Buffer>();
+  const modified = new Map<string, string>();
   const puts: string[] = [];
   const fetchImpl: typeof fetch = async (input, init) => {
     const url = new URL(typeof input === 'string' ? input : input.toString());
@@ -34,12 +35,13 @@ function bucket(): { fetchImpl: typeof fetch; objects: Map<string, Buffer>; puts
     if (method === 'GET' && url.searchParams.get('list-type') === '2') {
       const prefix = url.searchParams.get('prefix') ?? '';
       const contents = [...objects.keys()].filter((name) => name.startsWith(prefix)).sort()
-        .map((name) => `<Contents><Key>${name}</Key><Size>${objects.get(name)?.byteLength ?? 0}</Size><LastModified>2026-09-11T00:00:00.000Z</LastModified><ETag>"e"</ETag></Contents>`).join('');
+        .map((name) => `<Contents><Key>${name}</Key><Size>${objects.get(name)?.byteLength ?? 0}</Size><LastModified>${modified.get(name) ?? now().toISOString()}</LastModified><ETag>"e"</ETag></Contents>`).join('');
       return new Response(`<ListBucketResult><IsTruncated>false</IsTruncated>${contents}</ListBucketResult>`, { status: 200 });
     }
     if (method === 'PUT') {
       puts.push(key);
       objects.set(key, Buffer.from(await new Response(init?.body ?? null).arrayBuffer()));
+      modified.set(key, now().toISOString());
       return new Response('', { status: 200 });
     }
     if (method === 'GET') {
@@ -47,16 +49,17 @@ function bucket(): { fetchImpl: typeof fetch; objects: Map<string, Buffer>; puts
       if (!body) return new Response('<Error><Code>NoSuchKey</Code></Error>', { status: 404 });
       return new Response(new Uint8Array(body), { status: 200 });
     }
-    if (method === 'DELETE') { objects.delete(key); return new Response(null, { status: 204 }); }
+    if (method === 'DELETE') { objects.delete(key); modified.delete(key); return new Response(null, { status: 204 }); }
     return new Response('', { status: 200 });
   };
-  return { fetchImpl, objects, puts };
+  return { fetchImpl, objects, modified, puts };
 }
 
-async function machine(fetchImpl: typeof fetch): Promise<{ manager: R2Manager; root: string }> {
+async function machine(fetchImpl: typeof fetch, installId?: string, now?: () => Date): Promise<{ manager: R2Manager; root: string }> {
   const root = await mkdtemp(join(tmpdir(), 'stm-metrics-'));
   const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
-  const manager = new R2Manager({ paths, env: { STM_DATA_DIR: root }, logger: () => undefined, fetchImpl });
+  const manager = new R2Manager({ paths, env: { STM_DATA_DIR: root }, logger: () => undefined, fetchImpl, ...(now ? { now } : {}) });
+  if (installId) manager.noteInstallation(installId);
   await manager.update({ ...CREDENTIALS });
   return { manager, root };
 }
@@ -104,23 +107,34 @@ test('appending to the usage log sends the end of it, not the whole thing', asyn
   assert.equal(second?.uploadedChunks, 1, 'only the last chunk is rewritten by an append');
   const written = store.puts.slice(quiet);
   assert.equal(written.filter((key) => key.includes('/blobs/')).length, 1);
-  assert.equal(written.filter((key) => key.endsWith('metrics.json')).length, 1);
-  assert.equal(written.length, 2, 'one chunk and one index, however large the log has grown');
+  assert.equal(written.filter((key) => key.includes('/metrics/') && key.endsWith('.json')).length, 1);
+  assert.equal(written.length, 2, 'one chunk and one per-device index, however large the log has grown');
 });
 
-test('a machine with no history gets the log back, byte for byte', async () => {
+test('a device restores its own usage log first and falls back to legacy metrics.json', async () => {
   const store = bucket();
-  const first = await machine(store.fetchImpl);
+  const first = await machine(store.fetchImpl, 'device-a');
   const path = join(first.root, 'usage-events.jsonl');
   const body = Array.from({ length: 500 }, (_, index) => line(index)).join('');
   await writeFile(path, body, 'utf8');
   await first.manager.syncMetricsFile(path);
+  assert.ok(store.objects.has('sillytavern-manager/metrics/device-a.json'));
 
-  const second = await machine(store.fetchImpl);
-  const landed = join(second.root, 'metrics', 'usage-events.jsonl');
-  const restored = await second.manager.restoreMetricsFile(landed);
+  // Same device id restores its own metrics/<deviceId>.json.
+  const sameDevice = await machine(store.fetchImpl, 'device-a');
+  const landed = join(sameDevice.root, 'metrics', 'usage-events.jsonl');
+  const restored = await sameDevice.manager.restoreMetricsFile(landed);
   assert.equal(restored?.sizeBytes, Buffer.byteLength(body));
   assert.equal(await readFile(landed, 'utf8'), body);
+
+  // Another device does not take device-a's log, but falls back to legacy metrics.json if present.
+  const otherDevice = await machine(store.fetchImpl, 'device-b');
+  assert.equal(await otherDevice.manager.restoreMetricsFile(join(otherDevice.root, 'none.jsonl')), null);
+  store.objects.set('sillytavern-manager/metrics.json', store.objects.get('sillytavern-manager/metrics/device-a.json')!);
+  const fallbackPath = join(otherDevice.root, 'legacy.jsonl');
+  const restoredLegacy = await otherDevice.manager.restoreMetricsFile(fallbackPath);
+  assert.equal(restoredLegacy?.sizeBytes, Buffer.byteLength(body));
+  assert.equal(await readFile(fallbackPath, 'utf8'), body);
 });
 
 test('a bucket with no usage log has nothing to give back', async () => {
@@ -129,29 +143,50 @@ test('a bucket with no usage log has nothing to give back', async () => {
   assert.equal(await manager.restoreMetricsFile(join(root, 'usage-events.jsonl')), null);
 });
 
-test('the sweep does not collect the log, which no recovery point names', async () => {
-  const store = bucket();
-  const { manager, root } = await machine(store.fetchImpl);
+test('the sweep keeps chunks referenced by every device metrics archive and legacy metrics.json', async () => {
+  let clock = Date.parse('2026-09-11T00:00:00.000Z');
+  const store = bucket(() => new Date(clock));
+  const first = await machine(store.fetchImpl, 'device-a', () => new Date(clock));
+  const second = await machine(store.fetchImpl, 'device-b', () => new Date(clock));
 
-  // A profile in the bucket, so the sweep has recovery points to read, and a
-  // usage log beside it, which they say nothing about.
-  const chatPath = join(root, 'one.jsonl');
+  const chatPath = join(first.root, 'one.jsonl');
   await writeFile(chatPath, 'hello');
   const file = await hashFile('chats/one.jsonl', chatPath);
   assert.ok(file);
   const source: SyncSource = { file, path: chatPath };
-  await manager.syncProfile({ profile: profile(), sources: [source], fingerprint: 'one' });
+  await first.manager.syncProfile({ profile: profile(), sources: [source], fingerprint: 'one' });
 
-  const metricsPath = join(root, 'usage-events.jsonl');
-  const body = Array.from({ length: 200 }, (_, index) => line(index)).join('');
-  await writeFile(metricsPath, body, 'utf8');
-  await manager.syncMetricsFile(metricsPath);
+  const metricsA = join(first.root, 'usage-a.jsonl');
+  const bodyA = Array.from({ length: 100 }, (_, index) => line(index)).join('');
+  await writeFile(metricsA, bodyA, 'utf8');
+  await first.manager.syncMetricsFile(metricsA);
 
-  const result = await manager.reconcile();
-  assert.equal(result.collectedBlobs, 0, 'the log is referenced by its own index, not by a recovery point');
+  const metricsB = join(second.root, 'usage-b.jsonl');
+  const bodyB = Array.from({ length: 100 }, (_, index) => line(index + 10_000)).join('');
+  await writeFile(metricsB, bodyB, 'utf8');
+  await second.manager.syncMetricsFile(metricsB);
 
-  // And it is still readable afterwards, which is the thing that matters.
-  const landed = join(root, 'back.jsonl');
-  assert.equal((await manager.restoreMetricsFile(landed))?.sizeBytes, Buffer.byteLength(body));
-  assert.equal(await readFile(landed, 'utf8'), body);
+  // Also seed a legacy metrics.json referencing its own chunk.
+  const metricsLegacy = join(first.root, 'usage-legacy.jsonl');
+  const bodyLegacy = Array.from({ length: 50 }, (_, index) => line(index + 20_000)).join('');
+  await writeFile(metricsLegacy, bodyLegacy, 'utf8');
+  await first.manager.syncMetricsFile(metricsLegacy, { force: true });
+  store.objects.set('sillytavern-manager/metrics.json', store.objects.get('sillytavern-manager/metrics/device-a.json')!);
+  // Restore device-a's own metrics index to bodyA so both bodyA and bodyLegacy are live via separate indexes.
+  await first.manager.syncMetricsFile(metricsA, { force: true });
+
+  // Advance storage clock >24h so any unreferenced blob would be collected.
+  clock += 30 * 60 * 60 * 1000;
+  await first.manager.syncProfile({ profile: profile(), sources: [source], fingerprint: 'two' });
+
+  const result = await first.manager.reconcile();
+  assert.equal(result.collectedBlobs, 0, 'every device metrics archive and legacy metrics.json are preserved');
+
+  const landedA = join(first.root, 'back-a.jsonl');
+  assert.equal((await first.manager.restoreMetricsFile(landedA))?.sizeBytes, Buffer.byteLength(bodyA));
+  assert.equal(await readFile(landedA, 'utf8'), bodyA);
+
+  const landedB = join(second.root, 'back-b.jsonl');
+  assert.equal((await second.manager.restoreMetricsFile(landedB))?.sizeBytes, Buffer.byteLength(bodyB));
+  assert.equal(await readFile(landedB, 'utf8'), bodyB);
 });

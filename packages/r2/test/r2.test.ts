@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getPlatformPaths } from '../../platform/src/index.js';
 import type { Profile } from '../../contracts/src/index.js';
-import { GoogleConnection, R2Manager, type SyncSource } from '../src/index.js';
+import { GoogleConnection, machineLabel, R2Manager, type SyncSource } from '../src/index.js';
 import { decodeSnapshot, encodeSnapshot, hashFile, snapshotKey, type R2Snapshot } from '../src/sync.js';
 import { fakeGoogle } from './google-fake.js';
 
@@ -26,8 +26,9 @@ function profile(): Profile {
 }
 
 /** An in-memory bucket that answers the parts of S3 this manager speaks. */
-function fakeBucket(): { fetchImpl: typeof fetch; objects: Map<string, Buffer>; requests: { list: number; put: number; get: number; delete: number } } {
+function fakeBucket(now: () => Date = () => new Date('2026-09-11T00:00:00.000Z')): { fetchImpl: typeof fetch; objects: Map<string, Buffer>; modified: Map<string, string>; requests: { list: number; put: number; get: number; delete: number } } {
   const objects = new Map<string, Buffer>();
+  const modified = new Map<string, string>();
   const requests = { list: 0, put: 0, get: 0, delete: 0 };
   const fetchImpl: typeof fetch = async (input, init) => {
     const url = new URL(typeof input === 'string' ? input : input.toString());
@@ -44,13 +45,14 @@ function fakeBucket(): { fetchImpl: typeof fetch; objects: Map<string, Buffer>; 
       const start = after ? matching.indexOf(after) + 1 : 0;
       const page = matching.slice(start, start + maxKeys);
       const truncated = start + page.length < matching.length;
-      const contents = page.map((name) => `<Contents><Key>${name}</Key><Size>${objects.get(name)?.byteLength ?? 0}</Size><LastModified>2026-09-11T00:00:00.000Z</LastModified><ETag>"etag"</ETag></Contents>`).join('');
+      const contents = page.map((name) => `<Contents><Key>${name}</Key><Size>${objects.get(name)?.byteLength ?? 0}</Size><LastModified>${modified.get(name) ?? now().toISOString()}</LastModified><ETag>"etag"</ETag></Contents>`).join('');
       const next = truncated ? `<NextContinuationToken>${page.at(-1)}</NextContinuationToken>` : '';
       return new Response(`<ListBucketResult><IsTruncated>${truncated}</IsTruncated>${next}${contents}</ListBucketResult>`, { status: 200 });
     }
     if (method === 'PUT') {
       requests.put += 1;
       objects.set(key, Buffer.from(await new Response(init?.body ?? null).arrayBuffer()));
+      modified.set(key, now().toISOString());
       return new Response('', { status: 200 });
     }
     if (method === 'GET') {
@@ -62,11 +64,12 @@ function fakeBucket(): { fetchImpl: typeof fetch; objects: Map<string, Buffer>; 
     if (method === 'DELETE') {
       requests.delete += 1;
       objects.delete(key);
+      modified.delete(key);
       return new Response(null, { status: 204 });
     }
     return new Response('', { status: 200 });
   };
-  return { fetchImpl, objects, requests };
+  return { fetchImpl, objects, modified, requests };
 }
 
 async function createManager(options: { fetchImpl?: typeof fetch; now?: () => Date } = {}): Promise<{ manager: R2Manager; root: string }> {
@@ -129,18 +132,17 @@ test('a different bucket gets every chunk, because the ledger described the old 
   const chat = await source(root, 'chats/one.jsonl', 'x'.repeat(5000));
   const card = await source(root, 'characters/a.png', Buffer.alloc(3000, 1));
   await manager.syncProfile({ profile: profile(), sources: [chat, card], fingerprint: 'one' });
-  // Two chunks, one index, and the record of what the bucket has been charged
-  // for, which a first run starts; see `usage-record.ts`.
-  assert.equal(first.requests.put, 4);
-  // Same bucket: the ledger knows both chunks, so only the new index goes up.
+  // Two chunks, one index, legacy line guard, device card, and usage record.
+  assert.equal(first.requests.put, 6);
+  // Same bucket: the ledger knows both chunks, so only the new index and card go up.
   // The usage record is on its own clock and is not written again this soon.
   await manager.syncProfile({ profile: profile(), sources: [chat, card], fingerprint: 'two' });
-  assert.equal(first.requests.put, 5);
+  assert.equal(first.requests.put, 8);
 
   await manager.update({ bucket: 'stm-other-bucket' });
   await manager.syncProfile({ profile: profile(), sources: [chat, card], fingerprint: 'three' });
-  assert.equal(second.requests.put, 3, 'both chunks and the index go to the new bucket');
-  assert.equal(first.requests.put, 5, 'and nothing else goes to the old one');
+  assert.equal(second.requests.put, 5, 'both chunks, the index, legacy line guard, and card go to the new bucket');
+  assert.equal(first.requests.put, 8, 'and nothing else goes to the old one');
   assert.equal((await manager.getConfig()).usage.snapshotCount, 1);
 });
 
@@ -218,8 +220,8 @@ test('a second backup sends only what changed, and still records every file', as
   const second = await manager.syncProfile({ profile: profile(), sources: [settings, grown, card], fingerprint: 'two' });
   assert.equal(second.uploadedChunks, 1);
   assert.equal(second.reusedChunks, 2);
-  // One chunk and one index: nothing else went over the wire.
-  assert.equal(bucket.requests.put - putsBefore, 2);
+  // One chunk, one index, and the updated device card: nothing else went over the wire.
+  assert.equal(bucket.requests.put - putsBefore, 3);
 
   const snapshots = await manager.listSnapshots('profile-1');
   assert.equal(snapshots.length, 2);
@@ -306,14 +308,15 @@ test('a chunk that does not hold what its hash says is refused, naming the file'
 });
 
 test('retention thins recovery points and the sweep takes back what nothing names', async () => {
-  const bucket = fakeBucket();
   let clock = Date.parse('2026-09-14T00:00:00.000Z');
+  const bucket = fakeBucket(() => new Date(clock));
   const { manager, root } = await createManager({ fetchImpl: bucket.fetchImpl, now: () => new Date(clock) });
   await manager.update({ keepRecent: 1, keepDaily: 0, keepWeekly: 0 });
 
   const first = await source(root, 'chats/one.jsonl', 'version one\n');
   await manager.syncProfile({ profile: profile(), sources: [first], fingerprint: 'one' });
-  clock += 60_000;
+  // Advance past the 24-hour multi-device sweep grace period.
+  clock += 25 * 60 * 60 * 1000;
   const second = await source(root, 'chats/one.jsonl', 'version two\n');
   await manager.syncProfile({ profile: profile(), sources: [second], fingerprint: 'two' });
   assert.equal((await manager.listSnapshots('profile-1')).length, 2);
@@ -360,8 +363,15 @@ test('a store larger than one listing page is listed whole', async () => {
   const { manager } = await createManager({ fetchImpl: bucket.fetchImpl });
   // A page holds a thousand keys. Stopping at the first one made every chunk
   // past it look absent, which would mean uploading all of them again.
-  for (let index = 0; index < 1001; index += 1) bucket.objects.set(`sillytavern-manager/blobs/aa/${String(index).padStart(64, '0')}`, Buffer.alloc(1));
+  for (let index = 0; index < 1001; index += 1) {
+    const key = `sillytavern-manager/blobs/aa/${String(index).padStart(64, '0')}`;
+    bucket.objects.set(key, Buffer.alloc(1));
+    bucket.modified.set(key, '2026-09-01T00:00:00.000Z');
+  }
   assert.equal((await manager.listObjects()).length, 1001);
+  // A newer marker gives storage's clock a current timestamp past the 24h grace window.
+  bucket.objects.set('sillytavern-manager/usage.json', Buffer.from('{}'));
+  bucket.modified.set('sillytavern-manager/usage.json', '2026-09-05T00:00:00.000Z');
   assert.equal((await manager.reconcile()).blobCount, 0, 'nothing names them, so the sweep takes them all');
 });
 
@@ -507,13 +517,14 @@ test('the bucket lists every profile it holds, and one check reports what is in 
   // One look, and what it found stays: the three buttons this replaced each
   // answered part of this and said so in a notification that went away.
   const listings = bucket.requests.list;
+  const bytesAtCheck = [...bucket.objects.values()].reduce((sum, body) => sum + body.byteLength, 0);
   const check = await manager.inspect();
   assert.equal(check.ok, true);
   assert.equal(check.failure, null);
   assert.equal(check.bucket, CREDENTIALS.bucket);
   assert.equal(check.snapshotCount, 2);
   assert.equal(check.objectCount, bucket.objects.size);
-  assert.equal(check.totalBytes, [...bucket.objects.values()].reduce((sum, body) => sum + body.byteLength, 0));
+  assert.equal(check.totalBytes, bytesAtCheck);
   assert.ok(bucket.requests.list > listings, 'the bucket is actually read');
   // The counts the card shows are the ones that were just listed, not the ones
   // the manager had been keeping in its head since it last looked.
@@ -628,8 +639,8 @@ test('coldDue follows the seven-day schedule even when saved config has six hour
 });
 
 test('hitting the storage ceiling prunes old snapshots, reconciles, and retries once', async () => {
-  const bucket = fakeBucket();
   let clock = Date.parse('2026-09-14T00:00:00.000Z');
+  const bucket = fakeBucket(() => new Date(clock));
   const { manager, root } = await createManager({ fetchImpl: bucket.fetchImpl, now: () => new Date(clock) });
   await manager.update({ keepRecent: 1, keepDaily: 0, keepWeekly: 0 });
 
@@ -637,7 +648,7 @@ test('hitting the storage ceiling prunes old snapshots, reconciles, and retries 
   // but prune+reconcile has not run yet so the bucket still holds > 2 MB.
   const big = await source(root, 'user/images/big.png', randomBytes(2 * 1024 * 1024));
   await manager.syncProfile({ profile: profile(), sources: [big], fingerprint: 'one' });
-  clock += 60_000;
+  clock += 25 * 60 * 60 * 1000;
   const small = await source(root, 'settings.json', '{"small":true}');
   await manager.syncProfile({ profile: profile(), sources: [small], fingerprint: 'two' });
   assert.equal((await manager.listSnapshots('profile-1')).length, 2);
@@ -762,4 +773,14 @@ test('Google Drive lists snapshot contents without downloading and recovers from
   const retried = await manager.syncProfile({ profile: profile(), sources: [second, third], fingerprint: 'three' });
   assert.equal(retried.snapshot.contents?.worlds, 1);
   assert.equal(retried.snapshot.contents?.characters, 1);
+});
+
+test('a machine whose hostname says nothing is named by the address it was opened at', () => {
+  const id = '12345678-0000-4000-8000-000000000000';
+  assert.equal(machineLabel('laptop', 'studio.hosted.example', id, 'Linux'), 'laptop');
+  assert.equal(machineLabel('localhost', 'studio.hosted.example', id, 'Linux'), 'studio.hosted.example');
+  assert.equal(machineLabel('3f9db6361a13', 'studio.hosted.example', id, 'Linux'), 'studio.hosted.example');
+  assert.equal(machineLabel('localhost', null, id, 'Linux'), 'Linux-12345678');
+  assert.equal(machineLabel('', null, id, 'Windows_NT'), 'Windows-12345678');
+  assert.equal(machineLabel('', null, null, 'Linux'), 'this machine');
 });

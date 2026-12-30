@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { decodeState, DEFAULT_SCOPES } from '../../cloudflare/src/index.js';
 import { isLogEvent, type LogLine } from '../../contracts/src/index.js';
 import { getPlatformPaths } from '../../platform/src/index.js';
 import { CloudflareConnection } from '../src/cloudflare-connection.js';
+import { R2Manager } from '../src/index.js';
 import { R2Error, type Billing } from '../src/store.js';
 import { ACCOUNT_ID, fakeCloudflare, OTHER_ACCOUNT_ID, type FakeCloudflareState } from './cloudflare-fake.js';
 import { MemoryBucket } from '../../cloudflare/test/worker-harness.js';
@@ -234,21 +235,74 @@ test('a revoked grant asks for a reconnect instead of failing every backup', asy
   assert.equal((await connect(connection)).state, 'connected');
 });
 
-test('disconnecting removes this installation\'s Worker key, revokes the grant and forgets it', async () => {
+test('disconnecting removes this installation\'s Worker key and only revokes when revoke: true', async () => {
   const { connection, cloudflare, paths } = await setup();
   await connect(connection);
   await connection.objectStore(() => undefined).putObject('sillytavern-manager/blobs/a', new Uint8Array([7]), 'application/octet-stream');
   assert.equal(cloudflare.state.secrets.size, 1);
   const refresh = cloudflare.state.refreshToken;
-  // The key and then the Worker itself: nothing of this manager's is left in
-  // somebody's account after they have asked for the connection to be gone.
-  assert.deepEqual(await connection.disconnect(), { revoked: true, workerKeyRemoved: true, workerRemoved: true });
+  // Default disconnect does not revoke the grant, so another machine is unaffected.
+  assert.deepEqual(await connection.disconnect(), { revoked: false, workerKeyRemoved: true, workerRemoved: true });
   assert.equal(cloudflare.state.secrets.size, 0);
   assert.equal(cloudflare.state.deployed, null, 'the backup Worker is gone from the account');
-  assert.deepEqual(cloudflare.state.revoked, [refresh]);
+  assert.deepEqual(cloudflare.state.revoked, []);
   assert.equal((await connection.status()).state, 'disconnected');
   assert.doesNotMatch(await readFile(join(paths.state, 'cloudflare-connection.json'), 'utf8'), /refresh-/u);
   await assert.rejects(connection.objectStore(() => undefined).getObject('sillytavern-manager/blobs/a'), (error: unknown) => error instanceof R2Error && error.code === 'r2_not_configured');
+  assert.ok(refresh);
+
+  // Reconnect and disconnect with revoke: true -> grant is revoked.
+  await connect(connection);
+  await connection.objectStore(() => undefined).putObject('sillytavern-manager/blobs/b', new Uint8Array([8]), 'application/octet-stream');
+  const nextRefresh = cloudflare.state.refreshToken;
+  assert.deepEqual(await connection.disconnect({ revoke: true }), { revoked: true, workerKeyRemoved: true, workerRemoved: true });
+  assert.deepEqual(cloudflare.state.revoked, [nextRefresh]);
+});
+
+test('two machines on one Cloudflare account keep each other\'s Worker keys and can disconnect independently', async () => {
+  const { cloudflare, clock } = await setup();
+  const makeMachine = async (label: string) => {
+    const root = await mkdtemp(join(tmpdir(), `stm-cf-multi-${label}-`));
+    const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
+    const conn = new CloudflareConnection({ paths, client: CLIENT, fetchImpl: cloudflare.fetchImpl, now: () => clock.now, sleep: async () => undefined });
+    const r2 = new R2Manager({ paths, env: {}, logger: () => undefined, fetchImpl: cloudflare.fetchImpl, cloudflare: conn, installationLabel: label, now: () => new Date(clock.now) });
+    await connect(conn);
+    await r2.update({ mode: 'cloudflare', enabled: true });
+    return { conn, r2 };
+  };
+  const first = await makeMachine('desk');
+  const second = await makeMachine('laptop');
+
+  await first.conn.objectStore(() => undefined).putObject('sillytavern-manager/blobs/first', new Uint8Array([1]), 'application/octet-stream');
+  await second.conn.objectStore(() => undefined).putObject('sillytavern-manager/blobs/second', new Uint8Array([2]), 'application/octet-stream');
+  assert.equal(cloudflare.state.secrets.size, 2);
+
+  // Both machines still read through the Worker.
+  assert.deepEqual([...(await first.conn.objectStore(() => undefined).getObject('sillytavern-manager/blobs/second'))], [2]);
+  assert.deepEqual([...(await second.conn.objectStore(() => undefined).getObject('sillytavern-manager/blobs/first'))], [1]);
+
+  // Disconnecting the first removes only its key and leaves the Worker for the second.
+  assert.deepEqual(await first.conn.disconnect(), { revoked: false, workerKeyRemoved: true, workerRemoved: false });
+  assert.equal(cloudflare.state.secrets.size, 1);
+  assert.equal(cloudflare.state.deployed, 'sillytavern-manager-backup');
+  assert.deepEqual([...(await second.conn.objectStore(() => undefined).getObject('sillytavern-manager/blobs/first'))], [1]);
+  assert.equal((await second.r2.inspect()).ok, true);
+});
+
+test('legacy displacedBy in cloudflare-connection.json is treated as reconnect_required', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'stm-cf-legacy-'));
+  await mkdir(join(root, 'state'), { recursive: true });
+  await writeFile(join(root, 'state', 'cloudflare-connection.json'), JSON.stringify({
+    schemaVersion: 1, installationKeyId: 'abcdef0123456789', refreshToken: null, scopes: [],
+    account: { id: ACCOUNT_ID, name: 'Personal' }, bucket: { name: 'sillytavern-manager-backup', jurisdiction: 'default' },
+    connectedAt: null, reconnectRequired: false, lastError: 'displaced', problem: null, displacedBy: 'studio',
+  }));
+  const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
+  const { cloudflare } = await setup({}, { root });
+  const conn = new CloudflareConnection({ paths, client: CLIENT, fetchImpl: cloudflare.fetchImpl, sleep: async () => undefined });
+  const status = await conn.status();
+  assert.equal(status.state, 'reconnect_required');
+  assert.equal(status.displacedBy, null);
 });
 
 test('an account that has never turned R2 on says so, and stays where it can be changed', async () => {

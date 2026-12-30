@@ -53,7 +53,7 @@ interface PendingSignIn {
 
 interface StoredConnection {
   readonly schemaVersion: 1;
-  /** Names this installation in the claim. Not a secret; stable across reconnects. */
+  /** Stable local installation key kept for compatibility with existing state files. */
   readonly installationKeyId: string;
   /** The one long-lived secret. */
   readonly refreshToken: string | null;
@@ -63,8 +63,6 @@ interface StoredConnection {
   readonly connectedAt: string | null;
   readonly reconnectRequired: boolean;
   readonly lastError: string | null;
-  /** The machine this manager handed the Drive to; see `surrender`. */
-  readonly displacedBy: string | null;
 }
 
 export interface GoogleConnectionOptions {
@@ -117,7 +115,7 @@ export class GoogleConnection {
       name: stored.account?.name ?? null,
       connectedAt: stored.connectedAt,
       lastError: stored.lastError,
-      displacedBy: stored.displacedBy,
+      displacedBy: null,
       storage: state === 'connected' && this.storage ? {
         usedBytes: this.storage.usedBytes,
         limitBytes: this.storage.limitBytes,
@@ -159,13 +157,12 @@ export class GoogleConnection {
    * Finish signing in with what Google sent back.
    *
    * `accept` is asked who signed in before anything is kept. Refused, the new
-   * grant is revoked and this manager's own connection is left exactly as it
-   * was: a stranger signing in on the login page must not replace the owner's
-   * Drive with theirs, or sign the owner out by trying.
+   * token is simply forgotten and never revoked: Google revokes the whole grant
+   * across every device signed in with that account.
    *
    * Google lets the person untick the Drive permission on its page and still
    * sends a code back; that grant is no use for backups and is refused here
-   * rather than failing at the first upload.
+   * rather than failing at the first upload (again without revoking).
    *
    * `accept` answers true to let the account in; false, or the code of the
    * refusal to report, to turn it away.
@@ -180,7 +177,6 @@ export class GoogleConnection {
     const grant = await exchangeGoogleCode(this.client, entry.authorization, callback.code ?? '', { fetchImpl: this.fetchImpl, now: this.now });
     if (!grant.refreshToken) throw new R2Error('google_no_refresh_token', 'Google did not issue a lasting sign-in. Connect again.');
     if (grant.scopes.length > 0 && !grant.scopes.includes(GOOGLE_DRIVE_SCOPE)) {
-      await revokeGoogleToken(grant.refreshToken, this.fetchImpl).catch(() => undefined);
       throw new R2Error('google_scope_missing', 'Google Drive access was not ticked on the Google page. Connect again and leave it ticked.');
     }
     // Who this is, asked with the new token alone, before anything is kept.
@@ -188,47 +184,35 @@ export class GoogleConnection {
     if (!about.account.id) throw new R2Error('google_account_unknown', 'Google did not say which account signed in');
     const answer = options.accept ? await options.accept(about.account) : true;
     if (answer !== true) {
-      await revokeGoogleToken(grant.refreshToken, this.fetchImpl).catch(() => undefined);
       throw new R2Error(typeof answer === 'string' ? answer : 'google_not_owner', 'This manager does not open with this Google account');
     }
     this.accessToken = { value: grant.accessToken, expiresAt: grant.expiresAt };
     this.store = null;
     const previous = await this.load();
-    await this.save({ ...previous, refreshToken: grant.refreshToken, account: about.account, scope: GOOGLE_DRIVE_SCOPE, reconnectRequired: false, lastError: null, displacedBy: null, connectedAt: new Date(this.now()).toISOString() });
+    await this.save({ ...previous, refreshToken: grant.refreshToken, account: about.account, scope: GOOGLE_DRIVE_SCOPE, reconnectRequired: false, lastError: null, connectedAt: new Date(this.now()).toISOString() });
     return await this.status();
   }
 
   /**
-   * Sign out: the grant is forgotten here, and revoked at Google unless told not to.
+   * Sign out: the grant is forgotten here, and revoked at Google only when
+   * explicitly asked (`revoke: true`).
    *
    * Google revokes the whole grant, not one machine's token: every machine
-   * signed in to this Drive with this app loses it at once. So the caller
-   * leaves it in place when another machine is the one backing up.
+   * signed in to this Drive with this app loses it at once. So callers pass
+   * `revoke: true` only when no other device is left on this storage.
    *
    * The files stay in the Drive. Forgotten whatever Google answers, because the
    * user asked for it to be gone.
    */
   public async disconnect(options: { readonly revoke?: boolean } = {}): Promise<{ revoked: boolean }> {
     const stored = await this.load();
-    const revoked = stored.refreshToken && options.revoke !== false ? await revokeGoogleToken(stored.refreshToken, this.fetchImpl).then(() => true, () => false) : false;
+    const revoked = stored.refreshToken && options.revoke === true ? await revokeGoogleToken(stored.refreshToken, this.fetchImpl).then(() => true, () => false) : false;
     this.accessToken = null;
     this.pending = [];
     this.storage = null;
     this.store = null;
-    await this.save({ ...stored, refreshToken: null, account: null, scope: null, connectedAt: null, reconnectRequired: false, lastError: null, displacedBy: null });
+    await this.save({ ...stored, refreshToken: null, account: null, scope: null, connectedAt: null, reconnectRequired: false, lastError: null });
     return { revoked };
-  }
-
-  /** Give the Drive up, because another machine signed in with it; see R2Manager's claim. */
-  public async surrender(by: string, reason: string): Promise<boolean> {
-    const stored = await this.load();
-    if (!stored.refreshToken) return false;
-    this.accessToken = null;
-    this.refreshing = null;
-    this.pending = [];
-    this.store = null;
-    await this.save({ ...stored, refreshToken: null, reconnectRequired: true, lastError: reason.slice(0, 500), displacedBy: by.slice(0, 120) });
-    return true;
   }
 
   public async installationId(): Promise<string> {
@@ -370,7 +354,6 @@ export class GoogleConnection {
         connectedAt: null,
         reconnectRequired: false,
         lastError: null,
-        displacedBy: null,
       });
     }
     if (!this.stored) throw new Error('Google connection state could not be loaded');
@@ -409,6 +392,8 @@ function parseStored(value: unknown): StoredConnection {
   const scope = typeof value.scope === 'string' ? value.scope : null;
   // Connected before backups moved into the app folder: that grant cannot reach it.
   const outdated = refreshToken !== null && scope !== GOOGLE_DRIVE_SCOPE;
+  // Legacy displaced state is treated simply as needing to sign in again.
+  const displaced = typeof value.displacedBy === 'string' && value.displacedBy.length > 0;
   return {
     schemaVersion: SCHEMA_VERSION,
     installationKeyId: value.installationKeyId,
@@ -416,9 +401,8 @@ function parseStored(value: unknown): StoredConnection {
     account,
     scope,
     connectedAt: typeof value.connectedAt === 'string' ? value.connectedAt : null,
-    reconnectRequired: value.reconnectRequired === true || outdated,
+    reconnectRequired: value.reconnectRequired === true || outdated || displaced,
     lastError: outdated ? MOVED_TO_APP_FOLDER : typeof value.lastError === 'string' ? value.lastError : null,
-    displacedBy: typeof value.displacedBy === 'string' ? value.displacedBy : null,
   };
 }
 

@@ -1,34 +1,11 @@
 import { KEEP_ONLINE_DEFAULT_MINUTES, KEEP_ONLINE_MAX_MINUTES, KEEP_ONLINE_MIN_MINUTES, parseAccessLinks, type ManagerSettingsRecord } from '../../contracts/src/index.js';
 import { R2HttpError, type ObjectStore } from './store.js';
 
-/**
- * Where the manager's own settings sit in the bucket.
- *
- * Beside `owner.json` and `usage.json` rather than among the recovery points,
- * because it is not one: it describes the machine rather than the data, there
- * is one of it, and it is replaced rather than accumulated. Keeping it out of
- * `snapshots/` also keeps it out of retention, which thins recovery points on
- * a schedule and would eventually throw this away.
- */
+/** Legacy single-machine settings object, still read as a fallback. */
 export const MANAGER_SETTINGS_OBJECT = 'manager.json';
 
-/**
- * The record this bucket held before the machine using it changed.
- *
- * One bucket describes one machine, so a machine that takes the bucket writes
- * its own settings over whatever was there - which is right, and which was
- * destroying the only copy of the thing the console was in the middle of
- * offering to put back. The window was one scheduler tick: sign in, and about
- * a minute later the card still said "this account holds the setup of
- * <the old machine>" while the record behind it had already become this
- * machine's own.
- *
- * So the one being replaced is copied here first, and only when the
- * replacement comes from a different installation. It is written on a handover
- * and never otherwise, it holds exactly one record, and it is what the console
- * falls back to when the current record turns out to be this machine's.
- */
-export const MANAGER_SETTINGS_PREVIOUS_OBJECT = 'manager-previous.json';
+/** Per-device manager settings live under `settings/<deviceId>.json`. */
+export const MANAGER_SETTINGS_PREFIX = 'settings/';
 
 /**
  * How often the settings are written when nothing about them has changed.

@@ -76,11 +76,11 @@ test('connecting keeps the grant on disk and finds the account, without making a
   assert.equal(stored.scope, 'https://www.googleapis.com/auth/drive.appdata');
 });
 
-test('a grant without Drive access ticked is refused and given back', async () => {
+test('a grant without Drive access ticked is refused without revoking the account grant', async () => {
   const fake = fakeGoogle({ scope: 'openid' });
   const desk = await machine(fake, 'desk');
   await assert.rejects(signIn(fake, desk.google), { code: 'google_scope_missing' });
-  assert.equal(fake.calls.revoke, 1);
+  assert.equal(fake.calls.revoke, 0);
   assert.equal((await desk.google.status()).state, 'disconnected');
 });
 
@@ -135,7 +135,8 @@ test('a backup to Drive sends only what changed and reads back whole', async () 
   assert.ok([...fake.files.values()].every((file) => file.parents.includes('appDataFolder')));
   assert.equal([...fake.files.values()].filter((file) => file.name.includes('/blobs/')).length, 0);
   assert.equal([...fake.files.values()].filter((file) => file.name.startsWith('stm-packs/')).length, 1);
-  assert.ok(byName.get('sillytavern-manager/owner.json'), 'the claim is written');
+  assert.ok([...byName.keys()].some((name) => name.startsWith('sillytavern-manager/devices/')), 'the device card is written');
+  assert.ok(byName.get('sillytavern-manager/sync/line.json'), 'the legacy line guard is written');
 
   const grown = await source(desk.root, 'chats/one.jsonl', 'first line\nsecond line\n');
   const second = await desk.manager.syncProfile({ profile: profile(), sources: [settings, grown], fingerprint: 'two' });
@@ -165,6 +166,8 @@ test('retention and the sweep remove what nothing names from Drive too', async (
   await desk.manager.update({ mode: 'google', enabled: true, keepRecent: 1, keepDaily: 0, keepWeekly: 0 });
   const first = await source(desk.root, 'chats/one.jsonl', 'version one\n');
   await desk.manager.syncProfile({ profile: profile(), sources: [first], fingerprint: 'one' });
+  // Age the first upload past the 24-hour multi-device grace period on Drive's clock.
+  for (const file of fake.files.values()) file.modifiedTime = '2026-10-14T00:00:00.000Z';
   clock += 60_000;
   const second = await source(desk.root, 'chats/one.jsonl', 'version two\n');
   await desk.manager.syncProfile({ profile: profile(), sources: [second], fingerprint: 'two' });
@@ -222,7 +225,7 @@ test('a grant revoked at Google turns into "reconnect", not a loop of failures',
   assert.equal((await desk.manager.getConfig()).configured, false);
 });
 
-test('signing in on a second machine takes the Drive over, and the first one stands down', async () => {
+test('two machines on the same Drive stay connected, and legacy displacedBy reads as reconnect_required', async () => {
   const fake = fakeGoogle();
   let clock = Date.parse('2026-10-16T00:00:00.000Z');
   const desk = await machine(fake, 'desk', () => clock);
@@ -235,22 +238,32 @@ test('signing in on a second machine takes the Drive over, and the first one sta
   const laptop = await machine(fake, 'laptop', () => clock);
   await signIn(fake, laptop.google);
   await laptop.manager.update({ mode: 'google', enabled: true });
-  await laptop.manager.takeOwnership();
+  await laptop.manager.syncProfile({ profile: { ...profile(), id: 'profile-2' }, sources: [chat], fingerprint: 'one' });
 
-  clock += 60_000;
-  await desk.manager.refreshClaim();
-  const status = await desk.google.status();
-  assert.equal(status.state, 'reconnect_required');
-  assert.equal(status.displacedBy, 'laptop');
+  // Both machines keep backing up without displacing each other.
+  assert.equal((await desk.google.status()).state, 'connected');
+  assert.equal((await laptop.google.status()).state, 'connected');
+
+  // Legacy state with displacedBy is treated simply as needing to sign in again.
+  const legacyRoot = await mkdtemp(join(tmpdir(), 'stm-gdrive-legacy-'));
+  await mkdir(join(legacyRoot, 'state'), { recursive: true });
+  await writeFile(join(legacyRoot, 'state', 'google-connection.json'), JSON.stringify({
+    schemaVersion: 1, installationKeyId: 'abcdef0123456789', refreshToken: null, account: { id: 'perm-1', email: 'reader@example.com', name: null },
+    scope: 'https://www.googleapis.com/auth/drive.appdata', connectedAt: null, reconnectRequired: false, lastError: 'displaced', displacedBy: 'laptop',
+  }));
+  const legacy = new GoogleConnection({ paths: getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: legacyRoot } }), client: CLIENT, fetchImpl: fake.fetchImpl });
+  const legacyStatus = await legacy.status();
+  assert.equal(legacyStatus.state, 'reconnect_required');
+  assert.equal(legacyStatus.displacedBy, null);
 });
 
-test('a machine that leaves the grant in place does not sign out the one backing up', async () => {
+test('a machine that disconnects without revoke: true does not sign out another machine', async () => {
   const fake = fakeGoogle();
   const desk = await machine(fake, 'desk');
   const laptop = await machine(fake, 'laptop');
   await signIn(fake, desk.google);
   await signIn(fake, laptop.google);
-  assert.deepEqual(await desk.google.disconnect({ revoke: false }), { revoked: false });
+  assert.deepEqual(await desk.google.disconnect(), { revoked: false });
   assert.equal(fake.calls.revoke, 0);
   // The laptop's own sign-in still works: its token refreshes.
   fake.expireAccessTokens();
@@ -260,21 +273,23 @@ test('a machine that leaves the grant in place does not sign out the one backing
   assert.equal((await laptop.google.status()).state, 'connected');
 });
 
-test('a refused sign-in keeps the owner’s Drive connected and revokes the stranger’s grant', async () => {
+test('a refused sign-in keeps the owner’s Drive connected and never revokes at Google', async () => {
   const fake = fakeGoogle({ email: 'owner@example.com' });
   const desk = await machine(fake, 'desk');
   await signIn(fake, desk.google);
   const before = await desk.google.status();
 
+  // Even a refused sign-in on the SAME account must not revoke, because Google
+  // revokes every device signed in with that account at once.
   const url = new URL(desk.google.beginConnect('http://127.0.0.1:7860', undefined, 'signIn'));
   assert.equal(desk.google.pendingPurpose(url.searchParams.get('state') ?? ''), 'signIn');
-  const code = fake.issueCode(url.searchParams.get('code_challenge') ?? '', 'stranger@example.com');
+  const code = fake.issueCode(url.searchParams.get('code_challenge') ?? '', 'owner@example.com');
   const seen: string[] = [];
   await assert.rejects(desk.google.completeConnect({ state: url.searchParams.get('state') ?? '', code }, {
     accept: async (account) => { seen.push(`${account.id} ${account.email}`); return false; },
   }), { code: 'google_not_owner' });
-  assert.deepEqual(seen, ['perm-stranger@example.com stranger@example.com']);
-  assert.equal(fake.calls.revoke, 1);
+  assert.deepEqual(seen, ['perm-owner@example.com owner@example.com']);
+  assert.equal(fake.calls.revoke, 0);
 
   // Still the owner's, and still working.
   const after = await desk.google.status();
@@ -288,7 +303,7 @@ test('a refused sign-in keeps the owner’s Drive connected and revokes the stra
   await desk.manager.syncProfile({ profile: profile(), sources: [chat], fingerprint: 'one' });
 });
 
-test('disconnecting revokes the grant at Google and leaves the files in Drive', async () => {
+test('disconnecting with revoke: true revokes the grant at Google and leaves the files in Drive', async () => {
   const fake = fakeGoogle();
   const desk = await machine(fake, 'desk');
   await signIn(fake, desk.google);
@@ -296,7 +311,7 @@ test('disconnecting revokes the grant at Google and leaves the files in Drive', 
   const chat = await source(desk.root, 'chats/one.jsonl', 'hello\n');
   await desk.manager.syncProfile({ profile: profile(), sources: [chat], fingerprint: 'one' });
   const before = fake.files.size;
-  const result = await desk.google.disconnect();
+  const result = await desk.google.disconnect({ revoke: true });
   assert.equal(result.revoked, true);
   assert.equal(fake.calls.revoke, 1);
   assert.equal((await desk.google.status()).state, 'disconnected');

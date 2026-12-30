@@ -129,7 +129,8 @@ export async function fakeCloudflare(overrides: Partial<FakeCloudflareState> = {
     if (rest === '/workers/subdomain') return ok({ subdomain: 'acme' });
     if (rest === `/workers/scripts/${WORKER_SCRIPT_NAME}` && method === 'PUT') {
       const form = init?.body as FormData;
-      const metadata = JSON.parse(await (form.get('metadata') as Blob).text()) as { bindings: Array<{ type: string; name: string; text?: string; bucket_name?: string }> };
+      const metadata = JSON.parse(await (form.get('metadata') as Blob).text()) as { bindings: Array<{ type: string; name: string; text?: string; bucket_name?: string }>; keep_bindings?: string[] };
+      if (!metadata.keep_bindings?.includes('secret_text')) state.secrets.clear();
       for (const binding of metadata.bindings) if (binding.type === 'secret_text' && binding.text) state.secrets.set(binding.name, binding.text);
       state.deployed = metadata.bindings.find((binding) => binding.type === 'r2_bucket')?.bucket_name ?? null;
       return ok({});
