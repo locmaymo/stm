@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { BackupError, BackupStore, isJunk } from '../../../packages/backup/src/index.js';
 import type { Profile } from '../../../packages/contracts/src/index.js';
 import { getPlatformPaths } from '../../../packages/platform/src/index.js';
-import { capacityOf, checkFits, decideTrim, memoryGuard, RESTORE_FLOOR_BYTES, RESTORE_RESERVE_BYTES, roomBeside, roomCheck, type Headroom } from '../src/headroom.js';
+import { capacityOf, checkFits, decideTrim, INSTALL_BESIDE_BYTES, memoryGuard, RESTORE_FLOOR_BYTES, RESTORE_RESERVE_BYTES, roomBeside, roomCheck, roomForBesideInstall, type Headroom } from '../src/headroom.js';
 
 const MB = 1_000_000;
 
@@ -186,4 +186,13 @@ test('roomBeside checks incoming bytes plus reserve, drops kept data once if tig
   // Estimate failure is never swallowed into a false fallback.
   const broken = fakeBackups({ estimateError: new BackupError('invalid_archive', 'corrupt zip') });
   await assert.rejects(() => roomBeside(broken.store, profile, { archivePath: '/bad.zip' }, 'replace', async () => RESTORE_RESERVE_BYTES + 500 * MB), (error: unknown) => error instanceof BackupError && error.code === 'invalid_archive');
+});
+
+test('roomForBesideInstall checks the parent of the runtime folder against 1.5 GiB and treats unknown space as enough', async () => {
+  const seen: string[] = [];
+  const runtimePath = join(tmpdir(), 'stm-slot', 'runtime');
+  assert.equal(await roomForBesideInstall(runtimePath, async (path) => { seen.push(path); return INSTALL_BESIDE_BYTES; }), true);
+  assert.equal(seen[0], join(tmpdir(), 'stm-slot'));
+  assert.equal(await roomForBesideInstall(runtimePath, async () => INSTALL_BESIDE_BYTES - 1), false);
+  assert.equal(await roomForBesideInstall(runtimePath, async () => null), true);
 });

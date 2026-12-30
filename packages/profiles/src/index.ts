@@ -177,22 +177,28 @@ export class ProfileStore {
   /** Ensure a ready installation always has one usable profile. */
   public async ensureDefault(input: Omit<ProfileCreateInput, 'name' | 'layout'> & { readonly displayName?: string }): Promise<Profile> {
     const profiles = await this.load();
+    const active = profiles.find((profile) => profile.active);
+    if (active && active.layout === 'data') {
+      if (active.installationId === input.installationId && resolve(active.runtimePath) === resolve(input.runtimePath)) {
+        return { ...active };
+      }
+      return this.rebind(active.id, input.installationId, input.runtimePath);
+    }
     const forInstallation = profiles.filter((profile) => profile.installationId === input.installationId);
     if (forInstallation.length > 0) {
-      const active = forInstallation.find((profile) => profile.active);
-      if (active) {
-        if (resolve(active.runtimePath) !== resolve(input.runtimePath)) {
-          const rebound = await this.rebind(active.id, input.installationId, input.runtimePath);
+      const activeForInstallation = forInstallation.find((profile) => profile.active);
+      if (activeForInstallation) {
+        if (resolve(activeForInstallation.runtimePath) !== resolve(input.runtimePath)) {
+          const rebound = await this.rebind(activeForInstallation.id, input.installationId, input.runtimePath);
           return rebound.layout === 'public' ? this.migrateToData(rebound.id) : rebound;
         }
-        return active.layout === 'public' ? this.migrateToData(active.id) : { ...active };
+        return activeForInstallation.layout === 'public' ? this.migrateToData(activeForInstallation.id) : { ...activeForInstallation };
       }
       const first = forInstallation[0];
       if (!first) throw new Error('Profile state is empty');
       const activated = await this.activate(first.id);
       return activated.layout === 'public' ? this.migrateToData(activated.id) : activated;
     }
-    const active = profiles.find((profile) => profile.active);
     if (active) return this.rebind(active.id, input.installationId, input.runtimePath);
     const created = await this.create({
       name: input.displayName?.trim() || 'Default',

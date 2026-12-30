@@ -45,7 +45,7 @@ import { validSubscription, WebPush } from './web-push.js';
 import { AnnouncementFeed, DEFAULT_ANNOUNCEMENTS_URL } from './announcements.js';
 import { OnlineKeeper } from './online.js';
 import { formatGibibytes, SaverMode } from './saver.js';
-import { capacityFor, checkFits, decideTrim, diskSpace, memoryGuard, roomBeside, roomCheck, type RestoreSource } from './headroom.js';
+import { capacityFor, checkFits, decideTrim, diskSpace, memoryGuard, roomBeside, roomCheck, roomForBesideInstall, type RestoreSource } from './headroom.js';
 import { applyManagerSettings, foreignManagerSettings, managerSettingsOffer, restoreFromBucketIfBlank, saveManagerSettings, SettingsOfferWatch, settingsOfferKey, type ManagerSettingsDeps } from './manager-settings.js';
 import { isLocalHostname, machineName } from '../../../packages/contracts/src/index.js';
 import type { AccessLinkKind, AccessLinkPreference, AccessLinkTarget, ManagerSettingsOffer, ManagerSettingsRecord, OwnLinkState, ProcessState } from '../../../packages/contracts/src/index.js';
@@ -239,6 +239,8 @@ export interface ManagerServerOptions {
   readonly budget?: WorkerBudget;
   /** Overridable so tests can decide saver mode instead of measuring memory. */
   readonly saver?: SaverMode;
+  /** Overridable so tests can simulate free disk space without touching the host. */
+  readonly diskSpace?: (path: string) => Promise<number | null>;
   /**
    * Called when a launcher that knows STM_SHUTDOWN_TOKEN asks to shut down.
    *
@@ -611,7 +613,8 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
         // Before anything reads the profile: what another device wrote comes in
         // first, so SillyTavern never starts on data that has been moved on.
         await deviceSync?.beforeStart(profile);
-        const installation = await runtime.getInstallation(profile.installationId);
+        // A profile may still record an older installation removed after an update.
+        const installation = await runtime.getInstallation(profile.installationId) ?? await runtime.getActiveInstallation();
         if (installation) {
           try {
             // The runtime about to be started may be older or newer than the
@@ -1219,6 +1222,7 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
       publishProxies,
       budget,
       saver,
+      diskSpace: options.diskSpace,
       readBackupHealth,
       shutdownToken,
       autoInstall,
@@ -1303,7 +1307,15 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
   if (paths.platform === 'hosted' && unclaimed) {
     void managerTunnel.ensureBinary().catch(() => undefined);
   }
-  const activeInstallation = await runtime.getActiveInstallation();
+  let activeInstallation = await runtime.getActiveInstallation();
+  if (runtime.tidyInstallations) {
+    try {
+      await runtime.tidyInstallations();
+      activeInstallation = await runtime.getActiveInstallation();
+    } catch (error: unknown) {
+      logger(logEvent('installer.tidyFailed', `[installer] could not tidy installations at startup: ${error instanceof Error ? error.message : 'unknown error'}`, { reason: error instanceof Error ? error.message : 'unknown error' }));
+    }
+  }
   // After the ready installation below has had its chance to claim or make a
   // profile, so a machine that has one never gets a waiting one as well.
   const ensureWaitingProfile = async (): Promise<void> => { await profiles.ensureWaiting().catch(() => undefined); };
@@ -1458,6 +1470,7 @@ async function handleRequest(options: {
   readonly budget: WorkerBudget;
   /** Whether the manager keeps disk and memory to the minimum; see `saver.ts`. */
   readonly saver: SaverMode;
+  readonly diskSpace: ((path: string) => Promise<number | null>) | undefined;
   readonly readBackupHealth: () => Promise<BackupHealth>;
   readonly shutdownToken: string | null;
   /**
@@ -1471,7 +1484,7 @@ async function handleRequest(options: {
   readonly onShutdownRequest: (() => void) | undefined;
   readonly onPushRequest: () => void;
 }): Promise<void> {
-  const { request, response, store, sessions, rateLimiter, handoffs, settingsComing, startedAt, publicOrigins, proxiedOrigin, ports, staticRoot, platform, logger, runtime, jobs, supervisor, tunnel, managerTunnel, earlyLink, gateway, profiles, backups, r2, cloudflare, google, sharing, metrics, activity, config, system, releases, online, notifications, push, proxy, publishProxies, budget, saver, readBackupHealth, shutdownToken, autoInstall, onShutdownRequest, onPushRequest } = options;
+  const { request, response, store, sessions, rateLimiter, handoffs, settingsComing, startedAt, publicOrigins, proxiedOrigin, ports, staticRoot, platform, logger, runtime, jobs, supervisor, tunnel, managerTunnel, earlyLink, gateway, profiles, backups, r2, cloudflare, google, sharing, metrics, activity, config, system, releases, online, notifications, push, proxy, publishProxies, budget, saver, diskSpace: measureDisk, readBackupHealth, shutdownToken, autoInstall, onShutdownRequest, onPushRequest } = options;
   // Whether the browser's side of this connection is HTTPS, which is not the
   // same question as whether ours is: a hosted console is reached over HTTPS
   // that a proxy terminates before us, and only the proxy's own header says so.
@@ -1517,7 +1530,7 @@ async function handleRequest(options: {
     // The release this machine was running, where the bucket remembers one.
     const selector = releaseToInstall(wanted);
     try {
-      await beginInstallation({ runtime, jobs, supervisor, profiles, backups, r2, system, metrics }, selector);
+      await beginInstallation({ runtime, jobs, supervisor, profiles, backups, r2, system, metrics, paths: store.paths, logger, ...(measureDisk ? { diskSpace: measureDisk } : {}) }, selector);
       logger(selector === 'latest'
         ? logEvent('installer.firstRun', '[installer] installing SillyTavern, because this manager has just been set up and has none')
         : logEvent('installer.firstRunPinned', `[installer] installing SillyTavern ${selector}, the release this machine was running before it was lost`, { version: selector }));
@@ -1859,7 +1872,7 @@ async function handleRequest(options: {
     if (method !== 'GET' && !requireCsrf(context, session.csrfToken)) {
       return;
     }
-    await handleRuntimeRequest(context, store, runtime, jobs, supervisor, tunnel, managerTunnel, gateway, profiles, backups, r2, cloudflare, metrics, activity, config, system, online, proxy, publishProxies, budget, logger, handoffs, saver, sessions, notifications, push, google, sharing, readBackupHealth);
+    await handleRuntimeRequest(context, store, runtime, jobs, supervisor, tunnel, managerTunnel, gateway, profiles, backups, r2, cloudflare, metrics, activity, config, system, online, proxy, publishProxies, budget, logger, handoffs, saver, sessions, notifications, push, google, sharing, readBackupHealth, measureDisk);
     return;
   }
 
@@ -2042,10 +2055,14 @@ async function handleReset(context: RequestContext, deps: ResetDeps): Promise<vo
   await managerTunnel.disable();
   await backups.settle();
   await profiles.settle();
-  // SillyTavern lives outside the data directory when that directory is on
-  // network storage, and the wipe below would leave it behind.
-  const runtimeOutside = relative(store.paths.root, store.paths.runtime);
-  if (runtimeOutside.startsWith('..') || resolve(store.paths.runtime) === resolve(runtimeOutside)) {
+  // SillyTavern (and its sibling slot `${paths.runtime}-2`) live outside the
+  // wiped profiles tree when the data directory is on network storage or an
+  // explicit STM_RUNTIME_DIR is used; removeInstallations cleans both slots.
+  const outsideProfiles = (target: string): boolean => {
+    const rel = relative(store.paths.profiles, target);
+    return rel.startsWith('..') || resolve(target) === resolve(rel);
+  };
+  if (outsideProfiles(store.paths.runtime) || outsideProfiles(`${store.paths.runtime}-2`)) {
     await runtime.removeInstallations().catch((error: unknown) => logger(`[manager] SillyTavern could not be removed: ${error instanceof Error ? error.message : 'unknown error'}`));
   }
   // A working copy away from the data directory would be written back over
@@ -2121,7 +2138,7 @@ async function adoptRestoredPort(deps: PortAdoptionDeps, port: number): Promise<
   }
 }
 
-async function handleRuntimeRequest(context: RequestContext, store: StateStore, runtime: RuntimeManager, jobs: JobStore, supervisor: ProcessSupervisor, tunnel: TunnelManager, managerTunnel: TunnelManager, gateway: AccessGateway, profiles: ProfileStore, backups: BackupStore, r2: R2Manager, cloudflare: CloudflareConnection | null, metrics: MetricsStore, activity: ActivityMeter, config: ConfigStore, system: SystemStore, online: OnlineKeeper, proxy: ProxyWorkerManager | null, publishProxies: () => void, budget: WorkerBudget, logger: LogSink, handoffs: HandoffStore, saver: SaverMode, sessions: SessionStore, notifications: NotificationCenter, push: WebPush, google: GoogleConnection | null, sharing: DeviceSync, readBackupHealth: () => Promise<BackupHealth>): Promise<void> {
+async function handleRuntimeRequest(context: RequestContext, store: StateStore, runtime: RuntimeManager, jobs: JobStore, supervisor: ProcessSupervisor, tunnel: TunnelManager, managerTunnel: TunnelManager, gateway: AccessGateway, profiles: ProfileStore, backups: BackupStore, r2: R2Manager, cloudflare: CloudflareConnection | null, metrics: MetricsStore, activity: ActivityMeter, config: ConfigStore, system: SystemStore, online: OnlineKeeper, proxy: ProxyWorkerManager | null, publishProxies: () => void, budget: WorkerBudget, logger: LogSink, handoffs: HandoffStore, saver: SaverMode, sessions: SessionStore, notifications: NotificationCenter, push: WebPush, google: GoogleConnection | null, sharing: DeviceSync, readBackupHealth: () => Promise<BackupHealth>, measureDisk?: (path: string) => Promise<number | null>): Promise<void> {
   const { pathname, ports, request, response, searchParams } = context;
   const method = request.method ?? 'GET';
   const adoptSillyTavernPort = (port: number): Promise<void> =>
@@ -2470,7 +2487,7 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
      * what a press means when the machine is on the wrong release.
      */
     const installRelease = async (wanted?: string | null): Promise<void> => {
-      await beginInstallation({ runtime, jobs, supervisor, profiles, backups, r2, system, metrics }, releaseToInstall(wanted));
+      await beginInstallation({ runtime, jobs, supervisor, profiles, backups, r2, system, metrics, paths: store.paths, logger, ...(measureDisk ? { diskSpace: measureDisk } : {}) }, releaseToInstall(wanted));
     };
     // Detached: this is minutes of installing and downloading, and the console
     // follows it as the ordinary background job it is.
@@ -2751,9 +2768,10 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
   }
   if (pathname === '/api/v1/installations' && method === 'GET') {
     const [installations, active] = await Promise.all([runtime.listInstallations(), runtime.getActiveInstallation()]);
+    const projected = installations.map((installation) => installationWithJob(installation, jobs.get(`job-${installation.id}`)));
     // The active pointer travels with the page: it names a row that may not be
     // on it, and the panel needs it to mark the row wherever it turns up.
-    sendList(response, 'installations', installations, searchParams, { searchText: installationSearchText, sortValue: installationSortValue }, { activeInstallationId: active?.id ?? null, activeJob: jobs.activeInstallation() });
+    sendList(response, 'installations', projected, searchParams, { searchText: installationSearchText, sortValue: installationSortValue }, { activeInstallationId: active?.id ?? null, activeJob: jobs.activeInstallation() });
     return;
   }
   if (pathname === '/api/v1/installations' && method === 'DELETE') {
@@ -2778,7 +2796,7 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
       return;
     }
     try {
-      const started = await beginInstallation({ runtime, jobs, supervisor, profiles, backups, r2, system, metrics }, selector as VersionSelector);
+      const started = await beginInstallation({ runtime, jobs, supervisor, profiles, backups, r2, system, metrics, paths: store.paths, logger, ...(measureDisk ? { diskSpace: measureDisk } : {}) }, selector as VersionSelector);
       sendJson(response, 202, { installationId: started.installationId, job: started.job });
     } catch (error: unknown) {
       if (error instanceof RuntimeError) { sendError(response, 409, error.code, error.message); return; }
@@ -2801,7 +2819,7 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
     const selector = moving ? current.selector : current.resolvedRef;
     if (!isVersionSelector(selector)) { sendError(response, 409, 'invalid_version', 'The installed version cannot be installed again'); return; }
     try {
-      const started = await beginInstallation({ runtime, jobs, supervisor, profiles, backups, r2, system, metrics }, selector as VersionSelector, { fresh: true });
+      const started = await beginInstallation({ runtime, jobs, supervisor, profiles, backups, r2, system, metrics, paths: store.paths, logger, ...(measureDisk ? { diskSpace: measureDisk } : {}) }, selector as VersionSelector, { fresh: true });
       sendJson(response, 202, { installationId: started.installationId, job: started.job });
     } catch (error: unknown) {
       if (error instanceof RuntimeError) { sendError(response, 409, error.code, error.message); return; }
@@ -2843,6 +2861,25 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
   if (profileActivationMatch && method === 'POST') {
     const profile = await profiles.get(profileActivationMatch[1] ?? '');
     if (!profile) { sendError(response, 404, 'profile_not_found', 'Profile not found'); return; }
+    // The SillyTavern version belongs to the machine, not to each profile.
+    // A canonical data profile switches onto the active installation rather
+    // than quietly downgrading SillyTavern to whichever build created it.
+    if (profile.layout === 'data') {
+      const activeInstallation = await runtime.getActiveInstallation();
+      if (!activeInstallation || activeInstallation.status !== 'ready') { sendError(response, 409, 'installation_required', 'Install SillyTavern before switching profiles'); return; }
+      const pause = await supervisor.pause('profileSwitch');
+      try {
+        const activated = await profiles.rebind(profile.id, activeInstallation.id, activeInstallation.runtimePath);
+        const process = await pause.resume({ evenAfterCrash: true });
+        sendJson(response, 200, { profile: activated, process, safetySnapshot: null });
+      } catch (error: unknown) {
+        if (error instanceof ProfileError) { sendError(response, 409, error.code, error.message); return; }
+        throw error;
+      } finally {
+        void pause.resume().catch(() => undefined);
+      }
+      return;
+    }
     const installation = await runtime.getInstallation(profile.installationId);
     if (!installation || installation.status !== 'ready') { sendError(response, 409, 'installation_required', 'The profile installation is not ready'); return; }
     const pause = await supervisor.pause('profileSwitch');
@@ -3152,7 +3189,7 @@ async function handleRuntimeRequest(context: RequestContext, store: StateStore, 
     const installation = await runtime.getInstallation(installationMatch[1] ?? '');
     if (!installation) { sendError(response, 404, 'installation_not_found', 'Installation not found'); return; }
     const action = installationMatch[2];
-    if (method === 'GET' && !action) { sendJson(response, 200, installation); return; }
+    if (method === 'GET' && !action) { sendJson(response, 200, installationWithJob(installation, jobs.get(`job-${installation.id}`))); return; }
     if (action && method === 'POST') {
       if (action === 'start') { sendJson(response, 200, await supervisor.start()); return; }
       const state = action === 'stop' ? await supervisor.stop() : await supervisor.restart();
@@ -3696,6 +3733,41 @@ interface InstallationDeps {
   readonly backups: BackupStore;
   readonly r2: R2Manager;
   readonly system: SystemStore;
+  readonly paths: PlatformPaths;
+  readonly logger: LogSink;
+  readonly diskSpace?: (path: string) => Promise<number | null>;
+}
+
+/**
+ * Project the installation job's state onto the installation record the panel
+ * polls while SillyTavern is still starting or after an automatic revert.
+ */
+function installationWithJob(installation: Installation, job: Job | null): Installation {
+  if (!job) return installation;
+  if (job.state === 'running' && installation.status === 'ready') {
+    const { stepParams: _oldParams, ...rest } = installation;
+    return {
+      ...rest,
+      status: 'health_check',
+      progress: job.progress,
+      step: job.step,
+      ...(job.stepCode ? { stepCode: job.stepCode } : {}),
+      ...(job.stepParams ? { stepParams: job.stepParams } : {}),
+    };
+  }
+  if (job.state === 'failed' && (installation.status === 'ready' || job.stepCode === 'install.wentBack')) {
+    const { stepParams: _oldParams, ...rest } = installation;
+    return {
+      ...rest,
+      status: 'failed',
+      progress: job.progress,
+      step: job.step,
+      ...(job.stepCode ? { stepCode: job.stepCode } : {}),
+      ...(job.stepParams ? { stepParams: job.stepParams } : {}),
+      error: job.error,
+    };
+  }
+  return installation;
 }
 
 /**
@@ -3712,84 +3784,165 @@ interface InstallationDeps {
  * decides what that means for its own answer.
  */
 async function beginInstallation(deps: InstallationDeps, selector: VersionSelector, options: { readonly fresh?: boolean } = {}): Promise<{ installationId: string; job: Job }> {
-  const { runtime, jobs, supervisor, profiles, backups, r2, system } = deps;
+  const { runtime, jobs, supervisor, profiles, backups, r2, system, paths, logger } = deps;
   const previousProfile = await profiles.getActive();
   const previousInstallation = await runtime.getActiveInstallation();
   let queuedId = '';
+  let installedBeside = false;
   // Made here rather than by the job registry, because the work has to be
   // handed the signal at the moment it is queued and the job is named after
   // the installation the queue hands back.
   const stopping = new AbortController();
-  // Taken by the job once it is this installation's turn. Letting go puts
-  // SillyTavern back the way it was wanted: one somebody had stopped stays off.
+  // Taken by the job once it is time to switch. Letting go puts SillyTavern
+  // back the way it was wanted: one somebody had stopped stays off.
   let pause: Pause | null = null;
-  const letGo = async (): Promise<void> => { await pause?.resume({ evenAfterCrash: true }).catch(() => undefined); };
+  const letGo = async (): Promise<void> => {
+    const held = pause;
+    pause = null;
+    await held?.resume({ evenAfterCrash: true }).catch(() => undefined);
+  };
+  const beside = async (): Promise<boolean> => {
+    installedBeside = false;
+    if (previousInstallation?.status !== 'ready') return false;
+    if (backups.saving) return false;
+    // Public-layout profiles keep their data inside the installation folder.
+    if ((await profiles.list()).some((profile) => profile.layout === 'public')) return false;
+    const runtimeRoot = runtime.paths?.runtime ?? paths.runtime;
+    if (!await roomForBesideInstall(runtimeRoot, deps.diskSpace)) {
+      logger(logEvent('installer.besideNoRoom', '[installer] not enough free disk space to build the new version beside the current one; stopping SillyTavern and updating in place instead'));
+      return false;
+    }
+    installedBeside = true;
+    return true;
+  };
   /*
-   * Stopping SillyTavern and copying the profile happen inside the job,
+   * Copying the profile and stopping SillyTavern happen inside the job,
    * not inside this request.
    *
-   * They used to run before the response was written, so a 202 meaning
-   * "accepted, watch the progress" did not arrive until a full copy of the
-   * profile had been written to disk - minutes, on a large one, with the
-   * panel holding its confirmation dialog open and nothing on screen
-   * saying a backup was being taken. The order of the work is unchanged;
-   * only the reply no longer waits for it.
+   * The safety copy runs before pausing SillyTavern so SillyTavern stays up
+   * during the copy and the backup store lock is released well before
+   * SillyTavern starts again (whose profile preparation waits on that lock).
    */
   const queued = runtime.queueInstall(
     selector,
     (progress) => jobs.updateFromProgress(queuedId, progress),
     async (report) => {
+      if (stopping.signal.aborted) throw new RuntimeError(INSTALL_CANCELED, 'The installation was stopped');
+      // Saver mode cannot spare a second copy of the profile; a waiting
+      // profile has no version or data to guard.
+      if (previousProfile && !isWaitingProfile(previousProfile) && !backups.saving) {
+        await report(installedBeside ? 92 : 4, logEvent('install.safetyCopy', 'Copying your data before switching version'));
+        try {
+          await backups.createSafetyCopy(previousProfile, { kind: 'before-switch', signal: stopping.signal });
+        } catch (error: unknown) {
+          if (stopping.signal.aborted) throw new RuntimeError(INSTALL_CANCELED, 'The installation was stopped');
+          throw error;
+        }
+      }
+      if (stopping.signal.aborted) throw new RuntimeError(INSTALL_CANCELED, 'The installation was stopped');
       pause = await supervisor.pause('install');
-      // Saver mode cannot spare a second copy of the profile; a version
-      // change does not write into it anyway.
-      if (!previousProfile || backups.saving) return;
-      await report(4, logEvent('install.safetyCopy', 'Copying your data before switching version'));
-      await backups.createSafetyCopy(previousProfile, { kind: 'before-switch' });
+      if (stopping.signal.aborted) throw new RuntimeError(INSTALL_CANCELED, 'The installation was stopped');
+      // On the beside path the new version is already built and checked; once
+      // SillyTavern is paused here the switch can no longer be canceled.
+      if (installedBeside) jobs.disableCancel(queuedId);
     },
     stopping.signal,
-    options,
+    { ...options, beside },
   );
   queuedId = queued.id;
   const job = jobs.create(queued.id, stopping);
   void queued.promise.then(async (installation) => {
-    jobs.finish(queued.id, installation.status === 'ready' ? 'succeeded' : 'failed', installation.error);
     /*
      * Stopped, and put back the way it was found.
      *
      * The runtime has already taken out whatever this attempt wrote. What is
      * left is not to go on as if it had finished: no rebinding, no profile
      * recovered into an installation that does not exist, and SillyTavern
-     * started again only when it was on before this.
+     * started again only when it was paused in takeOver.
      */
-    if (installation.errorCode === INSTALL_CANCELED) { await letGo(); return; }
-    if (installation.status === 'ready') {
-      // A profile still waiting for its first installation is not a previous
-      // one: this is the first install, and the recovery below is its due.
-      if (previousProfile && !isWaitingProfile(previousProfile)) await profiles.rebind(previousProfile.id, installation.id, installation.runtimePath);
-      else {
-        // A first install on a machine that starts empty every time. If the
-        // bucket holds what this machine used to have, it goes back now,
-        // before SillyTavern is started on an empty profile.
-        // The profile is made inside, so the slot is held before it exists
-        // and the scheduler cannot find it half-restored.
-        await recoverEmptyProfile(() => profiles.ensureDefault({ installationId: installation.id, runtimePath: installation.runtimePath }), r2, backups, jobs, deps.metrics.filePath);
-      }
-      await runtime.cleanupLegacyRuntimeCopies?.(installation.id);
-      // There is a profile now where a moment ago there was none, and on the
-      // overview its size is the line somebody who has just installed is
-      // watching. Walked now rather than on whatever poll next falls due.
-      system.remeasure();
-      // The first one is installed to be used, so it starts when it is ready.
-      if (!previousInstallation) await supervisor.start();
+    if (installation.errorCode === INSTALL_CANCELED) {
+      await letGo();
+      jobs.finish(queued.id, 'failed', null);
+      return;
     }
-    await letGo();
+    if (installation.status !== 'ready') {
+      await letGo();
+      jobs.finish(queued.id, 'failed', installation.error);
+      return;
+    }
+    jobs.disableCancel(queued.id);
+    // A profile still waiting for its first installation is not a previous
+    // one: this is the first install, and the recovery below is its due.
+    let activeProfile: Profile | null;
+    if (previousProfile && !isWaitingProfile(previousProfile)) {
+      activeProfile = await profiles.rebind(previousProfile.id, installation.id, installation.runtimePath);
+    } else {
+      // A first install on a machine that starts empty every time. If the
+      // bucket holds what this machine used to have, it goes back now,
+      // before SillyTavern is started on an empty profile.
+      // The profile is made inside, so the slot is held before it exists
+      // and the scheduler cannot find it half-restored.
+      await recoverEmptyProfile(() => profiles.ensureDefault({ installationId: installation.id, runtimePath: installation.runtimePath }), r2, backups, jobs, deps.metrics.filePath);
+      activeProfile = await profiles.getActive();
+    }
+    if (activeProfile) {
+      await runtime.handOverCompiled?.(activeProfile.dataPath).catch((error: unknown) => {
+        logger(`[installer] could not hand over compiled frontend: ${error instanceof Error ? error.message : 'unknown error'}`);
+      });
+    }
+    jobs.updateOperation(job.id, 96, logEvent('job.startingSillyTavern', 'Starting SillyTavern'));
+    const held = pause;
+    pause = null;
+    let processState: ProcessState;
+    if (!previousInstallation) {
+      await held?.resume({ stayOff: true });
+      processState = await supervisor.start();
+    } else if (held) {
+      processState = await held.resume({ evenAfterCrash: true });
+    } else {
+      processState = supervisor.getState();
+    }
+    if (processState.status === 'error' && previousInstallation) {
+      const revertPause = await supervisor.pause('install');
+      let reverted: Installation | null = null;
+      try {
+        reverted = await runtime.revertInstallation?.() ?? null;
+        if (reverted) {
+          if (activeProfile && !isWaitingProfile(activeProfile)) {
+            await profiles.rebind(activeProfile.id, reverted.id, reverted.runtimePath);
+          }
+          await revertPause.resume({ evenAfterCrash: true }).catch(() => undefined);
+          const version = installation.resolvedRef;
+          const previous = reverted.resolvedRef;
+          const message = `${version} would not start with your data, so ${previous} is back`;
+          const step = logEvent('install.wentBack', message, { version, previous });
+          logger(step);
+          jobs.finish(queued.id, 'failed', message, step);
+          return;
+        }
+        await revertPause.resume({ stayOff: true }).catch(() => undefined);
+      } catch (error: unknown) {
+        await revertPause.resume({ stayOff: true }).catch(() => undefined);
+        throw error;
+      }
+    } else {
+      await runtime.keepInstallation?.().catch((error: unknown) => {
+        logger(`[installer] could not remove the previous installation: ${error instanceof Error ? error.message : 'unknown error'}`);
+      });
+    }
+    await runtime.cleanupLegacyRuntimeCopies?.(installation.id);
+    // There is a profile now where a moment ago there was none, and on the
+    // overview its size is the line somebody who has just installed is
+    // watching. Walked now rather than on whatever poll next falls due.
+    system.remeasure();
+    jobs.finish(queued.id, 'succeeded', null);
   }).catch(async (error: unknown) => {
-    jobs.finish(queued.id, 'failed', error instanceof Error ? error.message : 'Installation failed');
     // Putting SillyTavern back is best effort: this path only runs because
     // something already failed, and a second failure inside it rejected with
     // nobody listening - which ends the manager process and takes the console
     // down with it, leaving no way to install a different version.
     await letGo();
+    jobs.finish(queued.id, 'failed', error instanceof Error ? error.message : 'Installation failed');
   });
   return { installationId: queued.id, job };
 }
@@ -6296,26 +6449,42 @@ class JobStore {
     return newest;
   }
 
+  /** Prevent further cancel requests once an installation is past takeover. */
+  public disableCancel(installationId: string): void {
+    this.controllers.delete(`job-${installationId}`);
+  }
+
   public updateFromProgress(installationId: string, progress: InstallationProgress): void {
     const id = `job-${installationId}`;
     const current = this.jobs.get(id);
     if (!current) return;
-    this.jobs.set(id, { ...current, progress: progress.progress, step: progress.step.message, stepCode: progress.step.code, ...(progress.step.params ? { stepParams: progress.step.params } : {}), updatedAt: new Date().toISOString() });
+    // The installation job stays running past runtime readiness while the
+    // profile is rebound and SillyTavern starts; finish() reports 100/ready.
+    if (progress.status === 'ready') return;
+    const { stepParams: _oldParams, ...rest } = current;
+    this.jobs.set(id, { ...rest, progress: progress.progress, step: progress.step.message, stepCode: progress.step.code, ...(progress.step.params ? { stepParams: progress.step.params } : {}), updatedAt: new Date().toISOString() });
   }
 
-  public finish(installationId: string, state: 'succeeded' | 'failed', error: string | null): void {
+  public finish(installationId: string, state: 'succeeded' | 'failed', error: string | null, step?: LogEvent): void {
     const id = `job-${installationId}`;
     const current = this.jobs.get(id);
     if (!current) return;
     // Asked for, so it is not a failure and carries no error to explain.
     const settled: JobState = state === 'failed' && this.wasCanceled(id) ? 'canceled' : state;
     this.controllers.delete(id);
+    const { stepParams: _oldParams, ...rest } = current;
+    const finalStep = step ?? (settled === 'succeeded'
+      ? logEvent('install.ready', 'Installation ready')
+      : settled === 'canceled'
+        ? logEvent('install.canceled', 'Installation stopped')
+        : logEvent('install.failed', 'Installation failed'));
     this.jobs.set(id, {
-      ...current,
+      ...rest,
       state: settled,
       progress: settled === 'succeeded' ? 100 : current.progress,
-      step: settled === 'succeeded' ? 'Installation ready' : settled === 'canceled' ? 'Installation stopped' : 'Installation failed',
-      stepCode: settled === 'succeeded' ? 'install.ready' : settled === 'canceled' ? 'install.canceled' : 'install.failed',
+      step: finalStep.message,
+      stepCode: finalStep.code,
+      ...(finalStep.params ? { stepParams: finalStep.params } : {}),
       error: settled === 'canceled' ? null : error,
       updatedAt: new Date().toISOString(),
     });
@@ -6325,7 +6494,8 @@ class JobStore {
   public updateOperation(id: string, progress: number, step: LogEvent): void {
     const current = this.jobs.get(id);
     if (!current) return;
-    this.jobs.set(id, { ...current, progress: Math.max(0, Math.min(100, Math.round(progress))), step: step.message, stepCode: step.code, ...(step.params ? { stepParams: step.params } : {}), updatedAt: new Date().toISOString() });
+    const { stepParams: _oldParams, ...rest } = current;
+    this.jobs.set(id, { ...rest, progress: Math.max(0, Math.min(100, Math.round(progress))), step: step.message, stepCode: step.code, ...(step.params ? { stepParams: step.params } : {}), updatedAt: new Date().toISOString() });
   }
 
   /**

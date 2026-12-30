@@ -235,3 +235,28 @@ test('a Default profile waits for SillyTavern and the first installation takes i
   assert.equal(isWaitingProfile(bound), false);
   assert.equal((await store.list()).length, 1);
 });
+
+test('rebinding an inactive data profile activates it on the target installation, and ensureDefault keeps the active data profile', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'stm-profile-rebind-inactive-'));
+  const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
+  const store = new ProfileStore({ paths });
+  const first = await store.create({ name: 'First', installationId: 'install-old', runtimePath: join(root, 'runtime-1') }, true);
+  const second = await store.create({ name: 'Second', installationId: 'install-gone', runtimePath: join(root, 'runtime-gone') }, false);
+  await writeFile(join(second.dataPath, 'chat.json'), '{"profile":"second"}', 'utf8');
+
+  const rebound = await store.rebind(second.id, 'install-new', join(root, 'runtime-2'));
+  assert.equal(rebound.id, second.id);
+  assert.equal(rebound.active, true);
+  assert.equal(rebound.installationId, 'install-new');
+  assert.equal(rebound.runtimePath, join(root, 'runtime-2'));
+  assert.equal(rebound.dataPath, second.dataPath);
+  assert.equal((await store.get(first.id))?.active, false);
+  assert.equal(await readFile(join(second.dataPath, 'chat.json'), 'utf8'), '{"profile":"second"}');
+
+  // Even when another inactive profile already points at install-old,
+  // ensureDefault keeps the active data profile and rebinds it.
+  const ensured = await store.ensureDefault({ installationId: 'install-old', runtimePath: join(root, 'runtime-1') });
+  assert.equal(ensured.id, second.id);
+  assert.equal(ensured.active, true);
+  assert.equal(ensured.installationId, 'install-old');
+});

@@ -1102,7 +1102,9 @@
       "removed": "SillyTavern was removed; your profiles were left alone",
       "firstRun": "Installing SillyTavern, because this manager has just been set up and has none",
       "firstRunPinned": "Installing SillyTavern {version}, the release this machine was running before it was lost",
-      "firstRunFailed": "The first installation could not be started: {reason}"
+      "firstRunFailed": "The first installation could not be started: {reason}",
+      "besideNoRoom": "Not enough free disk space to build the new version beside the current one; stopping SillyTavern and updating in place instead",
+      "tidyFailed": "Could not tidy installations at startup: {reason}"
     },
     "install": {
       "waiting": "Waiting to start",
@@ -1118,7 +1120,8 @@
       "ready": "Installation ready",
       "failed": "Installation failed",
       "canceled": "Installation stopped",
-      "safetyCopy": "Copying your data before switching version"
+      "safetyCopy": "Copying your data before switching version",
+      "wentBack": "{version} would not start with your data, so {previous} is back"
     },
     "profiles": {
       "created": "Created {name} ({layout})",
