@@ -211,3 +211,125 @@ test('deleting everything empties the app folder', async () => {
   assert.equal(removed.files, used.files);
   assert.equal(fake.files.size, 0);
 });
+
+test('a second store finds new non-chunk keys by exact name without rebuilding the index and avoids duplicate mutable files', async () => {
+  const fake = fakeGoogle();
+  const listQueries: string[] = [];
+  const token = await accessToken(fake);
+  const desk = new DriveObjectStore({
+    token: async () => token,
+    invalidate: () => undefined,
+    ready: async () => undefined,
+    fetchImpl: async (input, init) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (url.pathname === '/drive/v3/files' && (init?.method ?? 'GET') === 'GET') {
+        listQueries.push(url.searchParams.get('q') ?? '');
+      }
+      return await fake.fetchImpl(input, init);
+    },
+    sleep: async () => undefined,
+    packTargetBytes: 1000,
+    soloMinBytes: 400,
+  });
+  const phone = await store(fake);
+
+  // Desk builds its index before phone writes anything.
+  await listAll(desk);
+  listQueries.length = 0;
+
+  const snapKey = 'sillytavern-manager/snapshots/p-phone/snap-new.json.gz';
+  const sweepKey = 'sillytavern-manager/sync/sweep.json';
+  const quotedKey = "sillytavern-manager/devices/o'reilly\\pc.json";
+  const dupKey = 'sillytavern-manager/devices/dup.json';
+  const mutableKey = 'sillytavern-manager/devices/shared.json';
+
+  await phone.putObject(snapKey, Buffer.from('snapshot-from-phone'), 'application/gzip');
+  await phone.putObject(sweepKey, Buffer.from('{"at":"2026-11-01"}'), 'application/json');
+  await phone.putObject(quotedKey, Buffer.from('{"escaped":true}'), 'application/json');
+  await phone.putObject(mutableKey, Buffer.from('{"v":1}'), 'application/json');
+
+  // Seed duplicate files with the same name on Drive (older and newer modifiedTime).
+  fake.files.set('dup-old', {
+    id: 'dup-old',
+    name: dupKey,
+    parents: ['appDataFolder'],
+    mimeType: 'application/json',
+    content: Buffer.from('old-version'),
+    modifiedTime: '2026-11-01T10:00:00.000Z',
+    appProperties: {},
+    trashed: false,
+  });
+  fake.files.set('dup-new', {
+    id: 'dup-new',
+    name: dupKey,
+    parents: ['appDataFolder'],
+    mimeType: 'application/json',
+    content: Buffer.from('new-version'),
+    modifiedTime: '2026-11-01T11:00:00.000Z',
+    appProperties: {},
+    trashed: false,
+  });
+
+  assert.equal((await desk.getObject(snapKey)).toString('utf8'), 'snapshot-from-phone');
+  assert.equal((await desk.getObject(sweepKey)).toString('utf8'), '{"at":"2026-11-01"}');
+  assert.equal((await desk.getObject(quotedKey)).toString('utf8'), '{"escaped":true}');
+  assert.equal((await desk.getObject(dupKey)).toString('utf8'), 'new-version');
+  assert.ok(listQueries.length > 0);
+  assert.ok(listQueries.every((q) => !q.includes('mimeType !=')), 'targeted lookups must not rebuild the full index');
+
+  // Writing a mutable key created by phone patches it instead of creating a duplicate.
+  await desk.putObject(mutableKey, Buffer.from('{"v":2}'), 'application/json');
+  const sharedFiles = [...fake.files.values()].filter((file) => file.name === mutableKey);
+  assert.equal(sharedFiles.length, 1, 'putObject must not create a duplicate file on Drive');
+  assert.equal(sharedFiles[0]?.content.toString('utf8'), '{"v":2}');
+});
+
+test('rebuilding the index clears sent chunks so a chunk swept by another device is uploaded again', async () => {
+  const fake = fakeGoogle();
+  const desk = await store(fake);
+  const phone = await store(fake);
+
+  // One large solo chunk (direct createFile -> sent) and one lone small chunk (sealPack single -> sent).
+  await desk.putObject(chunkKey(90), body(90, 500), 'application/octet-stream');
+  await desk.putObject(chunkKey(91), body(91, 80), 'application/octet-stream');
+  await desk.flush();
+
+  // Phone lists and deletes both chunks as a sweep would.
+  await listAll(phone);
+  await phone.deleteObject(chunkKey(90));
+  await phone.deleteObject(chunkKey(91));
+  assert.equal(fake.files.size, 0);
+
+  // Desk rebuilds its index, then uploads both chunks again.
+  await listAll(desk);
+  await desk.putObject(chunkKey(90), body(90, 500), 'application/octet-stream');
+  await desk.putObject(chunkKey(91), body(91, 80), 'application/octet-stream');
+  await desk.flush();
+
+  assert.deepEqual(await phone.getObject(chunkKey(90)), body(90, 500));
+  assert.deepEqual(await phone.getObject(chunkKey(91)), body(91, 80));
+});
+
+test('deleting a chunk from one pack does not hide the same chunk uploaded later in a new pack', async () => {
+  const fake = fakeGoogle();
+  const desk = await store(fake);
+  const phone = await store(fake);
+
+  // Desk packs chunk 1 and chunk 2 into pack P1, then removes chunk 1 while chunk 2 keeps P1 alive.
+  await desk.putObject(chunkKey(1), body(1), 'application/octet-stream');
+  await desk.putObject(chunkKey(2), body(2), 'application/octet-stream');
+  await desk.flush();
+  await desk.deleteObject(chunkKey(1));
+  assert.equal(driveNames(fake).filter((name) => name.startsWith('stm-packs/')).length, 1);
+
+  // Phone uploads chunk 1 again in a new pack P2 alongside chunk 3.
+  await phone.putObject(chunkKey(1), body(1), 'application/octet-stream');
+  await phone.putObject(chunkKey(3), body(3), 'application/octet-stream');
+  await phone.flush();
+  assert.equal(driveNames(fake).filter((name) => name.startsWith('stm-packs/')).length, 2);
+
+  // Desk refreshes its listing and reads chunk 1 from P2.
+  const keys = await listAll(desk);
+  assert.ok(keys.includes(chunkKey(1)), 're-uploaded chunk in pack P2 must appear in listing');
+  assert.deepEqual(await desk.getObject(chunkKey(1)), body(1));
+});

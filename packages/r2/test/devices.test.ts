@@ -45,6 +45,7 @@ interface FakeStorage {
   readonly fetchImpl: typeof fetch;
   readonly objects: Map<string, Buffer>;
   readonly modified: Map<string, string>;
+  readonly etags: Map<string, string>;
   readonly requests: { list: number; put: number; get: number; delete: number; gets: string[]; puts: string[] };
   clock: number;
   hook?: ((method: string, key: string) => Promise<Response | undefined> | Response | undefined) | undefined;
@@ -54,10 +55,13 @@ interface FakeStorage {
 function fakeStorage(startIso = '2026-11-01T10:00:00.000Z'): FakeStorage {
   const objects = new Map<string, Buffer>();
   const modified = new Map<string, string>();
+  const etags = new Map<string, string>();
+  let etagSeq = 0;
   const requests = { list: 0, put: 0, get: 0, delete: 0, gets: [] as string[], puts: [] as string[] };
   const state: FakeStorage = {
     objects,
     modified,
+    etags,
     requests,
     clock: Date.parse(startIso),
     fetchImpl: async (input, init) => {
@@ -74,7 +78,8 @@ function fakeStorage(startIso = '2026-11-01T10:00:00.000Z'): FakeStorage {
         const matching = [...objects.keys()].filter((name) => name.startsWith(prefix)).sort();
         const contents = matching.map((name) => {
           const ts = modified.get(name) ?? new Date(state.clock).toISOString();
-          return `<Contents><Key>${name}</Key><Size>${objects.get(name)?.byteLength ?? 0}</Size><LastModified>${ts}</LastModified><ETag>"e-${ts}"</ETag></Contents>`;
+          const etag = etags.get(name) ?? `e-${ts}`;
+          return `<Contents><Key>${name}</Key><Size>${objects.get(name)?.byteLength ?? 0}</Size><LastModified>${ts}</LastModified><ETag>"${etag}"</ETag></Contents>`;
         }).join('');
         return new Response(`<ListBucketResult><IsTruncated>false</IsTruncated>${contents}</ListBucketResult>`, { status: 200 });
       }
@@ -84,6 +89,8 @@ function fakeStorage(startIso = '2026-11-01T10:00:00.000Z'): FakeStorage {
         objects.set(key, Buffer.from(await new Response(init?.body ?? null).arrayBuffer()));
         state.clock += 1000;
         modified.set(key, new Date(state.clock).toISOString());
+        etagSeq += 1;
+        etags.set(key, `e-${etagSeq}`);
         return new Response('', { status: 200 });
       }
       if (method === 'GET') {
@@ -97,6 +104,7 @@ function fakeStorage(startIso = '2026-11-01T10:00:00.000Z'): FakeStorage {
         requests.delete += 1;
         objects.delete(key);
         modified.delete(key);
+        etags.delete(key);
         return new Response(null, { status: 204 });
       }
       return new Response('', { status: 200 });
@@ -682,4 +690,173 @@ test('newestForRecovery picks newest profile with chats, prefers device card sna
   // Excluding PC leaves only phone (0 chats) -> falls back to newest overall (phone).
   const picked2 = await blank.manager.newestForRecovery('profile-pc');
   assert.equal(picked2?.profileId, 'profile-phone');
+});
+
+test('refreshDevices preserves concurrent syncProfile, putOffDevice, and tookDevice updates without rotating deviceId', async () => {
+  const storage = fakeStorage();
+  const pc = await createDevice(storage, 'pc');
+  const phone = await createDevice(storage, 'phone');
+  const tablet = await createDevice(storage, 'tablet');
+
+  await pc.manager.syncProfile({ profile: pc.profile, sources: [await source(pc.root, 'chats/A/pc.jsonl', 'pc-1\n')], fingerprint: 'pc-1' });
+  await phone.manager.syncProfile({ profile: phone.profile, sources: [await source(phone.root, 'chats/B/ph.jsonl', 'ph-1\n')], fingerprint: 'ph-1' });
+  await tablet.manager.syncProfile({ profile: tablet.profile, sources: [await source(tablet.root, 'chats/C/tb.jsonl', 'tb-1\n')], fingerprint: 'tb-1' });
+  // Seed pc's cache once so putOffDevice / readDevice know about tablet.
+  await pc.manager.devices({ atMostEvery: 0 });
+  const tabletRead = await pc.manager.readDevice('dev-tablet');
+  assert.ok(tabletRead);
+
+  // Phone writes a newer edit so pc's next refreshDevices will fetch phone's card.
+  await phone.manager.syncProfile({ profile: phone.profile, sources: [await source(phone.root, 'chats/B/ph.jsonl', 'ph-2\n')], fingerprint: 'ph-2' });
+
+  let started!: () => void;
+  let release!: () => void;
+  const readingPhone = new Promise<void>((resolve) => { started = resolve; });
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let heldOnce = false;
+  storage.hook = async (method, key) => {
+    if (method === 'GET' && key === `${PREFIX}devices/dev-phone.json` && !heldOnce) {
+      heldOnce = true;
+      started();
+      await gate;
+    }
+    return undefined;
+  };
+
+  const refreshPromise = pc.manager.devices({ atMostEvery: 0 });
+  await readingPhone;
+
+  // While refreshDevices is suspended mid-read, run syncProfile + putOffDevice + tookDevice.
+  await pc.manager.syncProfile({ profile: pc.profile, sources: [await source(pc.root, 'chats/A/pc.jsonl', 'pc-2\n')], fingerprint: 'pc-2' });
+  await pc.manager.putOffDevice('dev-phone');
+  await pc.manager.tookDevice(tabletRead.device, tabletRead.snapshot, ['chats/C/tb.jsonl']);
+
+  release();
+  await refreshPromise;
+  storage.hook = undefined;
+
+  const saved = JSON.parse(await readFile(join(pc.root, 'state', 'devices.json'), 'utf8')) as {
+    deviceId: string;
+    nonce: string | null;
+    edits: Record<string, number>;
+    putOff: Record<string, Record<string, number>>;
+    unheld: HashedFile[];
+  };
+  const ownCard = JSON.parse(storage.objects.get(`${PREFIX}devices/dev-pc.json`)!.toString('utf8')) as { nonce: string };
+  assert.equal(saved.deviceId, 'dev-pc', 'deviceId must not rotate');
+  assert.equal(saved.nonce, ownCard.nonce, 'nonce from concurrent syncProfile must not be overwritten');
+  assert.equal(saved.edits['dev-pc'], 2, 'edits from concurrent syncProfile must be kept');
+  assert.equal(saved.edits['dev-tablet'], 1, 'edits merged by concurrent tookDevice must be kept');
+  assert.ok(saved.putOff['dev-phone'], 'putOff recorded during refresh must be kept');
+  assert.deepEqual(saved.unheld.map((f) => f.name), ['chats/C/tb.jsonl'], 'unheld from tookDevice must be kept');
+
+  // A follow-up refresh still recognizes pc's own card and does not spawn a ghost device.
+  const after = await pc.manager.devices({ atMostEvery: 0 });
+  assert.ok(after?.others.every((other) => other.id !== 'dev-pc'));
+  const pcCards = [...storage.objects.keys()].filter((k) => k.startsWith(`${PREFIX}devices/`) && !k.endsWith('dev-phone.json') && !k.endsWith('dev-tablet.json'));
+  assert.deepEqual(pcCards, [`${PREFIX}devices/dev-pc.json`]);
+});
+
+test('remembered nonces prevent ghost devices across storage switches and failed forget deletes, while clones still split', async () => {
+  const storage = fakeStorage();
+  const pc = await createDevice(storage, 'pc', { bucket: 'bucket-a' });
+
+  await pc.manager.syncProfile({ profile: pc.profile, sources: [await source(pc.root, 'chats/A/talk.jsonl', 'v1\n')], fingerprint: '1' });
+  await pc.manager.saveManagerSettings({
+    schemaVersion: 1,
+    installId: 'dev-pc',
+    adminPasswordHash: null,
+    accessPasswordHash: null,
+    accessPasscode: false,
+    accessLanEnabled: false,
+    tunnelQuick: false,
+    managerTunnelQuick: false,
+    autoStartSillyTavern: true,
+    keepOnline: true,
+    keepOnlineMinutes: 60,
+    sillyTavernPort: 8002,
+    localIntervalMinutes: 0,
+    r2: {
+      hotIntervalMinutes: 5,
+      coldIntervalHours: 6,
+      reconcileIntervalHours: 24,
+      keepRecent: 24,
+      keepDaily: 30,
+      keepWeekly: 0,
+      maxStorageBytes: 8_000_000_000,
+      maxWriteOperations: 800_000,
+      maxReadOperations: 8_000_000,
+    },
+    versionSelector: null,
+    versionRef: null,
+  });
+  assert.ok(storage.objects.has(`${PREFIX}settings/dev-pc.json`));
+
+  // Switch to another bucket, sync there, then switch back to bucket-a.
+  await pc.manager.update({ ...CREDENTIALS, bucket: 'bucket-b' });
+  await pc.manager.syncProfile({ profile: pc.profile, sources: [await source(pc.root, 'chats/A/talk.jsonl', 'v2\n')], fingerprint: '2' });
+  await pc.manager.update({ ...CREDENTIALS, bucket: 'bucket-a' });
+  const backView = await pc.manager.devices({ atMostEvery: 0 });
+  assert.equal(backView?.others.length, 0, 'returning to first bucket recognizes its own older card');
+  await pc.manager.syncProfile({ profile: pc.profile, sources: [await source(pc.root, 'chats/A/talk.jsonl', 'v3\n')], fingerprint: '3' });
+  const cardsAfterSwitch = [...storage.objects.keys()].filter((k) => k.startsWith(`${PREFIX}devices/`));
+  assert.deepEqual(cardsAfterSwitch, [`${PREFIX}devices/dev-pc.json`]);
+
+  // Fail DELETE of the card during forgetThisDevice, then reconnect/check again.
+  storage.hook = (method, key) => {
+    if (method === 'DELETE' && key === `${PREFIX}devices/dev-pc.json`) return new Response('boom', { status: 500 });
+    return undefined;
+  };
+  await pc.manager.forgetThisDevice();
+  storage.hook = undefined;
+  assert.ok(storage.objects.has(`${PREFIX}settings/dev-pc.json`), 'forgetThisDevice keeps settings/<id>.json for reinstalls');
+
+  const afterForget = await pc.manager.devices({ atMostEvery: 0 });
+  assert.equal(afterForget?.others.length, 0, 'reconnecting after failed forget delete still recognizes own card');
+  await pc.manager.syncProfile({ profile: pc.profile, sources: [await source(pc.root, 'chats/A/talk.jsonl', 'v4\n')], fingerprint: '4' });
+  const cardsAfterForget = [...storage.objects.keys()].filter((k) => k.startsWith(`${PREFIX}devices/`));
+  assert.deepEqual(cardsAfterForget, [`${PREFIX}devices/dev-pc.json`]);
+
+  // A cloned data directory still splits once the original publishes a nonce the clone never wrote.
+  const cloneRoot = await mkdtemp(join(tmpdir(), 'stm-dev-clone-nonce-'));
+  await cp(pc.root, cloneRoot, { recursive: true });
+  await pc.manager.syncProfile({ profile: pc.profile, sources: [await source(pc.root, 'chats/A/talk.jsonl', 'v5\n')], fingerprint: '5' });
+
+  const clone = await createDevice(storage, 'pc-clone', { root: cloneRoot, id: 'dev-pc', profileId: 'profile-pc-clone', bucket: 'bucket-a' });
+  const cloneView = await clone.manager.devices({ atMostEvery: 0 });
+  assert.equal(cloneView?.others.length, 1, 'clone sees original card as another device');
+  assert.equal(cloneView?.others[0]?.id, 'dev-pc');
+  await clone.manager.syncProfile({ profile: clone.profile, sources: [await source(cloneRoot, 'chats/A/talk.jsonl', 'clone\n')], fingerprint: 'c-1' });
+  const cardsAfterClone = [...storage.objects.keys()].filter((k) => k.startsWith(`${PREFIX}devices/`));
+  assert.equal(cardsAfterClone.length, 2, 'clone published its own separate card');
+});
+
+test('devices re-reads a card when etag changes within the same lastModified second', async () => {
+  const storage = fakeStorage();
+  const pc = await createDevice(storage, 'pc');
+  const phone = await createDevice(storage, 'phone');
+
+  const snap1 = await phone.manager.syncProfile({ profile: phone.profile, sources: [await source(phone.root, 'chats/A/talk.jsonl', 'first\n')], fingerprint: '1' });
+  const cardKey = `${PREFIX}devices/dev-phone.json`;
+  const firstModified = storage.modified.get(cardKey)!;
+  const firstEtag = storage.etags.get(cardKey)!;
+
+  storage.requests.gets.length = 0;
+  const firstView = await pc.manager.devices({ atMostEvery: 0 });
+  assert.equal(firstView?.others[0]?.snapshotId, snap1.snapshot.id);
+  assert.equal(storage.requests.gets.filter((key) => key === cardKey).length, 1);
+
+  // Unchanged lastModified and etag -> skips re-reading the card.
+  await pc.manager.devices({ atMostEvery: 0 });
+  assert.equal(storage.requests.gets.filter((key) => key === cardKey).length, 1);
+
+  // Second write lands in the exact same lastModified second, with a new etag.
+  const snap2 = await phone.manager.syncProfile({ profile: phone.profile, sources: [await source(phone.root, 'chats/A/talk.jsonl', 'second\n')], fingerprint: '2' });
+  storage.modified.set(cardKey, firstModified);
+  assert.notEqual(storage.etags.get(cardKey), firstEtag);
+
+  storage.requests.gets.length = 0;
+  const secondView = await pc.manager.devices({ atMostEvery: 0 });
+  assert.equal(storage.requests.gets.filter((key) => key === cardKey).length, 1, 'new etag triggers re-read despite identical lastModified');
+  assert.equal(secondView?.others[0]?.snapshotId, snap2.snapshot.id);
 });

@@ -158,10 +158,11 @@ export class DriveObjectStore implements ObjectStore {
   /** Pack tables of contents by Drive file id. A pack never changes, so one read lasts. */
   private readonly contents = new Map<string, PackContents>();
   /**
-   * Chunks deleted out of packs that still hold their bytes. A pack's table of
-   * contents still names them, so a listing read again would bring them back.
+   * Chunks deleted out of specific packs that still hold their bytes, keyed by
+   * pack Drive file id. Scoping by pack id ensures that if another device
+   * re-uploads the same chunk in a newer pack, this process still sees it there.
    */
-  private readonly removed = new Set<string>();
+  private readonly removed = new Map<string, Set<string>>();
   /** Chunks sent as files of their own by this process, before any listing knows them. */
   private readonly sent = new Set<string>();
   /**
@@ -280,9 +281,13 @@ export class DriveObjectStore implements ObjectStore {
           return Buffer.from(pack.subarray(start, start + location.entry.length));
         }
       } catch (error: unknown) {
-        // Rewritten by another machine's tidy-up since the listing was read.
+        // Rewritten or replaced by another machine since the listing was read.
         if (attempt > 0 || !(error instanceof R2HttpError) || error.status !== 404) throw error;
-        await this.rebuildIndex();
+        if (isChunkKey(key)) {
+          await this.rebuildIndex();
+        } else {
+          this.index?.delete(key);
+        }
         continue;
       }
       // Never listed in this process, or listed before the chunk was sent.
@@ -298,7 +303,12 @@ export class DriveObjectStore implements ObjectStore {
       const location = this.packed.get(key);
       if (location && !this.index?.has(key)) {
         this.packed.delete(key);
-        this.removed.add(key);
+        this.markRemovedInPack(location.pack.id, key);
+        for (const [packId, contents] of this.contents) {
+          if (packId !== location.pack.id && contents.entries.some((entry) => entry.key === key)) {
+            this.markRemovedInPack(packId, key);
+          }
+        }
         // The last chunk wanted from a pack takes the pack with it; a pack still
         // holding others waits for `compact`.
         if (!this.packStillUsed(location.pack.id)) await this.deleteFile(location.pack);
@@ -453,7 +463,6 @@ export class DriveObjectStore implements ObjectStore {
     this.contents.set(file.id, contents);
     for (const entry of contents.entries) {
       this.packed.set(entry.key, { pack: file, dataStart: contents.dataStart, entry });
-      this.removed.delete(entry.key);
     }
   }
 
@@ -488,7 +497,17 @@ export class DriveObjectStore implements ObjectStore {
   private forgetPack(id: string): void {
     for (const [key, location] of this.packed) if (location.pack.id === id) this.packed.delete(key);
     this.contents.delete(id);
+    this.removed.delete(id);
     this.uncache(id);
+  }
+
+  private markRemovedInPack(packId: string, key: string): void {
+    let keys = this.removed.get(packId);
+    if (!keys) {
+      keys = new Set();
+      this.removed.set(packId, keys);
+    }
+    keys.add(key);
   }
 
   private uncache(id: string): void {
@@ -569,16 +588,26 @@ export class DriveObjectStore implements ObjectStore {
   /**
    * The file holding `key` as a file of its own.
    *
-   * A chunk is looked up in the listing, made on first use: chunks are named by
-   * their content and never change. Every other key is searched for each time,
-   * because another machine may have written it since.
+   * Chunks are looked up in the full listing, made on first use. Non-chunk keys
+   * check the index first and fall back to a targeted exact-name query so files
+   * written by another device are found without rebuilding the whole index;
+   * when duplicate names exist, the newest modifiedTime wins.
    */
   private async find(key: string): Promise<DriveFile | null> {
     if (isChunkKey(key)) return (this.index ?? await this.rebuildIndex()).get(key) ?? null;
+    const cached = this.index?.get(key);
+    if (cached) return cached;
     await this.options.ready();
     const query = `name = '${escapeQuery(key)}' and trashed = false`;
     const found = await this.json<{ files?: unknown[] }>(`${DRIVE_API}/files?${new URLSearchParams({ q: query, fields: `files(${FILE_FIELDS})`, pageSize: '10', orderBy: 'modifiedTime desc', spaces: APP_DATA_FOLDER }).toString()}`, { method: 'GET' });
-    return (found.files ?? []).map(toDriveFile).find((entry): entry is DriveFile => entry !== null) ?? null;
+    let newest: DriveFile | null = null;
+    for (const value of found.files ?? []) {
+      const file = toDriveFile(value);
+      if (!file) continue;
+      if (!newest || (file.modifiedTime ?? '') > (newest.modifiedTime ?? '')) newest = file;
+    }
+    if (newest) this.remember(newest);
+    return newest;
   }
 
   private remember(file: DriveFile): void {
@@ -619,17 +648,18 @@ export class DriveObjectStore implements ObjectStore {
     const read = new Map<string, PackContents>();
     await runLimited(packs.filter((pack) => !this.contents.has(pack.id)), DRIVE_PARALLEL, async (pack) => { read.set(pack.id, await this.readContents(pack)); });
     const packed = new Map<string, PackedLocation>();
-    const stillHeld = new Set<string>();
     for (const pack of packs) {
       const contents = this.contents.get(pack.id) ?? read.get(pack.id);
       if (!contents) continue;
+      const removedInPack = this.removed.get(pack.id);
       for (const entry of contents.entries) {
-        if (this.removed.has(entry.key)) { stillHeld.add(entry.key); continue; }
+        if (removedInPack?.has(entry.key)) continue;
         packed.set(entry.key, { pack, dataStart: contents.dataStart, entry });
       }
     }
-    // A removed chunk no pack holds any more needs no remembering.
-    for (const key of [...this.removed]) if (!stillHeld.has(key)) this.removed.delete(key);
+    // Forget removed entries for packs that are gone from Drive.
+    const present = new Set(packs.map((pack) => pack.id));
+    for (const id of [...this.removed.keys()]) if (!present.has(id)) this.removed.delete(id);
     /*
      * Not only the ones the listing shows. A chunk this process sent and
      * another device's sweep then deleted is in no listing, and remembering it
@@ -638,7 +668,6 @@ export class DriveObjectStore implements ObjectStore {
      */
     for (const key of sentBefore) this.sent.delete(key);
     // Forget what was read for packs that are gone.
-    const present = new Set(packs.map((pack) => pack.id));
     for (const id of [...this.contents.keys()]) if (!present.has(id)) this.forgetPack(id);
     this.index = index;
     this.packed = packed;

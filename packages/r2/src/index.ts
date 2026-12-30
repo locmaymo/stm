@@ -19,6 +19,7 @@ import {
   ensureLegacyLine,
   generateDeviceId,
   generateNonce,
+  isOwnNonce,
   isValidDeviceId,
   LEGACY_LINE_OBJECT,
   mergeEdits,
@@ -27,6 +28,7 @@ import {
   readDeviceCard,
   readSweepMark,
   relationOf,
+  rememberNonce,
   sameEdits,
   SWEEP_OBJECT,
   writeDeviceCard,
@@ -1126,8 +1128,7 @@ export class R2Manager {
         if (!Number.isFinite(stored) || stored > collectBefore) continue;
         if (!marked) {
           const markId = await writeSweepMark(client, SWEEP_KEY, this.now());
-          const state = await this.devicesStore.forTarget(target, this.installId);
-          await this.devicesStore.save({ ...state, sweep: markId });
+          await this.devicesStore.update(target, this.installId, (latest) => ({ ...latest, sweep: markId }));
           marked = true;
         }
         await client.deleteObject(object.key);
@@ -1222,9 +1223,8 @@ export class R2Manager {
       if (config.mode === 'google') {
         await this.ledger.load();
         await this.ledger.reconcile([]);
-        const deviceState = await this.devicesStore.load(this.installId);
-        await this.devicesStore.save({
-          ...deviceState,
+        await this.devicesStore.update(null, this.installId, (latest) => ({
+          ...latest,
           nonce: null,
           pendingNonce: null,
           ownLastModified: null,
@@ -1235,7 +1235,7 @@ export class R2Manager {
           putOff: {},
           sweep: null,
           legacyLineMarked: false,
-        });
+        }));
         await this.save({
           ...config,
           ledgerTarget: null,
@@ -1375,8 +1375,7 @@ export class R2Manager {
     const found = summarizeObjects(await this.listAll(config, BLOB_PREFIX, client));
     await this.ledger.load();
     await this.ledger.reconcile(found.blobs.keys());
-    const latest = await this.devicesStore.forTarget(target, this.installId);
-    await this.devicesStore.save({ ...latest, sweep: mark });
+    await this.devicesStore.update(target, this.installId, (latest) => ({ ...latest, sweep: mark }));
     this.logger(logEvent('sync.ledgerRebuilt', `[sync] another device tidied storage, so the list of stored chunks was read again: ${found.blobs.size}`, { chunks: found.blobs.size }));
     return { mark, rebuilt: true };
   }
@@ -1397,8 +1396,7 @@ export class R2Manager {
     const found = summarizeObjects(await this.listAll(config, BLOB_PREFIX, client));
     await this.ledger.load();
     await this.ledger.reconcile(found.blobs.keys());
-    const state = await this.devicesStore.forTarget(target, this.installId);
-    await this.devicesStore.save({ ...state, sweep: markNow });
+    await this.devicesStore.update(target, this.installId, (latest) => ({ ...latest, sweep: markNow }));
     this.logger(logEvent('sync.ledgerRebuilt', `[sync] another device tidied storage, so the list of stored chunks was read again: ${found.blobs.size}`, { chunks: found.blobs.size }));
 
     const sourceByName = new Map(sources.map((source) => [source.file.name, source]));
@@ -1459,8 +1457,7 @@ export class R2Manager {
     if (state.legacyLineMarked) return;
     try {
       await ensureLegacyLine(client, LEGACY_LINE_KEY, profileId, this.installationLabel(), this.now());
-      const latest = await this.devicesStore.forTarget(target, this.installId);
-      await this.devicesStore.save({ ...latest, legacyLineMarked: true });
+      await this.devicesStore.update(target, this.installId, (latest) => ({ ...latest, legacyLineMarked: true }));
     } catch {
       // Best effort: retried on the next write.
     }
@@ -1487,67 +1484,83 @@ export class R2Manager {
     },
   ): Promise<boolean> {
     try {
-      let state = await this.devicesStore.forTarget(target, this.installId);
-      let deviceId = state.deviceId;
-      let baseEdits = state.edits;
-      let effectiveContentKey = state.contentKey;
-      let nextOthers: Record<string, CachedDevice> = { ...state.others };
-      let rotated = false;
+      const before = await this.devicesStore.forTarget(target, this.installId);
+      const startedDeviceId = before.deviceId;
+      const startedNonce = before.nonce;
+      const startedPendingNonce = before.pendingNonce;
 
       // Check our card on storage before writing to detect a cloned data directory.
-      const existing = await readDeviceCard(client, deviceCardKey(OBJECT_PREFIX, deviceId));
-      if (existing && existing.id === deviceId) {
-        const isMine = existing.nonce === state.nonce || existing.nonce === state.pendingNonce;
-        if (isMine) {
-          if (state.pendingNonce === existing.nonce) {
-            baseEdits = mergeEdits(baseEdits, existing.edits);
-            if (existing.contentKey) effectiveContentKey = existing.contentKey;
-          }
-        } else {
-          // Another machine holds this deviceId; pick a new one and keep old edits.
-          const avoid = new Set<string>([deviceId, ...Object.keys(nextOthers)]);
-          const oldId = deviceId;
-          deviceId = generateDeviceId(avoid);
-          nextOthers[oldId] = { lastModified: null, etag: null, card: existing };
-          rotated = true;
-          this.logger(logEvent('r2.deviceIdRotated', '[r2] another device is using the same device ID on this storage, so this device took a new ID'));
-        }
-      }
+      const existing = await readDeviceCard(client, deviceCardKey(OBJECT_PREFIX, startedDeviceId));
 
-      // If another known device already has identical content, merge its edits.
-      for (const entry of Object.values(nextOthers)) {
-        if (info.contentKey && entry.card.contentKey && info.contentKey === entry.card.contentKey) {
-          baseEdits = mergeEdits(baseEdits, entry.card.edits);
-        }
-      }
-
-      const contentChanged = effectiveContentKey !== info.contentKey;
-      const nextEdits: Record<string, number> = { ...baseEdits };
-      if (contentChanged) {
-        nextEdits[deviceId] = (nextEdits[deviceId] ?? 0) + 1;
-      } else if (rotated && nextEdits[deviceId] === undefined) {
-        nextEdits[deviceId] = 0;
-      }
-
+      let cardDeviceId = startedDeviceId;
+      let cardEdits: Record<string, number> = {};
       const nextNonce = generateNonce();
-      // Persist pendingNonce BEFORE putting the card so a power loss after PUT
-      // still recognises the written card as ours.
-      state = {
-        ...state,
-        deviceId,
-        others: nextOthers,
-        nonce: rotated ? null : state.nonce,
-        pendingNonce: nextNonce,
-        ownLastModified: rotated ? null : state.ownLastModified,
-        ownEtag: rotated ? null : state.ownEtag,
-        cardSnapshotId: rotated ? null : state.cardSnapshotId,
-        unheld: info.keptUnheld,
-      };
-      await this.devicesStore.save(state);
+      let rotated = false;
+
+      // Atomically compute next edits and persist pendingNonce BEFORE PUT.
+      await this.devicesStore.update(target, this.installId, (latest) => {
+        let deviceId = latest.deviceId;
+        let baseEdits = latest.edits;
+        let effectiveContentKey = latest.contentKey;
+        let nextNonces = latest.nonces;
+        const nextOthers: Record<string, CachedDevice> = { ...latest.others };
+
+        if (existing && existing.id === startedDeviceId && latest.deviceId === startedDeviceId) {
+          if (isOwnNonce(latest, existing.nonce)) {
+            if (latest.pendingNonce === existing.nonce) {
+              baseEdits = mergeEdits(baseEdits, existing.edits);
+              if (existing.contentKey) effectiveContentKey = existing.contentKey;
+            }
+          } else if (latest.nonce === startedNonce && latest.pendingNonce === startedPendingNonce) {
+            // Another machine holds this deviceId; pick a new one and keep old edits.
+            const avoid = new Set<string>([deviceId, ...Object.keys(nextOthers)]);
+            const oldId = deviceId;
+            deviceId = generateDeviceId(avoid);
+            nextOthers[oldId] = { lastModified: null, etag: null, card: existing };
+            nextNonces = [];
+            rotated = true;
+          }
+        }
+
+        // If another known device already has identical content, merge its edits.
+        for (const entry of Object.values(nextOthers)) {
+          if (info.contentKey && entry.card.contentKey && info.contentKey === entry.card.contentKey) {
+            baseEdits = mergeEdits(baseEdits, entry.card.edits);
+          }
+        }
+
+        const contentChanged = effectiveContentKey !== info.contentKey;
+        const nextEdits: Record<string, number> = { ...baseEdits };
+        if (contentChanged) {
+          nextEdits[deviceId] = (nextEdits[deviceId] ?? 0) + 1;
+        } else if (rotated && nextEdits[deviceId] === undefined) {
+          nextEdits[deviceId] = 0;
+        }
+
+        cardDeviceId = deviceId;
+        cardEdits = nextEdits;
+
+        return {
+          ...latest,
+          deviceId,
+          others: nextOthers,
+          nonce: rotated ? null : latest.nonce,
+          pendingNonce: nextNonce,
+          nonces: rememberNonce(nextNonces, nextNonce),
+          ownLastModified: rotated ? null : latest.ownLastModified,
+          ownEtag: rotated ? null : latest.ownEtag,
+          cardSnapshotId: rotated ? null : latest.cardSnapshotId,
+          unheld: info.keptUnheld,
+        };
+      });
+
+      if (rotated) {
+        this.logger(logEvent('r2.deviceIdRotated', '[r2] another device is using the same device ID on this storage, so this device took a new ID'));
+      }
 
       const card: DeviceCard = {
         schemaVersion: 1,
-        id: deviceId,
+        id: cardDeviceId,
         label: this.installationLabel(),
         at: info.createdAt,
         profileId: info.profileId,
@@ -1556,22 +1569,23 @@ export class R2Manager {
         fileCount: info.fileCount,
         contents: info.contents,
         contentKey: info.contentKey,
-        edits: nextEdits,
+        edits: cardEdits,
         nonce: nextNonce,
       };
-      await writeDeviceCard(client, deviceCardKey(OBJECT_PREFIX, deviceId), card);
+      await writeDeviceCard(client, deviceCardKey(OBJECT_PREFIX, cardDeviceId), card);
 
-      await this.devicesStore.save({
-        ...state,
-        edits: nextEdits,
+      await this.devicesStore.update(target, this.installId, (latest) => ({
+        ...latest,
+        edits: mergeEdits(latest.edits, cardEdits),
         contentKey: info.contentKey,
         nonce: nextNonce,
-        pendingNonce: null,
+        pendingNonce: latest.pendingNonce === nextNonce ? null : latest.pendingNonce,
+        nonces: rememberNonce(latest.nonces, nextNonce),
         ownLastModified: null,
         ownEtag: null,
         cardSnapshotId: info.snapshotId,
         unheld: info.keptUnheld,
-      });
+      }));
       return true;
     } catch (error: unknown) {
       const reason = error instanceof Error ? error.message : 'unknown error';
@@ -1612,6 +1626,12 @@ export class R2Manager {
 
   private async refreshDevices(config: StoredR2Config, target: string): Promise<void> {
     try {
+      const before = await this.devicesStore.forTarget(target, this.installId);
+      const startedDeviceId = before.deviceId;
+      const startedNonce = before.nonce;
+      const startedPendingNonce = before.pendingNonce;
+      const startedOwnVersion = { lastModified: before.ownLastModified, etag: before.ownEtag };
+
       const client = this.client(config);
       const listed = await this.listAll(config, DEVICES_FULL_PREFIX, client);
       const byId = new Map<string, ObjectRecord>();
@@ -1620,40 +1640,65 @@ export class R2Manager {
         if (id) byId.set(id, object);
       }
 
-      const state = await this.devicesStore.forTarget(target, this.installId);
-      let deviceId = state.deviceId;
-      let edits: EditCounts = state.edits;
-      let contentKey = state.contentKey;
-      let nonce = state.nonce;
-      let pendingNonce = state.pendingNonce;
-      let ownLastModified = state.ownLastModified;
-      let ownEtag = state.ownEtag;
-      let cardSnapshotId = state.cardSnapshotId;
-      const nextOthers: Record<string, CachedDevice> = {};
+      // Inspect our own card over the network if its lastModified or etag moved.
+      const ownObject = byId.get(startedDeviceId) ?? null;
+      let ownCard: DeviceCard | null = null;
+      if (ownObject && !sameObjectVersion(startedOwnVersion, ownObject)) {
+        const read = await readDeviceCard(client, ownObject.key).catch(() => null);
+        if (read && read.id === startedDeviceId) ownCard = read;
+      }
 
-      // Inspect our own card first to catch a duplicate deviceId or power-loss recovery.
-      const ownObject = byId.get(deviceId);
-      if (ownObject) {
-        const unchanged = ownLastModified !== null
-          && ownObject.lastModified !== null
-          && ownObject.lastModified === ownLastModified
-          && (ownEtag === null || ownObject.etag === null || ownObject.etag === ownEtag);
-        if (!unchanged) {
-          const ownCard = await readDeviceCard(client, ownObject.key).catch(() => null);
-          if (ownCard && ownCard.id === deviceId) {
-            if (ownCard.nonce === nonce || ownCard.nonce === pendingNonce) {
-              if (pendingNonce === ownCard.nonce) {
+      // Read every other card whose lastModified or etag moved since last cached.
+      const fetchedOthers = new Map<string, CachedDevice>();
+      for (const [id, object] of byId) {
+        if (id === startedDeviceId) continue;
+        const cached = before.others[id];
+        if (cached && sameObjectVersion(cached, object)) continue;
+        const card = await readDeviceCard(client, object.key).catch(() => null);
+        if (!card || card.id !== id) continue;
+        fetchedOthers.set(id, { lastModified: object.lastModified, etag: object.etag, card });
+      }
+
+      let rotated = false;
+      const checkedAt = this.now().toISOString();
+      // Merge only our refresh results into the LATEST state so concurrent
+      // publishDeviceCard / tookDevice / putOffDevice / trustLedger writes survive.
+      await this.devicesStore.update(target, this.installId, (latest) => {
+        if (latest.target !== target) return latest;
+
+        let deviceId = latest.deviceId;
+        let edits: EditCounts = latest.edits;
+        let contentKey = latest.contentKey;
+        let nonce = latest.nonce;
+        let pendingNonce = latest.pendingNonce;
+        let nonces = latest.nonces;
+        let ownLastModified = latest.ownLastModified;
+        let ownEtag = latest.ownEtag;
+        let cardSnapshotId = latest.cardSnapshotId;
+        const nextOthers: Record<string, CachedDevice> = {};
+
+        const localUnchanged = latest.deviceId === startedDeviceId
+          && latest.nonce === startedNonce
+          && latest.pendingNonce === startedPendingNonce;
+
+        if (ownObject && ownCard) {
+          if (latest.deviceId === startedDeviceId) {
+            if (isOwnNonce(latest, ownCard.nonce)) {
+              if (latest.pendingNonce === ownCard.nonce) {
                 nonce = ownCard.nonce;
                 pendingNonce = null;
+                nonces = rememberNonce(nonces, ownCard.nonce);
                 edits = mergeEdits(edits, ownCard.edits);
                 if (ownCard.contentKey) contentKey = ownCard.contentKey;
                 cardSnapshotId = ownCard.snapshotId;
               }
-              ownLastModified = ownObject.lastModified;
-              ownEtag = ownObject.etag;
-            } else {
-              // Another machine wrote our deviceId with a different nonce: take a new deviceId.
-              const avoid = new Set<string>([deviceId, ...byId.keys(), ...Object.keys(state.others)]);
+              if (localUnchanged) {
+                ownLastModified = ownObject.lastModified;
+                ownEtag = ownObject.etag;
+              }
+            } else if (localUnchanged) {
+              // Only conclude duplicate deviceId when our local nonce/pendingNonce did not change in flight.
+              const avoid = new Set<string>([deviceId, ...byId.keys(), ...Object.keys(latest.others)]);
               const oldId = deviceId;
               deviceId = generateDeviceId(avoid);
               const nextEdits: Record<string, number> = { ...edits };
@@ -1661,49 +1706,58 @@ export class R2Manager {
               edits = nextEdits;
               nonce = null;
               pendingNonce = null;
+              nonces = [];
               ownLastModified = null;
               ownEtag = null;
               cardSnapshotId = null;
               nextOthers[oldId] = { lastModified: ownObject.lastModified, etag: ownObject.etag, card: ownCard };
-              this.logger(logEvent('r2.deviceIdRotated', '[r2] another device is using the same device ID on this storage, so this device took a new ID'));
+              rotated = true;
             }
+          } else {
+            // Concurrent publishDeviceCard already rotated away from startedDeviceId.
+            nextOthers[startedDeviceId] = { lastModified: ownObject.lastModified, etag: ownObject.etag, card: ownCard };
           }
         }
-      }
 
-      for (const [id, object] of byId) {
-        if (id === deviceId || nextOthers[id]) continue;
-        const cached = state.others[id];
-        if (cached && object.lastModified !== null && cached.lastModified === object.lastModified) {
-          nextOthers[id] = cached;
-          continue;
+        for (const [id, object] of byId) {
+          if (id === deviceId || nextOthers[id]) continue;
+          const fresh = fetchedOthers.get(id);
+          if (fresh) {
+            nextOthers[id] = fresh;
+            continue;
+          }
+          const kept = latest.others[id] ?? before.others[id];
+          // A card that could not be read just now keeps its last known version; the next look reads it again.
+          if (kept) nextOthers[id] = kept;
         }
-        const card = await readDeviceCard(client, object.key).catch(() => null);
-        if (!card || card.id !== id) continue;
-        nextOthers[id] = { lastModified: object.lastModified, etag: object.etag, card };
-      }
 
-      // Matching contentKey means identical data: merge edits to component-wise max.
-      for (const entry of Object.values(nextOthers)) {
-        if (contentKey && entry.card.contentKey && contentKey === entry.card.contentKey) {
-          const merged = mergeEdits(edits, entry.card.edits);
-          if (!sameEdits(edits, merged)) edits = merged;
+        // Matching contentKey means identical data: merge edits to component-wise max.
+        for (const entry of Object.values(nextOthers)) {
+          if (contentKey && entry.card.contentKey && contentKey === entry.card.contentKey) {
+            const merged = mergeEdits(edits, entry.card.edits);
+            if (!sameEdits(edits, merged)) edits = merged;
+          }
         }
-      }
 
-      await this.devicesStore.save({
-        ...state,
-        deviceId,
-        edits,
-        contentKey,
-        nonce,
-        pendingNonce,
-        ownLastModified,
-        ownEtag,
-        cardSnapshotId,
-        others: nextOthers,
-        checkedAt: this.now().toISOString(),
+        return {
+          ...latest,
+          deviceId,
+          edits,
+          contentKey,
+          nonce,
+          pendingNonce,
+          nonces,
+          ownLastModified,
+          ownEtag,
+          cardSnapshotId,
+          others: nextOthers,
+          checkedAt,
+        };
       });
+
+      if (rotated) {
+        this.logger(logEvent('r2.deviceIdRotated', '[r2] another device is using the same device ID on this storage, so this device took a new ID'));
+      }
     } catch {
       // Never throws: leave what was last known in place.
     } finally {
@@ -1753,16 +1807,16 @@ export class R2Manager {
       const card = await readDeviceCard(client, deviceCardKey(OBJECT_PREFIX, id));
       if (!card || card.id !== id) throw new R2Error('device_unknown', 'That device is not on this storage');
       const snapshot = await decodeSnapshot(await client.getObject(snapshotKey(OBJECT_PREFIX, card.profileId, card.snapshotId)));
-      const state = await this.devicesStore.forTarget(target, this.installId);
-      const relation = relationOf({ edits: state.edits, contentKey: state.contentKey }, { edits: card.edits, contentKey: card.contentKey });
       this.readCards.set(`${card.id}:${card.snapshotId}`, card);
-      if (card.id !== state.deviceId) {
-        const previous = state.others[card.id];
-        await this.devicesStore.save({
-          ...state,
-          others: { ...state.others, [card.id]: { lastModified: previous?.lastModified ?? null, etag: previous?.etag ?? null, card } },
-        });
-      }
+      const state = await this.devicesStore.update(target, this.installId, (latest) => {
+        if (card.id === latest.deviceId) return latest;
+        const previous = latest.others[card.id];
+        return {
+          ...latest,
+          others: { ...latest.others, [card.id]: { lastModified: previous?.lastModified ?? null, etag: previous?.etag ?? null, card } },
+        };
+      });
+      const relation = relationOf({ edits: state.edits, contentKey: state.contentKey }, { edits: card.edits, contentKey: card.contentKey });
       return { device: toOtherDevice(card, relation), snapshot };
     } finally {
       await this.recordCharges().catch(() => undefined);
@@ -1778,20 +1832,21 @@ export class R2Manager {
     const config = await this.load();
     let target: string | null = null;
     try { target = await this.storageTarget(config); } catch { target = null; }
-    const state = await this.devicesStore.forTarget(target, this.installId);
-    const theirCard = this.readCards.get(`${device.id}:${snapshot.id}`) ?? state.others[device.id]?.card ?? null;
-    const nextEdits = theirCard ? mergeEdits(state.edits, theirCard.edits) : state.edits;
     const nextContentKey = contentKeyOf(snapshot.files);
     const unheldSet = new Set(unheld);
     const nextUnheld = unheldSet.size === 0 ? [] : snapshot.files.filter((file) => unheldSet.has(file.name));
-    const nextPutOff = { ...state.putOff };
-    delete nextPutOff[device.id];
-    await this.devicesStore.save({
-      ...state,
-      edits: nextEdits,
-      contentKey: nextContentKey,
-      unheld: nextUnheld,
-      putOff: nextPutOff,
+    await this.devicesStore.update(target, this.installId, (latest) => {
+      const theirCard = this.readCards.get(`${device.id}:${snapshot.id}`) ?? latest.others[device.id]?.card ?? null;
+      const nextEdits = theirCard ? mergeEdits(latest.edits, theirCard.edits) : latest.edits;
+      const nextPutOff = { ...latest.putOff };
+      delete nextPutOff[device.id];
+      return {
+        ...latest,
+        edits: nextEdits,
+        contentKey: nextContentKey,
+        unheld: nextUnheld,
+        putOff: nextPutOff,
+      };
     });
     if (config.lastFingerprint !== null) {
       await this.save({ ...config, lastFingerprint: null });
@@ -1803,12 +1858,13 @@ export class R2Manager {
     const config = await this.load();
     let target: string | null = null;
     try { target = await this.storageTarget(config); } catch { target = null; }
-    const state = await this.devicesStore.forTarget(target, this.installId);
-    const cached = state.others[id];
-    if (!cached) return;
-    await this.devicesStore.save({
-      ...state,
-      putOff: { ...state.putOff, [id]: { ...cached.card.edits } },
+    await this.devicesStore.update(target, this.installId, (latest) => {
+      const cached = latest.others[id];
+      if (!cached) return latest;
+      return {
+        ...latest,
+        putOff: { ...latest.putOff, [id]: { ...cached.card.edits } },
+      };
     });
   }
 
@@ -1825,6 +1881,7 @@ export class R2Manager {
     const client = this.client(config);
     let othersLeft = false;
     try {
+      // Remove only the device card; settings/<id>.json stays for reinstalls.
       await client.deleteObject(deviceCardKey(OBJECT_PREFIX, state.deviceId)).catch(() => undefined);
       try {
         const listed = await this.listAll(config, DEVICES_FULL_PREFIX, client);
@@ -1835,14 +1892,14 @@ export class R2Manager {
       } catch {
         othersLeft = Object.keys(state.others).some((id) => id !== state.deviceId);
       }
-      await this.devicesStore.save({
-        ...state,
+      await this.devicesStore.update(target, this.installId, (latest) => ({
+        ...latest,
         nonce: null,
         pendingNonce: null,
         ownLastModified: null,
         ownEtag: null,
         cardSnapshotId: null,
-      });
+      }));
     } finally {
       await this.recordCharges().catch(() => undefined);
     }
@@ -2564,6 +2621,16 @@ function monthStart(now: Date): string {
 
 function throwIfStopped(signal?: AbortSignal): void {
   if (signal?.aborted) throw new R2Error('r2_upload_stopped', 'The upload was stopped');
+}
+
+function sameObjectVersion(
+  cached: { readonly lastModified: string | null; readonly etag: string | null },
+  listed: { readonly lastModified: string | null; readonly etag: string | null },
+): boolean {
+  if (cached.lastModified === null || listed.lastModified === null) return false;
+  if (cached.lastModified !== listed.lastModified) return false;
+  if (cached.etag !== null && listed.etag !== null && cached.etag !== listed.etag) return false;
+  return true;
 }
 
 function toOtherDevice(card: DeviceCard, relation: OtherDevice['relation']): OtherDevice {

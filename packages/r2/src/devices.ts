@@ -23,6 +23,7 @@ export const DEVICE_STATE_FILE = 'devices.json';
 export const LEGACY_SYNC_STATE_FILE = 'device-sync.json.gz';
 
 const SCHEMA_VERSION = 1 as const;
+const MAX_REMEMBERED_NONCES = 50;
 const DEVICE_ID_PATTERN = /^[A-Za-z0-9._-]{1,120}$/u;
 const PROFILE_ID_PATTERN = /^[A-Za-z0-9._-]{1,120}$/u;
 const SNAPSHOT_ID_PATTERN = /^[A-Za-z0-9._-]{1,200}$/u;
@@ -62,6 +63,8 @@ export interface LocalDevicesState {
   readonly nonce: string | null;
   /** Written before putting the card so a power loss after PUT still recognises it as ours. */
   readonly pendingNonce: string | null;
+  /** Recent nonces written by this device (up to 50), kept across target switches and disconnects. */
+  readonly nonces: readonly string[];
   readonly ownLastModified: string | null;
   readonly ownEtag: string | null;
   readonly cardSnapshotId: string | null;
@@ -216,6 +219,18 @@ export function generateNonce(): string {
   return randomBytes(8).toString('hex');
 }
 
+/** Append `nonce` to the bounded history of this device's own nonces (at most 50). */
+export function rememberNonce(nonces: readonly string[], nonce: string): string[] {
+  const filtered = nonces.filter((entry) => entry !== nonce);
+  filtered.push(nonce);
+  return filtered.length > MAX_REMEMBERED_NONCES ? filtered.slice(-MAX_REMEMBERED_NONCES) : filtered;
+}
+
+/** Whether `nonce` belongs to a card written by this device. */
+export function isOwnNonce(state: Pick<LocalDevicesState, 'nonce' | 'pendingNonce' | 'nonces'>, nonce: string): boolean {
+  return nonce === state.nonce || nonce === state.pendingNonce || state.nonces.includes(nonce);
+}
+
 export function generateDeviceId(avoid?: ReadonlySet<string>): string {
   for (;;) {
     const id = randomBytes(16).toString('hex');
@@ -332,6 +347,41 @@ export class DeviceStateStore {
   }
 
   public async load(defaultDeviceId: string | null): Promise<LocalDevicesState> {
+    return await this.update(null, defaultDeviceId, (latest) => latest);
+  }
+
+  /**
+   * Load state scoped to `target`. Switching to a different storage target
+   * keeps `deviceId`, `edits`, `contentKey` and `nonces` and forgets
+   * everything that belonged to the previous target.
+   */
+  public async forTarget(target: string | null, defaultDeviceId: string | null): Promise<LocalDevicesState> {
+    return await this.update(target, defaultDeviceId, (latest) => latest);
+  }
+
+  /**
+   * Atomically read, mutate and persist `state/devices.json` inside the write
+   * queue so concurrent callers never clobber each other's updates.
+   */
+  public async update(
+    target: string | null,
+    defaultDeviceId: string | null,
+    mutate: (latest: LocalDevicesState) => LocalDevicesState,
+  ): Promise<LocalDevicesState> {
+    const operation = async (): Promise<LocalDevicesState> => {
+      const base = await this.loadUnlocked(defaultDeviceId);
+      const scoped = applyTarget(base, target);
+      const next = mutate(scoped);
+      if (next === base) return base;
+      await this.writeFileUnlocked(next);
+      return next;
+    };
+    const run = this.writeQueue.then(operation, operation);
+    this.writeQueue = run.then(() => undefined, () => undefined);
+    return await run;
+  }
+
+  private async loadUnlocked(defaultDeviceId: string | null): Promise<LocalDevicesState> {
     if (this.cached) return this.cached;
     const statePath = join(this.directory, DEVICE_STATE_FILE);
     try {
@@ -348,7 +398,7 @@ export class DeviceStateStore {
     const deviceId = sanitizeDeviceId(defaultDeviceId) ?? generateDeviceId();
     const migrated = await this.migrateLegacySync(deviceId);
     if (migrated) {
-      await this.save(migrated);
+      await this.writeFileUnlocked(migrated);
       await rm(join(this.directory, LEGACY_SYNC_STATE_FILE), { force: true }).catch(() => undefined);
       return migrated;
     }
@@ -358,56 +408,19 @@ export class DeviceStateStore {
     return fresh;
   }
 
-  /**
-   * Load state scoped to `target`. Switching to a different storage target
-   * keeps `deviceId` and `edits` (plus `contentKey`) and forgets everything
-   * that belonged to the previous target.
-   */
-  public async forTarget(target: string | null, defaultDeviceId: string | null): Promise<LocalDevicesState> {
-    const state = await this.load(defaultDeviceId);
-    if (target === null || state.target === target) return state;
-    if (state.target === null) {
-      const adopted: LocalDevicesState = { ...state, target };
-      await this.save(adopted);
-      return adopted;
-    }
-    const switched: LocalDevicesState = {
-      ...state,
-      target,
-      nonce: null,
-      pendingNonce: null,
-      ownLastModified: null,
-      ownEtag: null,
-      cardSnapshotId: null,
-      checkedAt: null,
-      others: {},
-      putOff: {},
-      unheld: [],
-      sweep: null,
-      legacyLineMarked: false,
-    };
-    await this.save(switched);
-    return switched;
-  }
-
   /** Written whole to a temporary file and renamed over. */
-  public async save(next: LocalDevicesState): Promise<void> {
-    const operation = async (): Promise<void> => {
-      await mkdir(this.directory, { recursive: true });
-      const target = join(this.directory, DEVICE_STATE_FILE);
-      const temporary = `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
-      try {
-        await writeFile(temporary, `${JSON.stringify(next, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-        await rename(temporary, target);
-      } catch (error: unknown) {
-        await rm(temporary, { force: true }).catch(() => undefined);
-        throw error;
-      }
-      this.cached = next;
-    };
-    const run = this.writeQueue.then(operation, operation);
-    this.writeQueue = run.catch(() => undefined);
-    await run;
+  private async writeFileUnlocked(next: LocalDevicesState): Promise<void> {
+    await mkdir(this.directory, { recursive: true });
+    const target = join(this.directory, DEVICE_STATE_FILE);
+    const temporary = `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+    try {
+      await writeFile(temporary, `${JSON.stringify(next, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+      await rename(temporary, target);
+    } catch (error: unknown) {
+      await rm(temporary, { force: true }).catch(() => undefined);
+      throw error;
+    }
+    this.cached = next;
   }
 
   private async migrateLegacySync(deviceId: string): Promise<LocalDevicesState | null> {
@@ -446,6 +459,26 @@ export class DeviceStateStore {
   }
 }
 
+function applyTarget(state: LocalDevicesState, target: string | null): LocalDevicesState {
+  if (target === null || state.target === target) return state;
+  if (state.target === null) return { ...state, target };
+  return {
+    ...state,
+    target,
+    nonce: null,
+    pendingNonce: null,
+    ownLastModified: null,
+    ownEtag: null,
+    cardSnapshotId: null,
+    checkedAt: null,
+    others: {},
+    putOff: {},
+    unheld: [],
+    sweep: null,
+    legacyLineMarked: false,
+  };
+}
+
 function defaultLocalState(deviceId: string): LocalDevicesState {
   return {
     schemaVersion: SCHEMA_VERSION,
@@ -455,6 +488,7 @@ function defaultLocalState(deviceId: string): LocalDevicesState {
     contentKey: null,
     nonce: null,
     pendingNonce: null,
+    nonces: [],
     ownLastModified: null,
     ownEtag: null,
     cardSnapshotId: null,
@@ -493,14 +527,22 @@ function parseLocalState(value: unknown): LocalDevicesState | null {
     }
   }
   const unheld = Array.isArray(value.unheld) ? parseHashedFiles(value.unheld) : [];
+  const nonce = typeof value.nonce === 'string' && value.nonce ? value.nonce : null;
+  const pendingNonce = typeof value.pendingNonce === 'string' && value.pendingNonce ? value.pendingNonce : null;
+  let nonces: string[] = Array.isArray(value.nonces)
+    ? value.nonces.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0).slice(-MAX_REMEMBERED_NONCES)
+    : [];
+  if (nonce && !nonces.includes(nonce)) nonces = rememberNonce(nonces, nonce);
+  if (pendingNonce && !nonces.includes(pendingNonce)) nonces = rememberNonce(nonces, pendingNonce);
   return {
     schemaVersion: SCHEMA_VERSION,
     deviceId: value.deviceId,
     target: typeof value.target === 'string' && value.target ? value.target : null,
     edits,
     contentKey: typeof value.contentKey === 'string' ? value.contentKey : null,
-    nonce: typeof value.nonce === 'string' && value.nonce ? value.nonce : null,
-    pendingNonce: typeof value.pendingNonce === 'string' && value.pendingNonce ? value.pendingNonce : null,
+    nonce,
+    pendingNonce,
+    nonces,
     ownLastModified: typeof value.ownLastModified === 'string' ? value.ownLastModified : null,
     ownEtag: typeof value.ownEtag === 'string' ? value.ownEtag : null,
     cardSnapshotId: typeof value.cardSnapshotId === 'string' && value.cardSnapshotId ? value.cardSnapshotId : null,
