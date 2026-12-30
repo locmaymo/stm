@@ -31,7 +31,7 @@ import { ProfileVault } from '../../../packages/profiles/src/vault.js';
 import { BackupError, BackupStore, MAX_ZIP_DIRECTORY_BYTES, type RestoreOptions } from '../../../packages/backup/src/index.js';
 import { CloudflareConnection, GoogleConnection, R2Error, R2Manager, type R2Snapshot, type R2UpdateInput } from '../../../packages/r2/src/index.js';
 import { CloudflareApiError, CloudflareOAuthError, CloudflareRateLimitError, DEFAULT_SCOPES, PROXY_WORKER_TARGETS, ProxyWorkerManager, type ProxyWorkerTarget } from '../../../packages/cloudflare/src/index.js';
-import { BackupScheduler, syncProfileToR2 } from './r2-scheduler.js';
+import { BackupScheduler, isRegenerable, syncProfileToR2 } from './r2-scheduler.js';
 import { backupHealth } from './backup-health.js';
 import { DataSummaryCache } from './data-summary.js';
 import { fetchSnapshotToLibrary, filterDeviceFiles, findDeviceForSnapshot, isProfileEmpty, recoverProfileFromR2, restoreSnapshotInPlace } from './r2-restore.js';
@@ -2932,7 +2932,7 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
   }
   if (pathname === '/api/v1/data/summary' && method === 'GET') {
     const profile = profiles.filling ? null : await profiles.getActive();
-    const summary: DataSummary = await dataSummary.get(profile, (active) => backups.summarize(active));
+    const summary: DataSummary = await dataSummary.get(profile, (active) => backups.summarize(active, isRegenerable));
     sendJson(response, 200, { summary });
     return;
   }

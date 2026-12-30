@@ -126,11 +126,10 @@ export function InstallStage({
     </div>
     <div className="stage-box">
       <Button tone="text" full onClick={onHaveData}>{t('welcome.haveData')}</Button>
-      {canStop ? (
-        <Button tone="stop" full disabled={stopping} onClick={onStop}>
-          {stopping ? t('welcome.stopping') : t('welcome.stop')}
-        </Button>
-      ) : null}
+      {/* Always takes its room, so the rest does not jump when it comes. */}
+      <Button tone="text" full disabled={stopping || !canStop} style={canStop ? undefined : { visibility: 'hidden' }} onClick={onStop}>
+        {stopping ? t('welcome.stopping') : t('welcome.stop')}
+      </Button>
     </div>
   </div>;
 }

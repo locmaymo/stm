@@ -64,12 +64,12 @@ export function Shell() {
   }, [place, process]);
 
   // Until the manager has said what is installed there is nothing true to draw.
-  if (!installed || !status) return <div className="stm" role="status" aria-busy="true" />;
+  if (!installed || !status) return null;
   // Nothing to run yet: the only things to do are to begin, or to bring data in.
-  if (!ready || welcoming) return <div className="stm"><WelcomeScreen /></div>;
+  if (!ready || welcoming) return <WelcomeScreen />;
 
   const at = place === 'access' ? 'home' : place === 'logs' ? 'settings' : place;
-  return <div className="stm" data-place={place}>
+  return <>
     {place === 'chat' || chatKept ? <ChatScreen active={place === 'chat'} onLeave={() => go('home')} /> : null}
     {place === 'chat' ? null : <>
       <nav className="nav" aria-label={t('shell.main')}>
@@ -84,5 +84,5 @@ export function Shell() {
         {place === 'logs' ? <LogsScreen back={() => go('settings')} /> : null}
       </main>
     </>}
-  </div>;
+  </>;
 }

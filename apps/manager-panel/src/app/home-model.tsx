@@ -105,9 +105,14 @@ export function selectBackupRow(
   const { t, locale, fail, now } = options;
   const view = selectBackupHealthView(health, { t, locale, fail, ...(now !== undefined ? { now } : {}) });
   if (health.trouble === null) {
-    const lastAt = latestBackupAt(health);
+    // The same moment the data page shows. A copy on this very machine is one
+    // too, but losing the machine loses it, so it does not read as safe.
+    const lastAt = health.cloud.on && health.cloud.lastAt ? health.cloud.lastAt : latestBackupAt(health);
     if (view?.tone === 'success' && lastAt !== null) {
-      return { value: t('homeview.backupOk', { when: formatRelativeTime(lastAt, locale, now) }), tone: 'ok' };
+      const when = formatRelativeTime(lastAt, locale, now);
+      return health.cloud.on && health.cloud.lastAt
+        ? { value: t('homeview.backupOk', { when }), tone: 'ok' }
+        : { value: t('homeview.backupHereOnly', { when }), tone: 'mu' };
     }
     return { value: t('homeview.backupNone'), tone: health.local.on || health.cloud.on ? 'mu' : 'bad' };
   }

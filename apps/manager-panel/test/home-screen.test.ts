@@ -78,7 +78,7 @@ function makeInstallation(overrides: Partial<Installation> = {}): Installation {
 function makeHealth(overrides: Partial<BackupHealth> = {}): BackupHealth {
   return {
     local: { on: true, lastAt: '2026-12-30T11:48:00.000Z' },
-    cloud: { on: false, lastAt: null },
+    cloud: { on: true, lastAt: '2026-12-30T11:48:00.000Z' },
     trouble: null,
     ...overrides,
   };
@@ -196,6 +196,11 @@ test('selectBackupRow returns null while loading and formats ok, missing, stoppe
   assert.deepEqual(
     selectBackupRow(makeHealth(), { t: vi, locale: 'vi', fail: viFail, now }),
     { value: 'Đủ, 12 phút trước', tone: 'ok' },
+  );
+  // A copy only on this machine is a copy, and does not pass for a safe one.
+  assert.deepEqual(
+    selectBackupRow(makeHealth({ cloud: { on: false, lastAt: null } }), { t: vi, locale: 'vi', fail: viFail, now }),
+    { value: 'Chỉ trên máy này, 12 phút trước', tone: 'mu' },
   );
   assert.deepEqual(
     selectBackupRow(makeHealth({ trouble: { code: 'nowhere', since: null, detail: null } }), { t: vi, locale: 'vi', fail: viFail, now }),

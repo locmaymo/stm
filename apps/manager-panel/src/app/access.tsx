@@ -13,6 +13,11 @@ export function AccessScreen({ back }: { back: () => void }) {
   const { connect, waiting } = useConnect();
   const online = useResource('online');
   const r2 = useResource('r2');
+  // Each way on its own: a link takes seconds to open, and the others need not wait for it.
+  const [wifiBusy, actWifi] = useAct();
+  const [tailscaleBusy, actTailscale] = useAct();
+  const [linkBusy, actLink] = useAct();
+  const [opening, setOpening] = useState(false);
   const [busy, act] = useAct();
   const [pinOpen, setPinOpen] = useState(false);
   const [pendingWay, setPendingWay] = useState<AccessWay | null>(null);
@@ -25,14 +30,15 @@ export function AccessScreen({ back }: { back: () => void }) {
   const hostAddress = shownHostAddress(online?.hostAddress);
   const canConnectCloudflare = r2 !== null && r2.config.cloudflare !== null;
 
-  const setWifi = (lan: boolean) => act(async () => {
+  const setWifi = (lan: boolean) => actWifi(async () => {
     await call('PUT', '/api/v1/access/network', { lan });
   });
-  const setTailscale = (enabled: boolean) => act(async () => {
+  const setTailscale = (enabled: boolean) => actTailscale(async () => {
     await call('PUT', '/api/v1/access/tailscale', { enabled });
   });
-  const setTunnel = (on: boolean) => act(async () => {
-    await call('PUT', '/api/v1/tunnel', { mode: on ? 'quick' : 'off' });
+  const setTunnel = (on: boolean) => actLink(async () => {
+    setOpening(on);
+    try { await call('PUT', '/api/v1/tunnel', { mode: on ? 'quick' : 'off' }); } finally { setOpening(false); }
   });
   const showFixedLink = () => act(async () => {
     await call('PUT', '/api/v1/access/links', { target: 'sillyTavern', showFixed: true });
@@ -76,7 +82,7 @@ export function AccessScreen({ back }: { back: () => void }) {
           note={lanUrl ? t('access.wifiWho') : t('access.wifiOffline')}
           hint={t('access.wifiHint')}
           on={security.lan}
-          disabled={busy || (!security.lan && !lanUrl)}
+          disabled={wifiBusy || (!security.lan && !lanUrl)}
           onChange={(next) => {
             if (next) requirePinThen('wifi', () => setWifi(true));
             else setWifi(false);
@@ -94,7 +100,7 @@ export function AccessScreen({ back }: { back: () => void }) {
           note={t('access.tailscaleWho')}
           hint={t('access.tailscaleHint')}
           on={tailscale.enabled}
-          disabled={busy}
+          disabled={tailscaleBusy}
           onChange={(next) => {
             if (next) requirePinThen('tailscale', () => setTailscale(true));
             else setTailscale(false);
@@ -118,20 +124,20 @@ export function AccessScreen({ back }: { back: () => void }) {
           note={t('access.publicWho')}
           hint={t('access.publicHint')}
           on={pub.wanted}
-          disabled={busy}
+          disabled={linkBusy}
           onChange={(next) => {
             if (next) requirePinThen('tunnel', () => setTunnel(true));
             else setTunnel(false);
           }}
         />
         {pub.wanted && pub.tempUrl ? <AddressLine t={t} url={pub.tempUrl} /> : null}
-        {pub.opening ? <div className="stack-s" style={{ padding: '0 16px 14px' }}>
+        {pub.opening || opening ? <div className="stack-s" style={{ padding: '0 16px 14px' }}>
           <Bar percent={null} />
           <p className="sm mu">{t('access.openingLink')}</p>
         </div> : null}
-        {pub.error ? <div className="line" style={{ padding: '0 16px 14px' }}>
+        {pub.error && !opening ? <div className="line" style={{ padding: '0 16px 14px' }}>
           <p className="sm tone-bad grow" role="alert">{t('access.linkFailed')}</p>
-          <Button size="small" disabled={busy} onClick={() => requirePinThen('tunnel', () => setTunnel(true))}>{t('access.retry')}</Button>
+          <Button size="small" disabled={linkBusy} onClick={() => requirePinThen('tunnel', () => setTunnel(true))}>{t('access.retry')}</Button>
         </div> : null}
         {pub.wanted ? <div style={{ position: 'relative', borderTop: '1px solid var(--border)' }}>
           <div className="row" style={{ minHeight: 52, paddingRight: 12 }}>

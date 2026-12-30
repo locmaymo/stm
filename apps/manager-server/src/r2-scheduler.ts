@@ -549,7 +549,7 @@ async function previousSnapshot(r2: R2Manager, profileId: string, logger?: LogSi
   }
 }
 
-function isRegenerable(name: string): boolean {
+export function isRegenerable(name: string): boolean {
   const inner = parseOtherUserName(name)?.inner ?? name;
   return REGENERABLE.some((prefix) => inner === prefix.slice(0, -1) || inner.startsWith(prefix));
 }

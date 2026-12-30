@@ -2,7 +2,7 @@
  * Every piece a screen is built from. A screen that needs a colour, a size or
  * an icon that is not here adds it here, so there is one of each.
  */
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useId, useMemo, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react';
 import { QrCode } from '../qr-code.js';
 import type { Translate } from '../i18n.js';
 
@@ -60,8 +60,24 @@ export function Hint({ text, t }: { text: string; t: Translate }) {
   </>;
 }
 
+/** How soon after a press the switch has to be busy for that press to be why. */
+const PRESS_COUNTS_MS = 500;
+
+/**
+ * On or off.
+ *
+ * It moves the moment it is pressed: while the work it started has it disabled
+ * it shows what was asked for, and afterwards what is really so.
+ */
 export function Switch({ label, on, onChange, disabled }: { label: string; on: boolean; onChange: (on: boolean) => void; disabled?: boolean }) {
-  return <button type="button" className="switch" role="switch" aria-label={label} aria-checked={on} disabled={disabled} onClick={() => onChange(!on)}><i /></button>;
+  const pressed = useRef<{ readonly to: boolean; readonly at: number } | null>(null);
+  const [asked, setAsked] = useState<boolean | null>(null);
+  useLayoutEffect(() => {
+    if (!disabled) { setAsked(null); return; }
+    if (pressed.current && Date.now() - pressed.current.at < PRESS_COUNTS_MS) setAsked(pressed.current.to);
+    pressed.current = null;
+  }, [disabled]);
+  return <button type="button" className="switch" role="switch" aria-label={label} aria-checked={asked ?? on} aria-busy={asked !== null || undefined} disabled={disabled} onClick={() => { pressed.current = { to: !on, at: Date.now() }; onChange(!on); }}><i /></button>;
 }
 
 /** A labelled line in a card, with whatever sits at its right-hand end. */
@@ -157,7 +173,7 @@ export function Sheet({ t, title, onClose, wide, children }: { t: Translate; tit
   }, []);
   return <div className="overlay" onPointerDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
     <div ref={box} tabIndex={-1} className={`sheet${wide ? ' sheet-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
-      <div className="line"><h1 className="grow h-small">{title}</h1><button type="button" className="btn-icon" style={{ margin: '-8px -8px -8px 0' }} aria-label={t('kit.close')} onClick={onClose}><Icon name="close" /></button></div>
+      <div className="line sheet-head"><h1 className="grow h-small">{title}</h1><button type="button" className="btn-icon" style={{ margin: '-8px -8px -8px 0' }} aria-label={t('kit.close')} onClick={onClose}><Icon name="close" /></button></div>
       {children}
     </div>
   </div>;

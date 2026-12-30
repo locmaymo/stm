@@ -100,9 +100,10 @@ export function DataScreen() {
     archives,
     devices,
     ownProfileIds,
+    place: config ? cloudPlaceName(config, t) : '',
     locale,
     t,
-  }), [archives, devices, locale, ownProfileIds, snapshots, t]);
+  }), [archives, config, devices, locale, ownProfileIds, snapshots, t]);
 
   const cloudStatus = config
     ? selectCloudStatus(config, healthData, snapshots, archives, { t, fail, locale })

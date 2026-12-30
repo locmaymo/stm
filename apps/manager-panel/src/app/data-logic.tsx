@@ -184,7 +184,7 @@ export function selectCloudStatus(
   if (!config.enabled) {
     return { kind: 'off', text: t('dataview.autoBackupOff') };
   }
-  const lastAt = config.lastUploadAt ?? health?.cloud.lastAt ?? null;
+  const lastAt = health?.cloud.lastAt ?? config.lastUploadAt ?? null;
   if (lastAt) {
     return {
       kind: 'saved',
@@ -236,11 +236,13 @@ export function mergeSavedPoints(options: {
   readonly archives: readonly BackupManifest[];
   readonly devices: DevicesStatus | null;
   readonly ownProfileIds: readonly string[];
+  /** What the store is called, which is where this machine's own copies are. */
+  readonly place: string;
   readonly locale: LocaleCode;
   readonly t: Translate;
   readonly now?: number;
 }): SavedPoint[] {
-  const { snapshots, archives, devices, ownProfileIds, locale, t, now } = options;
+  const { snapshots, archives, devices, ownProfileIds, place, locale, t, now } = options;
   const deviceBySnapshot = new Map<string, OtherDevice>(
     (devices?.others ?? []).map((device) => [`${device.profileId}/${device.snapshotId}`, device]),
   );
@@ -253,7 +255,7 @@ export function mergeSavedPoints(options: {
     if (matchedDevice) includedDevices.add(matchedDevice.id);
     const owner = matchedDevice
       ? machineName(matchedDevice.label)
-      : snapshotDeviceLabel(snapshot.profileId, { t, ownProfileIds, devices });
+      : ownProfileIds.includes(snapshot.profileId) ? null : snapshotDeviceLabel(snapshot.profileId, { t, ownProfileIds, devices });
     const contents = snapshot.contents ?? matchedDevice?.contents;
     const detail = contents !== undefined
       ? formatChatsPart(contents.chats, locale, t)
@@ -267,7 +269,7 @@ export function mergeSavedPoints(options: {
       key: `cloud:${mapKey}`,
       createdAt: snapshot.createdAt,
       when: formatPointTime(snapshot.createdAt, locale, t, now),
-      meta: joinMeta([owner ?? (detail ? null : t('dataview.cloudCopy')), detail]),
+      meta: joinMeta([owner ?? (place || t('dataview.cloudCopy')), detail]),
       state,
       stateTone,
       source: matchedDevice ? { kind: 'device', device: matchedDevice } : { kind: 'snapshot', snapshot },

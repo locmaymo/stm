@@ -452,8 +452,11 @@ export class BackupStore {
    * Walks the same tree a backup walks and counts through `describeContents` so
    * the summary agrees with `BackupContents` without a second set of rules.
    * Only lists directories and stats files; never reads file contents.
+   *
+   * `leaveOut` names the files a copy does not carry, so the size here is the
+   * size a copy of it would have and the two can be held side by side.
    */
-  public async summarize(profile: Profile): Promise<DataSummary> {
+  public async summarize(profile: Profile, leaveOut: (name: string) => boolean = () => false): Promise<DataSummary> {
     const dataPath = resolve(profile.dataPath);
     const root = await resolveProfileDataRoot(profile);
     const names: string[] = [];
@@ -464,7 +467,7 @@ export class BackupStore {
     const recordFile = (rel: string, prefix: string, size: number): void => {
       if (prefix === '') rootNames.add(rel);
       names.push(rel);
-      sizeBytes += size;
+      if (!leaveOut(rel)) sizeBytes += size;
     };
 
     const visitTree = async (treeRoot: string, current: string, prefix: string): Promise<void> => {

@@ -92,6 +92,7 @@
     "accessOff": "Off",
     "rowBackup": "Backups",
     "backupOk": "Complete, {when}",
+    "backupHereOnly": "On this device only, {when}",
     "backupNone": "No backups yet",
     "backupStopped": "Paused",
     "backupMissingOne": "Missing 1 file",

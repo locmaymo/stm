@@ -8,6 +8,7 @@
 .stm button, .stm input, .stm textarea { font: inherit; color: inherit; }
 .stm button { cursor: pointer; background: none; border: 0; padding: 0; text-align: left; }
 .stm button:disabled { cursor: default; opacity: .5; }
+.stm .switch[aria-busy] { opacity: 1; }
 .stm button:focus-visible, .stm input:focus-visible, .stm textarea:focus-visible, .stm a:focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
 .stm h1, .stm h2, .stm p { margin: 0; }
 .stm h1 { font-size: 24px; font-weight: 700; letter-spacing: -.02em; }
@@ -96,6 +97,7 @@
 
 .stm .overlay { position: fixed; inset: 0; z-index: 20; display: flex; align-items: flex-end; justify-content: center; background: rgb(0 0 0 / .6); }
 .stm .sheet { position: relative; width: 100%; max-height: 88dvh; overflow: auto; display: flex; flex-direction: column; gap: 16px; padding: 20px 18px calc(24px + env(safe-area-inset-bottom)); border-radius: 26px 26px 0 0; background: var(--card); animation: stm-rise .26s cubic-bezier(.2, .9, .3, 1); }
+.stm .sheet-head { position: sticky; top: -20px; z-index: 1; flex: none; margin: -20px -18px -6px; padding: 20px 18px 6px; background: var(--card); }
 @keyframes stm-rise { from { transform: translateY(24px); } to { transform: none; } }
 .stm .toast { position: fixed; z-index: 30; left: 50%; bottom: calc(80px + env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; align-items: center; gap: 14px; width: max-content; max-width: calc(100vw - 32px); padding: 12px 16px; border-radius: 16px; background: var(--foreground); color: var(--background); font-weight: 500; box-shadow: 0 12px 30px rgb(0 0 0 / .4); }
 .stm .toast button { min-height: 32px; font-weight: 700; text-decoration: underline; }

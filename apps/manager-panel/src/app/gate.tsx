@@ -176,9 +176,10 @@ export function Gate() {
   // flashes up on every reload is worse than an empty moment.
   if (mode === 'checking' || (mode === 'ready' && !csrfToken)) return <div className="stm" role="status" aria-busy="true" />;
   if (mode !== 'ready') return <SignInScreen t={t} mode={mode} signedOut={signedOut} preferences={preferences} onPreferencesChange={changePreferences} onSignedIn={signedIn} />;
-  return <TalkHost t={t}>
+  // One frame around everything, so the sheets the hosts draw are dressed too.
+  return <div className="stm"><TalkHost t={t}>
     <ManagerHost csrfToken={csrfToken!} fromApp={fromApp} preferences={preferences} changePreferences={changePreferences} signOut={() => { void signOut(); }}>
       <ConnectHost><RestoreHost><Shell /></RestoreHost></ConnectHost>
     </ManagerHost>
-  </TalkHost>;
+  </TalkHost></div>;
 }

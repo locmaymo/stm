@@ -323,6 +323,7 @@ test('mergeSavedPoints merges cloud snapshots, other devices, and local archives
     ],
     devices,
     ownProfileIds: ['prof-1'],
+    place: 'Google Drive',
     locale: 'vi',
     t: vi,
     now,
@@ -346,7 +347,7 @@ test('mergeSavedPoints merges cloud snapshots, other devices, and local archives
 
   // Legacy snapshot without contents falls back to size and renders no bogus status.
   assert.equal(points[3]?.source.kind, 'snapshot');
-  assert.equal(points[3]?.meta, 'Máy này, 1,2 GB');
+  assert.equal(points[3]?.meta, 'Google Drive, 1,2 GB');
   assert.equal(points[3]?.state, null);
 });
 
