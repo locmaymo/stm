@@ -5,7 +5,7 @@ import { createReadStream } from 'node:fs';
 import { hostname } from 'node:os';
 import { createSocket } from 'node:dgram';
 import { extname, join, relative, resolve, sep } from 'node:path';
-import { applyQuery, BACKUP_PURPOSES, isLogEvent, availableUpdate, backupSearchText, backupSortValue, installationSearchText, installationSortValue, pageInfo, parseTableQuery, runsOnAndroid, snapshotSearchText, snapshotSortValue, logEvent, logLineText, isConsoleStatusSection, KEEP_ONLINE_DEFAULT_MINUTES, OPERATION_JOB_KINDS, type AccessGatewayState, type AdminSession, type ApiErrorBody, type BackupHealth, type BackupManifest, type BackupPurpose, type ConfigUpdateInput, type ConsoleStatus, type ConsoleStatusSection, type DataSummary, type HealthResponse, type Installation, type Job, type JobKind, type JobState, type KeptData, type LogEntry, type LogEvent, type LogLine, type LogPage, type LogSink, type LogSourceFilter, type LegalReview, type ManagerPorts, type ManagerUpdateStatus, type OnlineState, type Profile, type ProfileLayout, type RestorePreview, type SetupStatus, type StartupSettings, type TunnelState, type VersionSelector } from '../../../packages/contracts/src/index.js';
+import { applyQuery, BACKUP_PURPOSES, isLogEvent, availableUpdate, backupSearchText, backupSortValue, installationSearchText, installationSortValue, pageInfo, parseTableQuery, runsOnAndroid, snapshotSearchText, snapshotSortValue, logEvent, logLineText, isConsoleStatusSection, KEEP_ONLINE_DEFAULT_MINUTES, OPERATION_JOB_KINDS, SETUP_STEPS, type AccessGatewayState, type AdminSession, type ApiErrorBody, type BackupHealth, type BackupManifest, type BackupPurpose, type ConfigUpdateInput, type ConsoleStatus, type ConsoleStatusSection, type DataSummary, type HealthResponse, type Installation, type Job, type JobKind, type JobState, type KeptData, type LogEntry, type LogEvent, type LogLine, type LogPage, type LogSink, type LogSourceFilter, type LegalReview, type ManagerPorts, type ManagerUpdateStatus, type OnlineState, type PortSettings, type Profile, type ProfileLayout, type RestorePreview, type SetupChecklistState, type SetupStatus, type SetupStep, type StartupSettings, type TunnelState, type VersionSelector } from '../../../packages/contracts/src/index.js';
 import { findTailscaleAddress, getPlatformPaths, onNetworkStorage, PROFILE_STORE_DIR, readNetworkInterfaces, storageDurability, storageMedium, storageReport, workedFromLocalDisk, type NetworkInterfaceMap, type PlatformPaths } from '../../../packages/platform/src/index.js';
 import { INSTALL_CANCELED, RuntimeError, RuntimeManager, type InstallationProgress } from '../../../packages/sillytavern-runtime/src/index.js';
 import { hashPassword, MIN_PASSWORD_LENGTH, validatePasscode, validatePassword, verifyPassword } from './password.js';
@@ -22,7 +22,8 @@ import { ProcessSupervisor, runOf, type Pause } from './supervisor.js';
 import { adoptSharedExtensions, meansOwnFolder } from './shared-extensions.js';
 import { sillyTavernHeapMb } from './heap.js';
 import { AccessGateway } from './gateway.js';
-import { ACCESS_GATEWAY_PORT, checkSillyTavernPort, findFreePort, isPortFree, MANAGER_PORT, portWasDemanded, resolveAccessPort, resolveConsolePort, SILLYTAVERN_PORT, type ResolvedPort } from './ports.js';
+import { ACCESS_GATEWAY_PORT, checkSillyTavernPort, findFreePort, isPortFree, MANAGER_PORT, PortError, portWasDemanded, resolveAccessPort, resolveConsolePort, SILLYTAVERN_PORT, type ResolvedPort } from './ports.js';
+import { previewImage, previewLogo, previewManifest } from './preview.js';
 import { LargeProfileLazyLoad } from './lazy-characters.js';
 import { TunnelManager } from '../../../packages/tunnel/src/index.js';
 import { isWaitingProfile, ProfileError, ProfileStore } from '../../../packages/profiles/src/index.js';
@@ -44,10 +45,10 @@ import { validSubscription, WebPush } from './web-push.js';
 import { AnnouncementFeed, DEFAULT_ANNOUNCEMENTS_URL } from './announcements.js';
 import { OnlineKeeper } from './online.js';
 import { formatGibibytes, SaverMode } from './saver.js';
-import { capacityFor, checkFits, diskSpace, memoryGuard, roomBeside, roomCheck, roomForBesideInstall, type RestoreSource } from './headroom.js';
-import { applyManagerSettings, foreignManagerSettings, managerSettingsOffer, saveManagerSettings, SettingsOfferWatch, settingsOfferKey } from './manager-settings.js';
+import { capacityFor, checkFits, decideTrim, diskSpace, memoryGuard, roomBeside, roomCheck, roomForBesideInstall, type RestoreSource } from './headroom.js';
+import { applyManagerSettings, foreignManagerSettings, managerSettingsOffer, restoreFromBucketIfBlank, saveManagerSettings, SettingsOfferWatch, settingsOfferKey, type ManagerSettingsDeps } from './manager-settings.js';
 import { isLocalHostname, machineName } from '../../../packages/contracts/src/index.js';
-import type { AccessLinkKind, AccessLinkPreference, AccessLinkTarget, ManagerSettingsOffer, OwnLinkState, ProcessState } from '../../../packages/contracts/src/index.js';
+import type { AccessLinkKind, AccessLinkPreference, AccessLinkTarget, ManagerSettingsOffer, ManagerSettingsRecord, OwnLinkState, ProcessState } from '../../../packages/contracts/src/index.js';
 import { instrumentationLoaderPath } from '../../../packages/instrumentation/src/index.js';
 import { ConfigError, ConfigStore } from '../../../packages/config/src/index.js';
 import { DEFAULT_TELEMETRY_ENDPOINT, DEFAULT_TELEMETRY_ENROLLMENT_ENDPOINT, TelemetryTransport } from '../../../packages/telemetry/src/index.js';
@@ -117,24 +118,28 @@ export const GOOGLE_CALLBACK_PATH = '/oauth/google/callback';
 const PROTECTED_PATHS = new Set([
   '/api/v1/versions',
   '/api/v1/installations',
+  '/api/v1/installations/reinstall',
   '/api/v1/profiles',
   '/api/v1/backups',
   '/api/v1/backups/health',
   '/api/v1/data/summary',
   '/api/v1/config',
+  '/api/v1/config/port',
+  '/api/v1/access/security',
   '/api/v1/access/password',
   '/api/v1/access/network',
   '/api/v1/access/tailscale',
   '/api/v1/access/sessions',
   '/api/v1/access/embed-session',
   '/api/v1/access/links',
+  '/api/v1/preview',
+  '/api/v1/preview/image',
   '/api/v1/auth/password',
-  '/api/v1/process/start',
-  '/api/v1/process/stop',
   '/api/v1/metrics',
   '/api/v1/system',
   '/api/v1/system/measure',
   '/api/v1/startup',
+  '/api/v1/checklist',
   '/api/v1/saver',
   '/api/v1/status',
   '/api/v1/notifications',
@@ -1545,6 +1550,10 @@ async function handleRequest(options: {
    * was the one way of arriving that left the reader on an empty console with
    * nothing running and nothing happening.
    */
+  const adoptSillyTavernPort = (port: number): Promise<void> =>
+    adoptRestoredPort({ ports, supervisor, profiles, runtime, config, logger }, port);
+  const adoptKeepOnline = (enabled: boolean, minutes: number): void => { online.setEnabled(enabled, minutes); };
+
   const firstInstall = async (wanted?: string | null): Promise<void> => {
     if (!autoInstall) return;
     if ((await runtime.listInstallations()).length > 0) return;
@@ -2223,6 +2232,12 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
     sendJson(response, 200, { ok: true });
     return;
   }
+  if (pathname === '/api/v1/config/validate' && method === 'POST') {
+    const body = await readJson(request);
+    if (!isRecord(body) || typeof body.rawYaml !== 'string') { sendError(response, 400, 'invalid_input', 'A YAML document is required'); return; }
+    sendJson(response, 200, { valid: true, settings: await config.validate(body.rawYaml) });
+    return;
+  }
   if (pathname === '/api/v1/config' && (method === 'GET' || method === 'PUT')) {
     const profile = await profiles.getActive();
     const installation = await runtime.getActiveInstallation();
@@ -2233,6 +2248,60 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
     config.check(input);
     const { result: saved, process } = await withSillyTavernStopped(() => config.update(profile, installation, input));
     sendJson(response, 200, { config: await decorateConfig(saved), process, tunnel: tunnel.getState() });
+    return;
+  }
+  /**
+   * Move SillyTavern to another port.
+   *
+   * Its own route rather than a field of the config editor, because the number
+   * has to be checked against the console's port and the gateway's before
+   * anything is written, and because moving it means restarting SillyTavern:
+   * leaving the door pointed at a port nothing answers on would read as
+   * SillyTavern having crashed.
+   */
+  if (pathname === '/api/v1/config/port' && method === 'GET') {
+    // The reserved pair comes back with it: the panel needs to say which port
+    // is taken and by what, rather than only that the number was refused.
+    const settings: PortSettings = { port: ports.sillyTavern(), reserved: { manager: ports.manager, access: ports.access } };
+    sendJson(response, 200, settings);
+    return;
+  }
+  if (pathname === '/api/v1/config/port' && method === 'PUT') {
+    const body = await readJson(request);
+    if (!isRecord(body)) { sendError(response, 400, 'invalid_input', 'A port is required'); return; }
+    let port: number;
+    try {
+      port = checkSillyTavernPort(body.port, { manager: ports.manager, access: ports.access });
+    } catch (error: unknown) {
+      if (error instanceof PortError) { sendError(response, 400, error.code, error.message); return; }
+      throw error;
+    }
+    if (port === ports.sillyTavern()) { sendJson(response, 200, { port, process: supervisor.getState() }); return; }
+    const { process } = await withSillyTavernStopped(async () => {
+      await store.setSillyTavernPort(port);
+      ports.setSillyTavern(port);
+      // Write it into the file too, so a reader of config.yaml is not told one
+      // thing while SillyTavern is started with another.
+      const profile = await profiles.getActive();
+      const installation = await runtime.getActiveInstallation();
+      if (profile && installation?.status === 'ready') {
+        try { await config.applyManagedDefaults(profile, installation); }
+        catch (error: unknown) { if (!(error instanceof ConfigError) || error.code !== 'config_missing') throw error; }
+      }
+    });
+    sendJson(response, 200, { port, process });
+    return;
+  }
+  if (pathname === '/api/v1/config/reset' && method === 'POST') {
+    const profile = await profiles.getActive();
+    const installation = await runtime.getActiveInstallation();
+    if (!profile || !installation || installation.status !== 'ready') { sendError(response, 409, 'installation_required', 'Install SillyTavern before editing its configuration'); return; }
+    const { result: restored, process } = await withSillyTavernStopped(() => config.restoreDefaults(profile, installation));
+    sendJson(response, 200, { config: await decorateConfig(restored), process, tunnel: tunnel.getState() });
+    return;
+  }
+  if (pathname === '/api/v1/access/security' && method === 'GET') {
+    sendJson(response, 200, await decorateSecurity(gateway.getState()));
     return;
   }
   if (pathname === '/api/v1/access/password' && method === 'POST') {
@@ -2267,6 +2336,38 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
     const { token, maxAgeSeconds } = gateway.issueSession();
     response.setHeader('Set-Cookie', gateway.sessionCookie(request, token, maxAgeSeconds));
     sendJson(response, 200, await decorateSecurity(gateway.getState()));
+    return;
+  }
+  /*
+   * The reader's own wallpaper and characters, for the still on the overview.
+   *
+   * Read-only, and only ever the two directories `preview.ts` names. The
+   * manifest is one request and each image is another, so the console can show
+   * the frame before the pictures arrive rather than waiting on all of them.
+   */
+  if (pathname === '/api/v1/preview' && method === 'GET') {
+    const profile = await profiles.getActive();
+    if (!profile) { sendJson(response, 200, { background: null, theme: null, recent: [] }); return; }
+    sendJson(response, 200, await previewManifest(userDataRoot(profile)));
+    return;
+  }
+  if (pathname === '/api/v1/preview/image' && method === 'GET') {
+    const kind = searchParams.get('kind');
+    const name = searchParams.get('name');
+    // The mark belongs to the installed copy of SillyTavern rather than to a
+    // profile, so it is fetched from the runtime and needs no name.
+    if (kind === 'logo') {
+      const installation = await runtime.getActiveInstallation();
+      const mark = installation && installation.status === 'ready' ? await previewLogo(installation.runtimePath) : null;
+      if (!mark) { sendError(response, 404, 'not_found', 'There is no SillyTavern mark to show'); return; }
+      sendImage(response, mark);
+      return;
+    }
+    if ((kind !== 'background' && kind !== 'avatar') || !name) { sendError(response, 400, 'invalid_input', 'A preview image needs a kind and a name'); return; }
+    const profile = await profiles.getActive();
+    const image = profile ? await previewImage(userDataRoot(profile), kind, name) : null;
+    if (!image) { sendError(response, 404, 'not_found', 'That preview image is not there'); return; }
+    sendImage(response, image);
     return;
   }
   if (pathname === '/api/v1/access/sessions' && method === 'DELETE') {
@@ -2359,6 +2460,48 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
     sendJson(response, 200, { check: await r2.inspect(), config: await r2.getConfig() });
     return;
   }
+  /*
+   * The manager's own settings, as some machine left them in the bucket.
+   *
+   * Offered rather than applied: what comes back carries the hash of a console
+   * password, and replacing this console's password is not something to do
+   * without being asked. See `manager-settings.ts`.
+   */
+  if (pathname === '/api/v1/r2/settings' && method === 'GET') {
+    const offer = jobs.activeOperation()
+      ? NO_SETTINGS_OFFER
+      : await managerSettingsOffer({ store, backups, r2, runtime, tunnel, managerTunnel, gateway, logger });
+    const config = await r2.getConfig();
+    if (!jobs.activeOperation()) offerWatch(r2).remember(settingsOfferKey(config), offer);
+    sendJson(response, 200, { settings: offer });
+    return;
+  }
+  if (pathname === '/api/v1/r2/settings/dismiss' && method === 'POST') {
+    const record = await foreignManagerSettings({ store, backups, r2, runtime, tunnel, managerTunnel, gateway, logger });
+    if (record) await r2.answerSettingsOffer(record.writtenAt);
+    await store.setPendingSettingsOffer(null).catch(() => undefined);
+    offerWatch(r2).forget();
+    sendJson(response, 200, { dismissed: record !== null });
+    return;
+  }
+  if (pathname === '/api/v1/r2/settings' && method === 'POST') {
+    const saved = await saveManagerSettings({ store, backups, r2, runtime, tunnel, managerTunnel, gateway, logger });
+    sendJson(response, 200, { saved });
+    return;
+  }
+  if (pathname === '/api/v1/r2/restore' && method === 'POST') {
+    const installRelease = async (wanted?: string | null): Promise<void> => {
+      await beginInstallation({ runtime, jobs, supervisor, profiles, backups, r2, system, metrics, paths: store.paths, logger, ...(measureDisk ? { diskSpace: measureDisk } : {}) }, releaseToInstall(wanted));
+    };
+    void restoreAfterSignIn({
+      store, backups, r2, runtime, jobs, profiles, gateway, metrics, supervisor,
+      tunnel, managerTunnel, ports, firstInstall: installRelease, adoptSillyTavernPort, adoptKeepOnline, logger, force: true, isApp,
+    }).catch((error: unknown) => {
+      logger(logEvent('r2.settingsRestoreFailed', `[r2] this machine could not be brought back from the bucket: ${error instanceof Error ? error.message : 'unknown error'}`, { reason: error instanceof Error ? error.message : 'unknown error' }));
+    });
+    sendJson(response, 202, { started: true });
+    return;
+  }
   if (pathname === '/api/v1/r2/settings/restore' && method === 'POST') {
     const body = await readJson(request);
     const record = await foreignManagerSettings({ store, backups, r2, runtime, tunnel, managerTunnel, gateway, logger });
@@ -2374,6 +2517,18 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
     const security = await decorateSecurity(await gateway.setLan(restored.accessLanEnabled));
     offerWatch(r2).forget();
     sendJson(response, 200, { ...result, security });
+    return;
+  }
+  if (pathname === '/api/v1/r2/objects' && method === 'GET') {
+    sendJson(response, 200, { objects: await r2.listObjects() });
+    return;
+  }
+  if (pathname === '/api/v1/r2/objects' && method === 'DELETE') {
+    const body = await readJson(request);
+    const key = isRecord(body) && typeof body.key === 'string' ? body.key : '';
+    if (!key) { sendError(response, 400, 'invalid_object_key', 'An R2 object key is required'); return; }
+    await r2.deleteObject(key);
+    sendJson(response, 200, { ok: true });
     return;
   }
   if (pathname === '/api/v1/r2/snapshots' && method === 'GET') {
@@ -2491,6 +2646,14 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
     sendJson(response, 202, { jobId: job.id, job });
     return;
   }
+  if (pathname === '/api/v1/r2/legacy' && method === 'DELETE') {
+    sendJson(response, 200, await r2.deleteLegacyObjects());
+    return;
+  }
+  if (pathname === '/api/v1/r2/reconcile' && method === 'POST') {
+    sendJson(response, 200, await r2.reconcile());
+    return;
+  }
   /*
    * Other devices on this cloud storage: check who is there, preview taking a
    * device's data, take it via the shared restore path, or put it off for later.
@@ -2568,7 +2731,7 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
   // One R2 backup now, whatever the clock says. It sends the whole profile
   // rather than the frequent subset, because someone asking for it by hand is
   // asking for a complete recovery point.
-  if (pathname === '/api/v1/r2/sync' && method === 'POST') {
+  if ((pathname === '/api/v1/r2/upload' || pathname === '/api/v1/r2/sync') && method === 'POST') {
     const started = await startCloudBackup({ profiles, backups, r2, jobs, metrics, sillyTavernVersion: () => currentSillyTavernVersion(runtime), saveSettings: () => saveManagerSettings({ store, backups, r2, runtime, tunnel, managerTunnel, gateway, logger }, { force: true }) });
     if ('error' in started) { sendError(response, started.error.status, started.error.code, started.error.message); return; }
     sendJson(response, 202, started);
@@ -2642,6 +2805,29 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
     }
     try {
       const started = await beginInstallation({ runtime, jobs, supervisor, profiles, backups, r2, system, metrics, paths: store.paths, logger, ...(measureDisk ? { diskSpace: measureDisk } : {}) }, selector as VersionSelector);
+      sendJson(response, 202, { installationId: started.installationId, job: started.job });
+    } catch (error: unknown) {
+      if (error instanceof RuntimeError) { sendError(response, 409, error.code, error.message); return; }
+      throw error;
+    }
+    return;
+  }
+  /*
+   * The version already installed, installed again from scratch.
+   *
+   * For a SillyTavern that stopped starting: the checkout is reset and the
+   * dependencies are fetched again, while the data in the profile stays where
+   * it is. The same release, not whatever "latest" means today - a repair is
+   * not an upgrade.
+   */
+  if (pathname === '/api/v1/installations/reinstall' && method === 'POST') {
+    const current = await runtime.getActiveInstallation();
+    if (!current) { sendError(response, 409, 'installation_required', 'There is no SillyTavern installed to reinstall'); return; }
+    const moving = current.selector === 'release' || current.selector === 'staging';
+    const selector = moving ? current.selector : current.resolvedRef;
+    if (!isVersionSelector(selector)) { sendError(response, 409, 'invalid_version', 'The installed version cannot be installed again'); return; }
+    try {
+      const started = await beginInstallation({ runtime, jobs, supervisor, profiles, backups, r2, system, metrics, paths: store.paths, logger, ...(measureDisk ? { diskSpace: measureDisk } : {}) }, selector as VersionSelector, { fresh: true });
       sendJson(response, 202, { installationId: started.installationId, job: started.job });
     } catch (error: unknown) {
       if (error instanceof RuntimeError) { sendError(response, 409, error.code, error.message); return; }
@@ -2750,9 +2936,19 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
     sendJson(response, 200, { summary });
     return;
   }
+  if (pathname === '/api/v1/backups/schedule' && method === 'GET') {
+    sendJson(response, 200, { schedule: await backups.getSchedule() });
+    return;
+  }
+  if (pathname === '/api/v1/backups/schedule' && method === 'PUT') {
+    const body = await readJson(request);
+    if (!isRecord(body) || typeof body.intervalMinutes !== 'number') { sendError(response, 400, 'invalid_backup_schedule', 'intervalMinutes must be a number'); return; }
+    sendJson(response, 200, { schedule: await backups.setSchedule({ intervalMinutes: body.intervalMinutes }) });
+    return;
+  }
   // The old upload keeps the whole zip on the disk before restoring it, which
   // is the copy saver mode exists to avoid; its panel streams instead.
-  if (backups.saving && method === 'POST' && ['/api/v1/backups/import/chunk', '/api/v1/backups/import/finish'].includes(pathname)) {
+  if (backups.saving && method === 'POST' && ['/api/v1/backups/import/chunk', '/api/v1/backups/import/finish', '/api/v1/backups/import/preview', '/api/v1/backups/import/restore'].includes(pathname)) {
     sendError(response, 409, 'saver_mode', 'Local backups are off while saver mode is on');
     return;
   }
@@ -2865,6 +3061,30 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
     if (!await stream.whenReady(STREAM_READY_WAIT_MS)) { sendJson(response, 202, { ready: false }); return; }
     const chunk = await readBody(request, MAX_STREAM_CHUNK_BYTES);
     sendJson(response, 200, { ready: true, ...await stream.push(index, chunk) });
+    return;
+  }
+  const backupImportPreview = pathname === '/api/v1/backups/import/preview';
+  const backupImportRestore = pathname === '/api/v1/backups/import/restore';
+  if ((backupImportPreview || backupImportRestore) && method === 'POST') {
+    const archivePath = await backups.saveUpload(request);
+    let retained = false;
+    try {
+      const profile = await profiles.getActive();
+      if (!profile) { sendError(response, 409, 'profile_required', 'Create or activate a profile before importing a backup'); return; }
+      const imported = await backups.importArchive(profile, archivePath, headerValue(request.headers['x-backup-name']));
+      retained = true;
+      if (backupImportPreview) { sendJson(response, 200, { ...imported.preview, backup: imported.manifest }); return; }
+      const mode = headerValue(request.headers['x-restore-mode']);
+      if (mode !== 'merge' && mode !== 'replace') { sendError(response, 400, 'invalid_restore_mode', 'Restore mode must be merge or replace'); return; }
+      const libraryPath = await backups.getArchivePath(imported.manifest.id);
+      if (!libraryPath) { sendError(response, 500, 'backup_archive_missing', 'The uploaded archive could not be stored'); return; }
+      const force = headerValue(request.headers['x-restore-force']) === 'yes';
+      const result = await restoreWithProcess({ profile, backups, archivePath: libraryPath, backupId: imported.manifest.id, mode, ...(force ? { force: true } : {}), supervisor, logger: (line) => jobs.append('backup', line), safetyNet: saverSafetyNet(profile, backups, r2, runtime, (line) => jobs.append('backup', line)) });
+      dataSummary.invalidate();
+      sendJson(response, 200, result);
+    } finally {
+      if (!retained) await backups.removeTemporary(archivePath);
+    }
     return;
   }
   if (pathname === '/api/v1/backups/kept' && method === 'GET') {
@@ -2981,12 +3201,27 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
       return;
     }
   }
+  const installationMatch = /^\/api\/v1\/installations\/([^/]+)(?:\/(start|stop|restart))?$/u.exec(pathname);
+  if (installationMatch) {
+    const installation = await runtime.getInstallation(installationMatch[1] ?? '');
+    if (!installation) { sendError(response, 404, 'installation_not_found', 'Installation not found'); return; }
+    const action = installationMatch[2];
+    if (method === 'GET' && !action) { sendJson(response, 200, installationWithJob(installation, jobs.get(`job-${installation.id}`))); return; }
+    if (action && method === 'POST') {
+      if (action === 'start') { sendJson(response, 200, await supervisor.start()); return; }
+      const state = action === 'stop' ? await supervisor.stop() : await supervisor.restart();
+      sendJson(response, 200, state);
+      return;
+    }
+  }
+  if (pathname === '/api/v1/process' && method === 'GET') { sendJson(response, 200, supervisor.getState()); return; }
   if (pathname === '/api/v1/process/start' && method === 'POST') { sendJson(response, 200, await supervisor.start()); return; }
   // SillyTavern stopping does not close the door in front of it. The tunnel
   // publishes the access gateway, which stays up and says SillyTavern is not
   // answering yet - so the public address survives a stop, a restart and a
   // version switch instead of being replaced by a different random one.
   if (pathname === '/api/v1/process/stop' && method === 'POST') { sendJson(response, 200, await supervisor.stop('requested')); return; }
+  if (pathname === '/api/v1/process/restart' && method === 'POST') { sendJson(response, 200, await supervisor.restart()); return; }
   /*
    * The tunnel, and the fixed address in front of it.
    *
@@ -3128,6 +3363,27 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
     }
     await store.setAutoStartSillyTavern(body.autoStartSillyTavern);
     sendJson(response, 200, { startup: { autoStartSillyTavern: body.autoStartSillyTavern } satisfies StartupSettings });
+    return;
+  }
+  /*
+   * The setup checklist's finished steps; see `SetupChecklistState`.
+   *
+   * Only ever added to. The panel reports a step the first time it sees it
+   * done, and nothing takes one back.
+   */
+  if (pathname === '/api/v1/checklist' && method === 'GET') {
+    const state = await store.getPersisted();
+    sendJson(response, 200, { done: state.setupStepsDone } satisfies SetupChecklistState);
+    return;
+  }
+  if (pathname === '/api/v1/checklist' && method === 'POST') {
+    const body = await readJson(request);
+    if (!isRecord(body) || !Array.isArray(body.done) || !body.done.every((step) => SETUP_STEPS.includes(step as SetupStep))) {
+      sendError(response, 400, 'invalid_input', `done must list steps from: ${SETUP_STEPS.join(', ')}`);
+      return;
+    }
+    const done = await store.markSetupStepsDone(body.done as SetupStep[]);
+    sendJson(response, 200, { done } satisfies SetupChecklistState);
     return;
   }
   /*
@@ -3344,6 +3600,10 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
     sendJson(response, 200, status);
     return;
   }
+  if (pathname === '/api/v1/jobs/active' && method === 'GET') {
+    sendJson(response, 200, { job: jobs.activeOperation() });
+    return;
+  }
   const jobCancelMatch = /^\/api\/v1\/jobs\/([^/]+)\/cancel$/u.exec(pathname);
   if (jobCancelMatch && method === 'POST') {
     const id = jobCancelMatch[1] ?? '';
@@ -3534,7 +3794,7 @@ function installationWithJob(installation: Installation, job: Job | null): Insta
  * Throws RuntimeError when an installation is already in flight; the caller
  * decides what that means for its own answer.
  */
-async function beginInstallation(deps: InstallationDeps, selector: VersionSelector): Promise<{ installationId: string; job: Job }> {
+async function beginInstallation(deps: InstallationDeps, selector: VersionSelector, options: { readonly fresh?: boolean } = {}): Promise<{ installationId: string; job: Job }> {
   const { runtime, jobs, supervisor, profiles, backups, r2, system, paths, logger } = deps;
   const previousInstallation = await runtime.getActiveInstallation();
   let queuedId = '';
@@ -3601,7 +3861,7 @@ async function beginInstallation(deps: InstallationDeps, selector: VersionSelect
       if (installedBeside) jobs.disableCancel(queuedId);
     },
     stopping.signal,
-    { beside },
+    { ...options, beside },
   );
   queuedId = queued.id;
   const job = jobs.create(queued.id, stopping);
@@ -4028,6 +4288,24 @@ function saverSafetyNet(profile: Profile, backups: BackupStore, r2: R2Manager, r
  * A profile written in the canonical layout holds them under default-user; the
  * legacy public/ layout is already that root itself.
  */
+/**
+ * An image the reader already owns, sent back to their own browser.
+ *
+ * Kept for a few minutes: it is their wallpaper and their character cards,
+ * which do not change while they are looking at the overview, and re-reading
+ * a megabyte off the disk on every visit to the page buys nothing.
+ */
+function sendImage(response: ServerResponse, image: { bytes: Buffer; contentType: string }): void {
+  response.writeHead(200, {
+    'content-type': image.contentType,
+    'content-length': image.bytes.byteLength,
+    'cache-control': 'private, max-age=300',
+    'x-content-type-options': 'nosniff',
+    'content-security-policy': "default-src 'none'",
+  });
+  response.end(image.bytes);
+}
+
 function userDataRoot(profile: Profile): string {
   return profile.layout === 'data' ? join(profile.dataPath, 'default-user') : profile.dataPath;
 }
@@ -4161,6 +4439,10 @@ async function handleCloudflareRequest(context: RequestContext, store: StateStor
   const { pathname, request, response } = context;
   const method = request.method ?? 'GET';
   if (!cloudflare) { sendError(response, 404, 'cloudflare_not_available', 'This manager has no Cloudflare sign-in configured'); return; }
+  if (pathname === '/api/v1/r2/cloudflare' && method === 'GET') {
+    sendJson(response, 200, { cloudflare: await cloudflare.status() });
+    return;
+  }
   if (pathname === '/api/v1/r2/cloudflare/connect' && method === 'POST') {
     const returnOrigin = panelOrigin(context);
     if (!returnOrigin) { sendError(response, 400, 'invalid_origin', 'The panel origin could not be read'); return; }
@@ -4169,6 +4451,21 @@ async function handleCloudflareRequest(context: RequestContext, store: StateStor
     const purpose = context.searchParams.get('for') === 'links' ? 'links' : 'connect';
     const url = cloudflare.beginConnect(returnOrigin, purpose, context.sessionToken);
     sendJson(response, 200, { url, ...openHandoff(context, handoffs, url) });
+    return;
+  }
+  if (pathname === '/api/v1/r2/cloudflare/buckets' && method === 'GET') {
+    // The account's buckets, so the panel can offer them rather than ask the
+    // user to type a name that has to match one exactly.
+    sendJson(response, 200, { buckets: await cloudflare.listBuckets() });
+    return;
+  }
+  if (pathname === '/api/v1/r2/cloudflare/bucket' && method === 'POST') {
+    const body = await readJson(request);
+    const name = isRecord(body) && typeof body.name === 'string' ? body.name.trim() : '';
+    if (!name) { sendError(response, 400, 'invalid_bucket', 'A bucket name is required'); return; }
+    const status = await cloudflare.chooseBucket(name);
+    if (status.state === 'connected') await r2.devices({ atMostEvery: 0 }).catch(() => null);
+    sendJson(response, 200, { cloudflare: status, config: await r2.getConfig() });
     return;
   }
   if (pathname === '/api/v1/r2/cloudflare/account' && method === 'POST') {
@@ -4308,6 +4605,274 @@ async function completeCloudflareForLinks(
 }
 
 /**
+ * Put a blank machine back together, after its owner signed in.
+ *
+ * Three things, in the order they depend on each other. The settings first,
+ * because they carry the password that opens SillyTavern and the schedules
+ * everything after this runs on. Then the bucket, which may still be claimed
+ * by the installation this machine used to be - it has no disk any more, so
+ * the claim it left is not protecting anything, and taking it is the only way
+ * a host that is wiped repeatedly ever backs up again. Then the profile.
+ *
+ * Every step is allowed to fail on its own. A machine that gets its settings
+ * back and not its chats is better off than one that gets neither, and the
+ * console shows what happened.
+ */
+interface RestoreAfterSignInDeps {
+  readonly store: StateStore;
+  readonly backups: BackupStore;
+  readonly r2: R2Manager;
+  readonly runtime: RuntimeManager;
+  readonly jobs: JobStore;
+  readonly profiles: ProfileStore;
+  readonly gateway: AccessGateway;
+  readonly metrics: MetricsStore;
+  readonly tunnel: TunnelManager;
+  readonly managerTunnel: TunnelManager;
+  readonly ports: ServerPorts;
+  /** Put SillyTavern on a machine that has none, as a first run does. */
+  readonly firstInstall: (wanted?: string | null) => Promise<void>;
+  /** Move the running manager onto the port the settings brought back. */
+  readonly adoptSillyTavernPort: (port: number) => Promise<void>;
+  /** Tell the running manager what the settings say about keeping it online. */
+  readonly adoptKeepOnline: (enabled: boolean, minutes: number) => void;
+  /** Stops SillyTavern around a restore that writes over a profile in use. */
+  readonly supervisor: ProcessSupervisor;
+  /**
+   * Somebody pressed Restore everything, rather than this being a sign-in.
+   *
+   * The automatic path is deliberately timid: it applies settings only where
+   * this machine has none, and brings data back only into a profile that holds
+   * nothing. That is right when nobody asked - it cannot take away anything
+   * somebody has.
+   *
+   * A press is somebody asking, in front of a card that says what it will do.
+   * Then the settings go back whatever this machine has of its own, the
+   * release the bucket remembers is installed even if another one is here
+   * already, and the newest recovery point is put into the profile - through
+   * the ordinary restore, which stops SillyTavern and takes a safety copy
+   * first, so what was here is still in the backup library afterwards.
+   */
+  readonly force?: boolean;
+  readonly isApp?: boolean;
+  readonly logger: LogSink;
+}
+
+async function restoreAfterSignIn(deps: RestoreAfterSignInDeps): Promise<void> {
+  const { store, backups, r2, runtime, jobs, gateway, tunnel, managerTunnel, adoptSillyTavernPort, adoptKeepOnline, logger } = deps;
+  const settings = { store, backups, r2, runtime, tunnel, managerTunnel, gateway, adoptSillyTavernPort, adoptKeepOnline, logger };
+  /*
+   * Opened first, before a single question is asked of the bucket.
+   *
+   * The console is being reloaded onto the Overview at this exact moment, and
+   * what it found there was a card saying SillyTavern is not installed with an
+   * Install button on it - live, for the seconds it takes to read the settings
+   * and decide. Somebody who signed in precisely so that their machine would
+   * put itself back together is the most likely person in the world to press
+   * it, and pressing it starts a second install beside the one about to begin.
+   *
+   * So the work exists before anything can be pressed. The job is what the
+   * console reads to grey the button out and say what is happening instead,
+   * and it stays open across the whole sign-in: reading the settings, taking
+   * the bucket, and - where there is a profile to fill - the download itself.
+   */
+  const running = jobs.createOperation('r2Fetch', logEvent('job.checkingAccount', 'Checking this account for data to bring back'));
+  let failure: string | null = null;
+  try {
+    await bringThisMachineBack(deps, settings, running);
+  } catch (error: unknown) {
+    failure = error instanceof Error ? error.message : 'This machine could not be brought back';
+    throw error;
+  } finally {
+    jobs.finishOperation(running.job.id, failure === null ? 'succeeded' : 'failed', failure);
+  }
+}
+
+/**
+ * The sign-in recovery itself, inside the job that reports it.
+ *
+ * Split out only so that the job above is closed whichever way this leaves -
+ * including the early return on a machine with nothing installed, where the
+ * install job takes over the reporting from here.
+ */
+async function bringThisMachineBack(
+  deps: RestoreAfterSignInDeps,
+  settings: ManagerSettingsDeps,
+  running: { readonly job: Job; readonly signal: AbortSignal },
+): Promise<void> {
+  const { r2, backups, jobs, profiles, metrics, logger } = deps;
+  const restored = await restoreSettings(deps, settings).catch((error: unknown) => {
+    logger(logEvent('r2.settingsRestoreFailed', `[r2] the settings in the bucket could not be applied: ${error instanceof Error ? error.message : 'unknown error'}`, { reason: error instanceof Error ? error.message : 'unknown error' }));
+    return null;
+  });
+  if (restored) {
+    /*
+     * The usage history, which is not part of a recovery point and so comes
+     * back on its own.
+     *
+     * Only onto a machine whose own log is still empty - the log is
+     * append-only and this writes the bucket's copy over it - and here rather
+     * than only with the profile below, because on a machine with nothing
+     * installed there is no profile to recover into and that step never runs.
+     * A machine put back together with months of chats and a metrics page
+     * reading zero looks like a restore that half worked.
+     */
+    if (deps.force || await metricsFileIsEmpty(metrics.filePath)) {
+      await r2.restoreMetricsFile(metrics.filePath).catch((error: unknown) => {
+        logger(logEvent('r2.metricsRecoveryFailed', `[r2] the usage history could not be brought back: ${error instanceof Error ? error.message : 'unknown error'}`, { reason: error instanceof Error ? error.message : 'unknown error' }));
+        return null;
+      });
+    }
+    // Now that the bucket is this machine's, the record in it can be. The
+    // attempt inside the restore itself came before the takeover and will have
+    // been refused; this is the one that lands, and it is what stops the
+    // console offering a machine its own settings back.
+    await saveManagerSettings(settings).catch(() => false);
+  }
+  const profile = await profiles.getActive();
+  /*
+   * Nothing installed yet, which is every machine that has just signed in on a
+   * host that starts from the checkout.
+   *
+   * A profile is made against an installation, so there is nothing to recover
+   * into until there is one - and installing is what produces it. The install
+   * does the recovery itself when it finishes, the same way a first install
+   * after the password screen does, and the console follows it as an ordinary
+   * job. That is also the answer to a sign-in which showed one line in the log
+   * and nothing else while the reader sat waiting for something to happen.
+   */
+  // A profile still waiting for SillyTavern is the same as none: there is
+  // nothing installed to recover into yet.
+  if (!profile || isWaitingProfile(profile)) { await deps.firstInstall(restored?.record.versionRef); return; }
+  /*
+   * A press, onto a machine that already has an installation and a profile.
+   *
+   * The automatic path stops here - it writes only into an empty profile - and
+   * stopping here is exactly what somebody pressing Restore everything did not
+   * want.
+   *
+   * Which of the two things they get depends on what is already here. A
+   * machine running a different release than the bucket remembers is
+   * reinstalled onto that release, and installing makes a profile of its own,
+   * which is empty, which the install then fills from the bucket - the whole
+   * of the press in the path that already existed. A machine already on the
+   * right release only needs the data, so the newest recovery point goes in
+   * through the ordinary restore: SillyTavern stopped, a safety copy of what
+   * is here taken, and the point put in its place.
+   */
+  if (deps.force) {
+    const wanted = restored?.record.versionRef ?? null;
+    const active = await deps.runtime.getActiveInstallation();
+    if (wanted && active?.resolvedRef !== wanted) { await deps.firstInstall(wanted); return; }
+    await refillProfile(deps, profile, running);
+    return;
+  }
+  await recoverEmptyProfile(() => Promise.resolve(profile), r2, backups, jobs, metrics.filePath, running, deps.supervisor);
+}
+
+/**
+ * The settings in the bucket, applied as far as this run is allowed to.
+ *
+ * A sign-in applies them only onto a machine that has none of its own; a press
+ * applies them whatever this machine has, because that is what the press said.
+ * Either way what comes back is reported, because it carries more than was
+ * applied: which release this machine was running is not a setting to write
+ * down, it is a thing to go and install.
+ */
+async function restoreSettings(
+  deps: RestoreAfterSignInDeps,
+  settings: ManagerSettingsDeps,
+): Promise<{ readonly applied: readonly string[]; readonly record: ManagerSettingsRecord } | null> {
+  const ports = { manager: deps.ports.manager, access: deps.ports.access };
+  const isApp = deps.isApp === true;
+  if (!deps.force) return await restoreFromBucketIfBlank(settings, { ports, isApp });
+  const record = await foreignManagerSettings(settings);
+  if (!record) return null;
+  const result = await applyManagerSettings(settings, record, { passwords: true, schedules: true, ports, isApp });
+  const state = await deps.store.getPersisted();
+  deps.gateway.setPassword(state.accessPasswordHash, state.accessPasscode);
+  await deps.gateway.setLan(state.accessLanEnabled).catch(() => undefined);
+  return { applied: result.applied, record };
+}
+
+/**
+ * Put the newest recovery point over a profile that already has data in it.
+ *
+ * Only ever from a press. The restore underneath is the one the Data page
+ * uses: it stops SillyTavern, takes a safety copy into the backup library, and
+ * replaces the profile - so somebody who pressed this having misread the card
+ * still has what they had, under Backups.
+ */
+async function refillProfile(
+  deps: RestoreAfterSignInDeps,
+  profile: Profile,
+  running: { readonly job: Job; readonly signal: AbortSignal },
+): Promise<void> {
+  const { r2, backups, jobs, supervisor, runtime, logger } = deps;
+  const release = backups.reserve();
+  try {
+    const newest = await r2.newestForRecovery(profile.id);
+    if (!newest) {
+      logger(logEvent('r2.recoveryFailed', '[r2] no recovery point in the bucket could be brought back: the bucket holds none', { reason: 'the bucket holds none' }));
+      return;
+    }
+    const meter = new TransferMeter();
+    const snapshot = await r2.readSnapshot(newest.profileId, newest.id);
+    const sourceDevice = await findDeviceForSnapshot(r2, newest.profileId, newest.id, { refreshIfUnchecked: true });
+    const filtered = sourceDevice ? filterDeviceFiles(snapshot.files) : null;
+    const restoredSnapshot = filtered ? { ...snapshot, files: filtered.files } : snapshot;
+    const files = restoredSnapshot.files.map((file) => ({ name: file.name, sizeBytes: file.sizeBytes }));
+    const fit = await decideTrim(backups, profile, { files }, 'replace');
+    if (!fit) {
+      logger(logEvent('r2.recoveryTooLarge', '[r2] the newest recovery point is larger than this machine has room for, even without the files SillyTavern can do without, so it was not restored'));
+      return;
+    }
+    const { preview } = await restoreWithProcess({
+      profile, backups, source: { files }, mode: 'replace', force: true, supervisor, ...(fit.trim ? { trim: true } : {}),
+      signal: running.signal,
+      logger: (line) => jobs.append('backup', line),
+      onProgress: (progress, step) => jobs.updateOperation(running.job.id, progress, step),
+      safetyNet: saverSafetyNet(profile, backups, r2, runtime, (line) => jobs.append('backup', line)),
+      ...(sourceDevice ? { afterInPlace: async () => { await r2.tookDevice(sourceDevice, snapshot, filtered?.unheld ?? []); } } : {}),
+      write: (restoreOptions) => restoreSnapshotInPlace({
+        profile, r2, backups, snapshot: restoredSnapshot, mode: 'replace', force: true, signal: running.signal,
+        ...(restoreOptions.trim ? { trim: true } : {}),
+        ...(restoreOptions.swap ? { swap: restoreOptions.swap } : {}),
+        ...(restoreOptions.checkpoint ? { checkpoint: restoreOptions.checkpoint } : {}),
+        ...(restoreOptions.recheck ? { recheck: restoreOptions.recheck } : {}),
+        logger: (line) => jobs.append('backup', line),
+        ...(restoreOptions.onStatus ? { onStatus: restoreOptions.onStatus } : {}),
+        onProgress: (progress) => {
+          const { percent, params } = meter.update(progress);
+          const base = restoreOptions.swap ? 5 : 25;
+          const span = restoreOptions.swap ? 0.8 : 0.6;
+          jobs.updateOperation(running.job.id, base + percent * span, logEvent('job.fetchingChunks', `Fetching ${String(params.done)} of ${String(params.total)} - ${String(params.rate)}, ${String(params.eta)} left`, params));
+        },
+      }),
+    });
+    await r2.recordRecovery({ createdAt: newest.createdAt, fileCount: preview.fileCount, sizeBytes: preview.totalBytes });
+    logger(logEvent('r2.recovered', `[r2] the recovery point from ${newest.createdAt} is back in this profile`, { createdAt: newest.createdAt }));
+  } finally {
+    release();
+  }
+}
+
+/**
+ * Whether this machine's usage log has nothing in it yet.
+ *
+ * Asked before the bucket's copy is written over it: the log is append-only,
+ * and a restore onto one that has been added to since would throw away
+ * whatever was added. A missing file is as empty as a file gets.
+ */
+async function metricsFileIsEmpty(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).size === 0;
+  } catch {
+    return true;
+  }
+}
+
+/**
  * The revision on record against the revision the program carries.
  *
  * Only the date is compared. The label - `2026.09` - is for a reader; the date
@@ -4329,12 +4894,15 @@ function legalReview(state: { readonly termsVersion: string; readonly noticeAckn
 
 function isProtectedPath(pathname: string): boolean {
   return PROTECTED_PATHS.has(pathname)
+    || pathname.startsWith('/api/v1/installations/')
     || pathname.startsWith('/api/v1/jobs/')
     || pathname.startsWith('/api/v1/logs')
+    || pathname.startsWith('/api/v1/process')
     || pathname.startsWith('/api/v1/profiles/')
     || pathname.startsWith('/api/v1/backups/')
     || pathname.startsWith('/api/v1/r2/')
-    || pathname.startsWith('/api/v1/devices/');
+    || pathname.startsWith('/api/v1/devices/')
+    || pathname.startsWith('/api/v1/config/');
 }
 
 function decodeRouteParam(value: string): string {
@@ -5079,6 +5647,7 @@ function sendVersion(response: ServerResponse, version: string, image: boolean):
   response.setHeader('X-Content-Type-Options', 'nosniff');
   response.end(`<svg xmlns="http://www.w3.org/2000/svg" width="${major * 100 + minor + 1}" height="${patch + 1}"/>`);
 }
+
 function sendJson(response: ServerResponse, statusCode: number, payload: unknown): void {
   if (response.headersSent) {
     return;

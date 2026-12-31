@@ -338,7 +338,7 @@ test('retention thins recovery points and the sweep takes back what nothing name
   assert.equal((await manager.readBlob(second.file.chunks[0]!.hash)).toString(), 'version two\n');
 });
 
-test('archives from the old scheme are counted and left alone by reconcile', async () => {
+test('archives from the old scheme are counted, left alone, and removed only on request', async () => {
   const bucket = fakeBucket();
   const { manager, root } = await createManager({ fetchImpl: bucket.fetchImpl });
   bucket.objects.set('sillytavern-manager/backup-1.zip', Buffer.alloc(2048));
@@ -351,6 +351,11 @@ test('archives from the old scheme are counted and left alone by reconcile', asy
   // Still there: they are the operator's backups, taken under a design that no
   // longer runs, and the sweep does not get to decide they are worthless.
   assert.ok(bucket.objects.has('sillytavern-manager/backup-1.zip'));
+
+  const cleaned = await manager.deleteLegacyObjects();
+  assert.equal(cleaned.removed, 2);
+  assert.ok(!bucket.objects.has('sillytavern-manager/backup-1.zip'));
+  assert.equal((await manager.getConfig()).usage.legacyObjectCount, 0);
 });
 
 test('a store larger than one listing page is listed whole', async () => {
@@ -363,7 +368,7 @@ test('a store larger than one listing page is listed whole', async () => {
     bucket.objects.set(key, Buffer.alloc(1));
     bucket.modified.set(key, '2026-09-01T00:00:00.000Z');
   }
-  assert.equal((await manager.inspect()).objectCount, 1001);
+  assert.equal((await manager.listObjects()).length, 1001);
   // A newer marker gives storage's clock a current timestamp past the 24h grace window.
   bucket.objects.set('sillytavern-manager/usage.json', Buffer.from('{}'));
   bucket.modified.set('sillytavern-manager/usage.json', '2026-09-05T00:00:00.000Z');
@@ -460,7 +465,7 @@ test('every charged request is counted, including the listings that were free be
   // the most expensive thing the panel did counted as nothing at all.
   const before = (await manager.getConfig()).usage;
   const listsBefore = bucket.requests.list;
-  await manager.listSnapshots();
+  await manager.listObjects();
   await manager.listSnapshots('profile-1');
   const listed = bucket.requests.list - listsBefore;
   assert.ok(listed >= 2);

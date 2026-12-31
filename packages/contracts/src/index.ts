@@ -152,6 +152,23 @@ export interface StartupSettings {
   readonly autoStartSillyTavern: boolean;
 }
 
+/** The steps on the overview's setup checklist, in the order they are shown. */
+export const SETUP_STEPS = ['install', 'cloudflare', 'password', 'pin', 'r2', 'open'] as const;
+export type SetupStep = typeof SETUP_STEPS[number];
+
+/**
+ * The checklist steps this manager has seen done.
+ *
+ * A step is done once. Whether it is done right now is worked out from
+ * several reads that arrive at different times after a start, and a list that
+ * followed them would show finished steps as unfinished for the moment
+ * before they arrive. So the first time a step is seen done it is written
+ * down here, and stays done.
+ */
+export interface SetupChecklistState {
+  readonly done: readonly SetupStep[];
+}
+
 /**
  * Where saver mode's answer came from.
  *
@@ -976,6 +993,13 @@ export interface R2CheckResult {
   /** The manager's own counters, brought back in line with what was listed. */
   readonly usage: R2Usage | null;
   readonly failure: { readonly code: string; readonly message: string } | null;
+}
+
+export interface R2Object {
+  readonly key: string;
+  readonly sizeBytes: number;
+  readonly lastModified: string | null;
+  readonly etag: string | null;
 }
 
 export interface BackupFilePreview {

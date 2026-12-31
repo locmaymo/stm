@@ -1329,6 +1329,19 @@ export class BackupStore {
     };
   }
 
+  /** Store an uploaded ZIP outside the archive library until preview/restore finishes. */
+  public async saveUpload(stream: AsyncIterable<Uint8Array>): Promise<string> {
+    const target = join(this.paths.tmp, `upload-${randomUUID()}.zip`);
+    await mkdir(this.paths.tmp, { recursive: true });
+    try {
+      await pipeline(Readable.from(stream), createWriteStream(target, { mode: 0o600 }));
+      return target;
+    } catch (error) {
+      await rm(target, { force: true });
+      throw error;
+    }
+  }
+
   /**
    * Append one bounded upload chunk. A hosting proxy in front of this console
    * may reject large single

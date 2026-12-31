@@ -110,29 +110,3 @@ test('when both state and backup are unreadable, fresh state requires reset unle
   assert.equal(withApp.adminPasswordHash, null);
   assert.equal(withApp.needsReset, false);
 });
-
-test('a legacy state file with setupStepsDone loads cleanly and drops the removed field on write', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'stm-state-legacy-checklist-'));
-  const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
-  await mkdir(paths.state, { recursive: true });
-  await writeFile(join(paths.state, 'manager-state.json'), JSON.stringify({
-    schemaVersion: 1,
-    managerVersion: '1.3.0',
-    installId: '8f2b6d60-0d0f-4a5a-9a9c-6f4a2f1c0b11',
-    createdAt: '2026-01-01T00:00:00.000Z',
-    updatedAt: '2026-01-01T00:00:00.000Z',
-    adminPasswordHash: hashPassword('correct horse battery staple'),
-    setupAcceptedAt: '2026-01-01T00:00:00.000Z',
-    termsVersion: '2026-01-01',
-    telemetryNoticeVersion: '2026-01-01',
-    setupStepsDone: ['install', 'pin'],
-  }), 'utf8');
-
-  const store = new StateStore({ paths });
-  const loaded = await store.load();
-  assert.equal(loaded.installId, '8f2b6d60-0d0f-4a5a-9a9c-6f4a2f1c0b11');
-  assert.ok(loaded.adminPasswordHash);
-  await store.setAutoStartSillyTavern(false);
-  const raw = await readFile(join(paths.state, 'manager-state.json'), 'utf8');
-  assert.equal(raw.includes('setupStepsDone'), false);
-});

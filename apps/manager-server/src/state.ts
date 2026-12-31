@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { KEEP_ONLINE_DEFAULT_MINUTES, logEvent, parseAccessLinks, type AccessLinkPreference, type AccessLinkPreferences, type AccessLinkTarget, type LogSink, type ManagerState } from '../../../packages/contracts/src/index.js';
+import { KEEP_ONLINE_DEFAULT_MINUTES, logEvent, parseAccessLinks, SETUP_STEPS, type AccessLinkPreference, type AccessLinkPreferences, type AccessLinkTarget, type LogSink, type ManagerState, type SetupStep } from '../../../packages/contracts/src/index.js';
 import { getPlatformPaths, type PlatformPaths } from '../../../packages/platform/src/index.js';
 import { LEGAL_META } from '../../../packages/legal/src/index.js';
 import { SILLYTAVERN_PORT } from './ports.js';
@@ -133,6 +133,8 @@ export interface PersistedManagerState {
    * at the link.
    */
   readonly firstRunDeferred: boolean;
+  /** The checklist steps seen done, which stay done; see `SetupChecklistState`. */
+  readonly setupStepsDone: readonly SetupStep[];
   /** How each door's addresses are offered; see `AccessLinkPreference`. */
   readonly accessLinks: AccessLinkPreferences;
   /**
@@ -271,6 +273,7 @@ export class StateStore {
       saverMode: null,
       accessLinkOpened: false,
       firstRunDeferred: false,
+      setupStepsDone: [],
       accessLinks: parseAccessLinks(null),
       pendingSettingsOffer: null,
     };
@@ -457,6 +460,24 @@ export class StateStore {
     const previous = this.adminWriteQueue;
     this.adminWriteQueue = previous.then(operation, operation);
     await this.adminWriteQueue;
+  }
+
+  /** Write down checklist steps as done; returns every step done so far. */
+  public async markSetupStepsDone(steps: readonly SetupStep[]): Promise<readonly SetupStep[]> {
+    let done: readonly SetupStep[] = [];
+    const operation = async (): Promise<void> => {
+      const state = await this.load();
+      done = state.setupStepsDone;
+      if (steps.every((step) => done.includes(step))) return;
+      done = SETUP_STEPS.filter((step) => done.includes(step) || steps.includes(step));
+      const updated: PersistedManagerState = { ...state, setupStepsDone: done, updatedAt: this.now().toISOString() };
+      await this.write(updated);
+      this.state = updated;
+    };
+    const previous = this.adminWriteQueue;
+    this.adminWriteQueue = previous.then(operation, operation);
+    await this.adminWriteQueue;
+    return done;
   }
 
   /** Change how one door's addresses are offered; returns every door's. */
@@ -855,6 +876,10 @@ export class StateStore {
     // Absent in a file written before the checklist asked: not yet, as far as
     // anybody can tell.
     const accessLinkOpened = input.accessLinkOpened === true;
+    // Absent in a file written before steps were remembered: none yet, and
+    // the panel writes down again whatever it finds already done.
+    const recorded: readonly unknown[] = Array.isArray(input.setupStepsDone) ? input.setupStepsDone : [];
+    const setupStepsDone = SETUP_STEPS.filter((step) => recorded.includes(step));
     // Absent in a file written before either address could be preferred: the
     // fixed one first, and shown, which is what the console always did.
     const accessLinks = parseAccessLinks(input.accessLinks);
@@ -885,6 +910,7 @@ export class StateStore {
       saverMode,
       accessLinkOpened,
       firstRunDeferred,
+      setupStepsDone,
       accessLinks,
       pendingSettingsOffer,
     };

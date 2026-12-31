@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { hostname, type as systemType } from 'node:os';
 import { mkdir, open, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { formatBytes, logEvent, logLineText, type BackupContents, type DevicesStatus, type LogSink, type ManagerSettingsRecord, type OtherDevice, type Profile, type R2CheckResult, type R2CloudflareUsage, type R2Config, type R2ConnectionMode, type R2EnvironmentField, type R2SnapshotSummary, type R2Transfer, type R2Usage, type R2UsageResponse, type R2UsageWarning, type TransferProgress } from '../../contracts/src/index.js';
+import { formatBytes, logEvent, logLineText, type BackupContents, type DevicesStatus, type LogSink, type ManagerSettingsRecord, type OtherDevice, type Profile, type R2CheckResult, type R2CloudflareUsage, type R2Config, type R2ConnectionMode, type R2EnvironmentField, type R2Object, type R2SnapshotSummary, type R2Transfer, type R2Usage, type R2UsageResponse, type R2UsageWarning, type TransferProgress } from '../../contracts/src/index.js';
 import { describeContents } from '../../backup/src/contents.js';
 import { parseS3Endpoint, R2_FREE_TIER, readR2Usage } from '../../cloudflare/src/index.js';
 import { ioConcurrency, runPooled } from '../../platform/src/index.js';
@@ -537,6 +537,22 @@ export class R2Manager {
     if (config.mode === 'cloudflare') return (await this.cloudflare?.target())?.bucket ?? null;
     if (config.mode === 'google') return (await this.google?.target()) ? DRIVE_TARGET_LABEL : null;
     return config.bucket;
+  }
+
+  /**
+   * Every object under the manager's prefix.
+   *
+   * One listing per thousand objects, each one charged, so this is for when
+   * somebody asked to see the bucket - not for telling the panel how many
+   * things are in it. The counts it keeps answer that for free.
+   */
+  public async listObjects(): Promise<R2Object[]> {
+    const config = await this.load();
+    try {
+      return (await this.listAll(config, OBJECT_PREFIX)).map(toPublicObject);
+    } finally {
+      await this.recordCharges();
+    }
   }
 
   /**
@@ -1158,6 +1174,40 @@ export class R2Manager {
   }
 
   /**
+   * Remove the whole-ZIP archives the previous scheme uploaded.
+   *
+   * Never automatic. They are the operator's backups, taken under a design that
+   * no longer runs, and deciding they are worthless is not this manager's call
+   * to make on its own.
+   */
+  public async deleteLegacyObjects(): Promise<{ removed: number; bytes: number }> {
+    return await this.exclusive(async () => {
+      const config = await this.requireUsable();
+      const client = this.client(config);
+      const objects = await this.listAll(config, OBJECT_PREFIX, client);
+      const legacy = objects.filter((object) => isLegacyObjectKey(object.key));
+      let bytes = 0;
+      for (const object of legacy) {
+        await client.deleteObject(object.key);
+        bytes += object.sizeBytes;
+      }
+      const usage = await this.currentPeriod(config);
+      await this.save({
+        ...config,
+        usage: {
+          ...usage,
+          storageBytes: Math.max(0, usage.storageBytes - bytes),
+          legacyObjectCount: 0,
+          legacyBytes: 0,
+        },
+      });
+      await this.recordCharges();
+      this.logger(logEvent('r2.legacyRemoved', `[r2] removed ${legacy.length} archive(s) in the old whole-file format, ${formatBytes(bytes)}`, { count: legacy.length, size: formatBytes(bytes) }));
+      return { removed: legacy.length, bytes };
+    });
+  }
+
+  /**
    * Remove every backup from the connected Google Drive, for "delete the
    * backups too" when disconnecting.
    *
@@ -1199,6 +1249,13 @@ export class R2Manager {
       this.logger(logEvent('r2.driveBackupsDeleted', `[r2] removed the backups from Google Drive: ${removed.files} file(s), ${formatBytes(removed.bytes)}`, { files: removed.files, size: formatBytes(removed.bytes) }));
       return removed;
     });
+  }
+
+  public async deleteObject(key: string): Promise<void> {
+    if (!key.startsWith(OBJECT_PREFIX) || key.includes('..')) throw new R2Error('invalid_object_key', 'The R2 object key is invalid');
+    const config = await this.load();
+    await this.client(config).deleteObject(key);
+    await this.recordCharges();
   }
 
   /**
@@ -2821,6 +2878,12 @@ function maskSecret(value: string): string {
   if (value.length <= 4) return MASKED_SECRET;
   return `${value.slice(0, 2)}${MASKED_SECRET}${value.slice(-2)}`;
 }
+
+function toPublicObject(object: ObjectRecord): R2Object {
+  return { key: object.key, sizeBytes: object.sizeBytes, lastModified: object.lastModified, etag: object.etag };
+}
+
+
 
 function nullableEnvironment(value: string | undefined): string | null {
   return value?.trim() || null;
