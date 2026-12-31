@@ -180,7 +180,7 @@ export function DataScreen() {
 
   const keptNoticeTitle = kept
     ? kept.undone
-      ? t('dataview.undoneAt', { when: formatKeptTime(kept.keptAt, locale, t) })
+      ? t('dataview.undoneAt')
       : lastReplaced && (lastReplaced.keptAt === null || lastReplaced.keptAt === kept.keptAt)
         ? t('dataview.replacedFrom', { from: lastReplaced.from })
         : t('dataview.replacedAt', { when: formatKeptTime(kept.keptAt, locale, t) })

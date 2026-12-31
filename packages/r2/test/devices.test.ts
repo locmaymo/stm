@@ -891,7 +891,7 @@ test('what a machine was before the app was installed on it again is not offered
   await pc.manager.tookDevice(latest.device, latest.snapshot);
   const view = await pc.manager.devices({ atMostEvery: 0 });
   assert.equal(view?.ahead, null, 'taking the newest one settles it');
-  assert.equal(view?.others.length, 2, 'and the older one is still listed');
+  assert.equal(view?.others.length, 2, 'and the older one still says whose its recovery points are');
 });
 
 test('undoing what was taken gives back what this machine stood for, so its smaller data is never offered as newer', async () => {

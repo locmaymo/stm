@@ -16,6 +16,7 @@ import type { CloudProvider } from '../cloud-connect.js';
 import type { Translate } from '../i18n.js';
 import type { LocaleCode } from '../preferences.js';
 import { formatRelativeTime } from '../backup-health.js';
+import { machinesOf } from '../devices.js';
 import { isCloudLinked } from './data-logic.js';
 import { Bar, Button, Icon, Options, Sheet, type Option } from './kit.js';
 import { Badge, Done, Group, Line, SignInButton } from './parts.js';
@@ -158,7 +159,7 @@ export function SourceDetailView({
   const driveConnected = r2Config?.mode === 'google' && r2Config.google?.state === 'connected';
   const cloudLinked = r2Config ? isCloudLinked(r2Config) : false;
   const newest = latestSnapshotSummary(snapshots);
-  const others = devices?.others ?? [];
+  const others = machinesOf(devices);
 
   return <>
     <div className="w-head">

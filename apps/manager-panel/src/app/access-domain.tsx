@@ -6,6 +6,7 @@ import { useState, type FormEvent } from 'react';
 import { Check, MonitorSmartphone, RefreshCw } from 'lucide-react';
 import { machineName, type DevicesStatus, type R2Config } from '../../../../packages/contracts/src/index.js';
 import { formatRelativeTime } from '../backup-health.js';
+import { machinesOf } from '../devices.js';
 import { Button, Field, Sheet, useTalk } from './kit.js';
 import { useManager } from './manager.js';
 import { Group, Line } from './parts.js';
@@ -147,7 +148,7 @@ export function DevicesGroup({
         value={t('access.deviceInUse')}
         end={<Check className="tone-ok" size={18} role="img" aria-label={t('access.deviceSynced')} />}
       />
-      {devices.others.map((device) => {
+      {machinesOf(devices).filter((device) => device.label !== devices.thisDevice.label).map((device) => {
         const needsTake = device.relation === 'newer' || device.relation === 'both';
         const seen = formatRelativeTime(device.at, preferences.locale);
         return <Line

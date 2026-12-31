@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react';
 import { Cloud, Database, FileArchive, RefreshCw } from 'lucide-react';
 import { machineName, type DevicesStatus } from '../../../../packages/contracts/src/index.js';
 import { formatRelativeTime } from '../backup-health.js';
+import { machinesOf } from '../devices.js';
 import { useConnect } from './connect.js';
 import { cloudPlaceName, formatPointTime, isCloudLinked } from './data-logic.js';
 import { ConnectSheet } from './data-sheets.js';
@@ -30,7 +31,7 @@ export function ImportSheet({ onClose }: { onClose: () => void }) {
   const linked = config !== null && isCloudLinked(config);
   const place = config ? cloudPlaceName(config, t) : t('dataview.cloudCopy');
   const devices = checkedDevices ?? status?.devices ?? null;
-  const others = devices?.others ?? [];
+  const others = machinesOf(devices);
   const snapshots = snapshotsData?.snapshots ?? [];
 
   const checkDevices = async () => {

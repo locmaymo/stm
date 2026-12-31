@@ -1,6 +1,6 @@
 /** How another device's data compares with this one's, in words. */
 import {
-  machineName, type BackupManifest, type DeviceRelation, type DevicesStatus,
+  machineName, type BackupManifest, type DeviceRelation, type DevicesStatus, type OtherDevice,
   type RestoreCapacity, type RestoreJunk, type RestoreMode, type RestorePreview,
 } from '../../../packages/contracts/src/index.js';
 
@@ -76,7 +76,7 @@ export function otherDeviceName(profileId: string, devices: DevicesStatus | null
 
 /** The other devices saving to the same account, by name. */
 export function otherDeviceNames(devices: DevicesStatus | null): string[] {
-  return (devices?.others ?? []).map((device) => machineName(device.label)).filter((name) => name.length > 0);
+  return machinesOf(devices).map((device) => machineName(device.label)).filter((name) => name.length > 0);
 }
 
 /** Shared size, junk, and recognition checks for restore and device-take dialogs. */
@@ -93,4 +93,13 @@ export function restorePreviewLimits(
   const junkNeeded = capacity !== null && capacity.fitsTrimmed && !capacity.fits;
   const junkOffered = !(capacity && !capacity.fitsTrimmed) && junk !== null && junk.bytes > 0;
   return { capacity, blockedBySize, unrecognized, junk, trimmed, junkNeeded, junkOffered };
+}
+
+/**
+ * The other machines, each once. One the app was installed on again has left
+ * an older card under the same name, and is still one machine to its owner.
+ */
+export function machinesOf(devices: DevicesStatus | null | undefined): readonly OtherDevice[] {
+  const others = devices?.others ?? [];
+  return others.filter((device, index) => others.findIndex((other) => other.label === device.label) === index);
 }

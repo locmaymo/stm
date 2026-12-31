@@ -412,7 +412,10 @@ export class RuntimeManager {
         const identity = { installationId: installation.id, revision: installation.revision ?? null };
         const before = await this.getActiveInstallation();
         if (before?.id !== installation.id || (before.revision ?? null) !== identity.revision) return;
-        const record = await writeRuntimePack(installation.runtimePath, directory, identity, this.now);
+        // SillyTavern starts on this same checkout and takes its compiled pages out
+        // of it, and a file that moves while it is read fails the whole pack.
+        const pack = () => writeRuntimePack(installation.runtimePath, directory, identity, this.now);
+        const record = await pack().catch(pack);
         // An install that started while this was packing has changed the
         // checkout under it, and its own pack is queued behind this one.
         const active = await this.getActiveInstallation();

@@ -340,7 +340,7 @@
     "savedInLabel": "Saved in:",
     "replacedFrom": "Replaced with data from {from}",
     "replacedAt": "Replaced data at {when}",
-    "undoneAt": "Using the data from before {when} again",
+    "undoneAt": "Your earlier data is back",
     "dropKeptTitle": "Discard undo copy?",
     "dropKeptBody": "Current data stays as it is, but you will no longer be able to undo.",
     "dropKeptAct": "Discard",

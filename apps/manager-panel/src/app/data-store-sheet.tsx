@@ -26,7 +26,7 @@ import {
   type R2UsageResponse,
 } from '../../../../packages/contracts/src/index.js';
 import { formatRelativeTime } from '../backup-health.js';
-import { otherDeviceNames } from '../devices.js';
+import { machinesOf, otherDeviceNames } from '../devices.js';
 import type { Translate } from '../i18n.js';
 import { useConnect } from './connect.js';
 import {
@@ -266,7 +266,7 @@ export function StoreSheet({
 
   const uploadPreset = matchUploadChoice(config.schedule.hotIntervalMinutes, config.schedule.coldIntervalHours);
   const historyPreset = matchHistoryChoice(config.retention.keepRecent, config.retention.keepDaily, config.retention.keepWeekly);
-  const others = devices?.others ?? [];
+  const others = machinesOf(devices);
 
   if (view === 'bucket') {
     return <Sheet t={t} title={t('dataview.chooseBucket')} onClose={() => { if (!busy) setView('main'); }}>

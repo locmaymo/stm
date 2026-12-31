@@ -340,7 +340,7 @@
     "savedInLabel": "Có ở:",
     "replacedFrom": "Đã thay bằng dữ liệu: {from}",
     "replacedAt": "Đã thay dữ liệu lúc {when}",
-    "undoneAt": "Đang dùng lại dữ liệu trước {when}",
+    "undoneAt": "Đã trả lại dữ liệu trước đó",
     "dropKeptTitle": "Bỏ bản dự phòng tạm?",
     "dropKeptBody": "Dữ liệu hiện tại giữ nguyên, nhưng bạn sẽ không hoàn tác được nữa.",
     "dropKeptAct": "Bỏ bản tạm",
