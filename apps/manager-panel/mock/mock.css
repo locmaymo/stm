@@ -146,3 +146,5 @@
 @media (max-width: 420px) { .stm .tavern-chat { inset: 0 13%; } }
 
 @media (prefers-reduced-motion: reduce) { .stm .fab, .stm .deck, .stm .tavern-wall, .stm .menu { transition: none; animation: none !important; } }
+/* Nothing has been said yet where nothing is installed. */
+.stm .tavern:is([data-run=missing], [data-run=installing]) .tavern-chat { opacity: 0; }
