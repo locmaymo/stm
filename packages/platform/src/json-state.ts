@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { chmod, mkdir, open, readFile, readdir, rename, rm, type FileHandle } from 'node:fs/promises';
+import { access, chmod, mkdir, open, readFile, readdir, rename, rm, type FileHandle } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
 const DEFAULT_FILE_MODE = 0o600;
@@ -38,7 +38,9 @@ export async function readJsonState<T>(
   if (raw === null) return null;
 
   try {
-    return parse(JSON.parse(raw) as unknown);
+    const value = parse(JSON.parse(raw) as unknown);
+    await keepFirstCopy(filePath, raw);
+    return value;
   } catch {
     // Primary file is unreadable or structurally invalid; try `.bak` below.
   }
@@ -128,6 +130,13 @@ export function quarantineFileName(baseName: string, now: Date, suffix: string):
 
 function backupPathOf(filePath: string): string {
   return `${filePath}.bak`;
+}
+
+/** A file written by a version that kept no copies gets one as soon as it is read, not at its next write. */
+async function keepFirstCopy(filePath: string, text: string): Promise<void> {
+  const backupPath = backupPathOf(filePath);
+  if (await access(backupPath).then(() => true, () => false)) return;
+  await writeAtomicFile(backupPath, text, DEFAULT_FILE_MODE).catch(() => undefined);
 }
 
 async function readTextOrNull(filePath: string): Promise<string | null> {

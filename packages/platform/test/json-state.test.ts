@@ -157,3 +157,13 @@ test('pure helpers match sidecar names and format quarantine filenames', () => {
     'backups.json.corrupt-2026-10-01T08-30-15-123Z-a1b2c3',
   );
 });
+
+test('a file from a version that kept no copies survives damage after one reading', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'stm-json-state-first-copy-'));
+  t.after(async () => { await rm(root, { recursive: true, force: true }); });
+  const filePath = join(root, 'state.json');
+  await writeFile(filePath, '{"schemaVersion":1,"secret":"old"}', 'utf8');
+  await readJsonState(filePath, parseSample);
+  await writeFile(filePath, '{"schemaVersion":1,"sec', 'utf8');
+  assert.deepEqual(await readJsonState(filePath, parseSample), { schemaVersion: 1, secret: 'old' });
+});
