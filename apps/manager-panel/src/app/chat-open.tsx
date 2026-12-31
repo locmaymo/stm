@@ -118,6 +118,12 @@ export async function openSillyTavern(options: OpenSillyTavernOptions): Promise<
     const embedUrl = inLanguage(gatewayEmbedUrl(location.hostname, status.security.port), locale);
     if (openApp(embedUrl)) return true;
   } else if (status.process.status === 'running' && !canEmbedInFrame(location, inFrame())) {
+    // The tab asks for the PIN, and without one it is a door nobody can open.
+    if (!status.security.passwordConfigured) {
+      say(t('access.pinRequiredTitle'));
+      go('access');
+      return false;
+    }
     // This browser would refuse the frame, so the click opens the tab itself.
     const url = bestOpenUrl(status, location);
     if (url) { openTab(inLanguage(url, locale)); return true; }

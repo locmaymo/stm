@@ -69,7 +69,7 @@ test('a legacy state file owned by a cloud account with no password requires res
   assert.equal(reloaded.needsReset, true);
 });
 
-test('writes keep the previous good state in .bak and recover from a corrupt primary file', async () => {
+test('writes keep a spare copy in .bak and recover from a corrupt primary file', async () => {
   const root = await mkdtemp(join(tmpdir(), 'stm-state-bak-'));
   const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
   const first = new StateStore({ paths });
@@ -87,6 +87,26 @@ test('writes keep the previous good state in .bak and recover from a corrupt pri
 
   const files = await readdir(paths.state);
   assert.ok(files.some((name) => name.startsWith('manager-state.json.corrupt-')), 'damaged file is moved aside');
+});
+
+test('the spare copy is never one password behind', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'stm-state-bak-'));
+  const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
+  const statePath = join(paths.state, 'manager-state.json');
+  const store = new StateStore({ paths });
+  await store.load();
+  await store.setAdminPassword(hashPassword('secret-1'));
+  await writeFile(statePath, '{not valid json', 'utf8');
+  const claimed = await new StateStore({ paths }).load();
+  assert.ok(claimed.adminPasswordHash, 'damaged right after its first password, a manager is not open to whoever comes next');
+
+  const again = new StateStore({ paths });
+  await again.load();
+  await again.setAdminPassword(hashPassword('secret-2'));
+  await writeFile(statePath, '{not valid json', 'utf8');
+  const changed = await new StateStore({ paths }).load();
+  assert.ok(changed.adminPasswordHash && verifyPassword('secret-2', changed.adminPasswordHash));
+  assert.equal(verifyPassword('secret-1', changed.adminPasswordHash), false, 'nor does the password before it come back');
 });
 
 test('when both state and backup are unreadable, fresh state requires reset unless app token is set', async () => {

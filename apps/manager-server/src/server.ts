@@ -1560,7 +1560,11 @@ async function handleRequest(options: {
   // same question as whether ours is: a hosted console is reached over HTTPS
   // that a proxy terminates before us, and only the proxy's own header says so.
   const secureCookies = options.secureCookies || requestIsSecure(request);
-  const url = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`);
+  const url = parseUrl(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`);
+  if (!url) {
+    sendError(response, 400, 'invalid_request', 'The request address is not valid');
+    return;
+  }
   const pathname = url.pathname;
   const context: RequestContext = {
     request,
@@ -5431,12 +5435,25 @@ interface EarlyLink {
   readonly open: () => void;
 }
 
+/** The address, or null when it is not one. */
+function parseUrl(path: string, base: string): URL | null {
+  try {
+    return new URL(path, base);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Whether the request was made to an address that is neither this machine nor
  * the network around it - which is to say, whether the console is somewhere
  * anybody can already reach.
  */
 function addressedOnTheInternet(context: RequestContext): boolean {
+  // A browser on this very machine, with nothing in between, is not on the
+  // internet whatever name it used: a page can point its own name at this one.
+  if (!context.proxiedOrigin && isLoopbackAddress(context.request.socket.remoteAddress ?? '')
+    && !forwardedValue(context.request, 'x-forwarded-host') && !headerValue(context.request.headers['x-forwarded-for']) && !forwardedValue(context.request, 'x-forwarded-proto')) return false;
   const origin = context.proxiedOrigin ?? requestOrigin(context);
   if (!origin) return false;
   try {

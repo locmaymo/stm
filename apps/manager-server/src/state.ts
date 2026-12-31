@@ -801,27 +801,17 @@ export class StateStore {
 
   private async write(state: PersistedManagerState): Promise<void> {
     await this.ensureDirectories();
-    const target = this.stateFile();
-    const backup = this.backupFile();
-    // Preserve the previous good file as .bak before overwriting the primary file.
-    try {
-      const existing = await readFile(target, 'utf8');
-      this.parsePersistedState(JSON.parse(existing) as unknown);
-      const backupTemp = `${backup}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
-      try {
-        await writeFile(backupTemp, existing, { encoding: 'utf8', mode: 0o600 });
-        await rename(backupTemp, backup);
-      } catch (error: unknown) {
-        await rm(backupTemp, { force: true }).catch(() => undefined);
-        throw error;
-      }
-    } catch {
-      // Nothing valid to back up yet (first write or primary was already moved aside).
-    }
-    const temporary = `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
     const serialized = `${JSON.stringify(state, null, 2)}\n`;
+    await this.replace(this.stateFile(), serialized);
+    // The spare copy says what the file itself says. One write behind, it would
+    // bring back the password before this one, or a manager with none at all.
+    await this.replace(this.backupFile(), serialized).catch(() => undefined);
+  }
+
+  private async replace(target: string, text: string): Promise<void> {
+    const temporary = `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
     try {
-      await writeFile(temporary, serialized, { encoding: 'utf8', mode: 0o600 });
+      await writeFile(temporary, text, { encoding: 'utf8', mode: 0o600 });
       await rename(temporary, target);
     } catch (error: unknown) {
       await rm(temporary, { force: true }).catch(() => undefined);
