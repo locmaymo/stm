@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { PHONE_APP_RETURN, returnWindowMode, type CloudflareOutcome } from './oauth.js';
 import { translator } from './i18n.js';
 import type { LocaleCode } from './preferences.js';
-import { Mark } from './app/kit.js';
+import { Logo } from './app/brands.js';
 import './app/app.css';
 
 /**
@@ -44,11 +44,11 @@ export function CloudflareReturn({ outcome, locale, app = false }: { outcome: Cl
     ? t('setup.cloudSignInFailed')
     : t(mode === 'androidApp' ? 'setup.cloudReturningApp' : mode === 'desktopApp' ? 'setup.cloudDoneDesktopApp' : 'setup.cloudReturning');
   return <div className="stm"><div className="stage" role="status">
-    <Mark size={96} />
-    <div className="stage-box center">
-      <p className="mu">{line}</p>
-      {mode === 'popup' ? <p className="mu">{t('setup.cloudReturningClose')}</p> : null}
-      {mode === 'androidApp' ? <a className="btn btn-go btn-full signin-link" href={PHONE_APP_RETURN}>{t('setup.cloudReturnToApp')}</a> : null}
+    <div className="card card-pad stage-box center" style={{ alignItems: 'center' }}>
+      <Logo id="stm" size={56} />
+      <p className={outcome === 'error' ? 'tone-bad' : 'mu'}>{line}</p>
+      {mode === 'popup' ? <p className="sm mu">{t('setup.cloudReturningClose')}</p> : null}
+      {mode === 'androidApp' ? <a className="btn btn-go btn-big btn-full signin-link" href={PHONE_APP_RETURN}>{t('setup.cloudReturnToApp')}</a> : null}
     </div>
   </div></div>;
 }

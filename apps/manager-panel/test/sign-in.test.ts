@@ -75,7 +75,9 @@ test('SignInScreen renders login, setup, needsReset, and app modes with expected
     assert.ok(loginHtml.includes(vi('signin.expired')));
     assert.ok(loginHtml.includes(vi('signin.enter')));
     assert.ok(loginHtml.includes(vi('signin.forgot')));
+    assert.ok(loginHtml.includes('Tiếng Việt'));
     assert.ok(loginHtml.includes('English'));
+    assert.ok(loginHtml.includes('/brand-mark.png'));
 
     const setupHtml = renderToStaticMarkup(createElement(SignInScreen, { ...common, mode: 'setup', signedOut: false }));
     assert.ok(setupHtml.includes(vi('signin.setupTitle')));

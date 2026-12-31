@@ -64,7 +64,14 @@ export function isInstallWentBack(active: Installation | undefined, job: Job | n
   return job?.stepCode === 'install.wentBack' || active?.stepCode === 'install.wentBack';
 }
 
-/** Error message shown under the SillyTavern card, including `install.wentBack`. */
+/** Whether an installation failed because the device ran out of free disk space. */
+export function isDiskSpaceError(code: string | null | undefined, message: string | null | undefined): boolean {
+  if (code === 'no_space' || code === 'enospc' || code === 'restore_too_large') return true;
+  if (!message) return false;
+  return /\bENOSPC\b|no space left on device|not enough (?:free )?(?:disk )?space/iu.test(message);
+}
+
+/** Error message shown under the SillyTavern card, including `install.wentBack` and low disk space. */
 export function resolveInstallFailure(options: {
   readonly active: Installation | undefined;
   readonly job: Job | null;
@@ -83,13 +90,16 @@ export function resolveInstallFailure(options: {
       return translateStep(active.step || active.error || t('console.heroInstallFailed'), catalog, 'install.wentBack', active.stepParams);
     }
     if (active?.status === 'failed' && active.error) {
+      if (isDiskSpaceError(active.errorCode, active.error)) return t('welcome.diskFull');
       return fail.of(active.errorCode, active.error, t('console.heroInstallFailed'));
     }
     if (job?.state === 'failed' && job.error) {
+      if (isDiskSpaceError(undefined, job.error)) return t('welcome.diskFull');
       return fail.of(undefined, job.error, t('console.heroInstallFailed'));
     }
   }
   if (process.error) {
+    if (isDiskSpaceError(process.errorCode, process.error)) return t('welcome.diskFull');
     return fail.of(process.errorCode, process.error, t('console.heroFailed'));
   }
   return null;
