@@ -18,6 +18,7 @@ import {
   type InstallWork, type OptimisticProcess,
 } from './home-model.js';
 import { BellButton, NoticesSheet } from './home-notices.js';
+import { HomeOffer } from './home-offer.js';
 import { Bar, Button, Mark, useTalk } from './kit.js';
 import { Refusal, useAct, useManager, useResource } from './manager.js';
 import { Badge, More, Page, storeMark, Tile } from './parts.js';
@@ -230,6 +231,7 @@ export function HomeScreen({ go }: { go: (place: Place) => void }) {
       onDismissManagerRelease={(release) => { saveDismissedManagerRelease(release, browserStorage()); setManagerSeen(release); }}
       onDismissTavern={(release) => { saveDismissedTavern(release, browserStorage()); setTavernSeen(release); }}
     />)}
+    {notices.length === 0 ? <HomeOffer /> : null}
     <Hero status={status} version={version} work={work} go={go} onVersion={() => setSheet('version')}><Safety go={go} /></Hero>
     <div className="tiles">
       <Tile icon={MonitorSmartphone} title={t('homeview.tileAccess')} value={ways.join(', ') || t('homeview.accessOff')} onPress={() => go('access')} />

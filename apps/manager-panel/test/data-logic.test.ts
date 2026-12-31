@@ -27,7 +27,6 @@ import {
   newestCreatedBackup,
   selectCloudMeter,
   selectCloudStatus,
-  selectCloudStorageNote,
   selectUsageBars,
   transferPercent,
 } from '../src/app/data-logic.js';
@@ -195,7 +194,6 @@ test('isCloudLinked keeps reconnect_required destinations linked so the reconnec
   assert.equal(cloudPlaceName(makeConfig({ mode: 'cloudflare' }), vi), 'Cloudflare');
   assert.equal(cloudPlaceName(makeConfig({ mode: 'keys', bucket: 'my-bucket' }), vi), 'my-bucket');
 });
-
 test('transferPercent computes percentage from transfer bytes, finishing flag, or job progress', () => {
   assert.equal(transferPercent(null, null), null);
   assert.equal(transferPercent(null, 42.6), 43);
@@ -226,15 +224,6 @@ test('transferPercent computes percentage from transfer bytes, finishing flag, o
     totalItems: 4,
     finishing: true,
   }, null), 100);
-});
-
-test('selectCloudStorageNote reports remaining space for Google Drive and Cloudflare/S3', () => {
-  assert.equal(selectCloudStorageNote(makeConfig(), 'vi', vi), 'Còn 12,0 GB / 15,0 GB');
-  assert.equal(selectCloudStorageNote(makeConfig(), 'en', en), '12.0 GB free of 15.0 GB');
-  assert.equal(
-    selectCloudStorageNote(makeConfig({ mode: 'cloudflare' }), 'vi', vi),
-    'Còn 6,2 GB / 8,0 GB',
-  );
 });
 
 test('selectCloudStatus picks expired, incomplete with file list, failing, off, saved, and idle states', () => {

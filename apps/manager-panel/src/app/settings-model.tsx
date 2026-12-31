@@ -17,11 +17,9 @@ import {
 } from '../../../../packages/contracts/src/index.js';
 import type { MessageKey } from '../i18n.js';
 import type { ProxyProblem } from '../proxy-address.js';
-import type { PushSupport } from '../push.js';
 import { shownHostAddress } from './access-model.js';
 import { Refusal } from './manager.js';
 
-export type ReplyNotificationMode = 'android' | 'push' | 'blocked' | 'hidden';
 
 export const LOWEST_PORT = 1024;
 export const HIGHEST_PORT = 65535;
@@ -71,11 +69,6 @@ export function configFileName(path: string | null | undefined): string {
   return path.split(/[\\/]/u).at(-1) || 'config.yaml';
 }
 
-/** Show memory saver automatically when the server turned it on or gave a reason for it. */
-export function shouldShowSaver(saver: SaverState | null): boolean {
-  return saver !== null && (saver.enabled || saver.reason !== null);
-}
-
 /** Extra explanation for why RAM saver is active or locked. */
 export function saverReasonKey(saver: SaverState): MessageKey | null {
   if (saver.source === 'environment') return 'machineview.saverFromEnv';
@@ -113,14 +106,6 @@ export function shouldShowCloudflareDisconnect(
   const connected = Boolean((cf && cf.state !== 'disconnected') || tunnel.proxyUrl || managerTunnel.proxyUrl);
   const usedForBackups = r2Config.mode === 'cloudflare' && r2Config.configured;
   return connected && !usedForBackups;
-}
-
-/** Decide how reply notifications should be presented on this device. */
-export function replyNotificationMode(hasAppBridge: boolean, support: PushSupport): ReplyNotificationMode {
-  if (hasAppBridge) return 'android';
-  if (support === 'ready') return 'push';
-  if (support === 'blocked') return 'blocked';
-  return 'hidden';
 }
 
 /** Whether opening remote STM was refused because no manager password exists yet. */

@@ -200,7 +200,10 @@
     "retry": "Chạy lại",
     "noErrors": "Không có lỗi",
     "oneError": "1 lỗi",
-    "manyErrors": "{count} lỗi"
+    "manyErrors": "{count} lỗi",
+    "offerPush": "Bật thông báo đẩy?",
+    "offerBubbles": "Bật bong bóng chat?",
+    "offerDone": "Đã bật thông báo đẩy"
   },
   "version": {
     "title": "Phiên bản SillyTavern",
@@ -638,10 +641,6 @@
     "yamlDiscardBody": "Những sửa đổi trong tệp này chưa được lưu.",
     "yamlDiscardAct": "Bỏ",
     "save": "Lưu",
-    "notifyReply": "Thông báo đẩy",
-    "notifyBlocked": "Trình duyệt đang chặn thông báo.",
-    "bubblesBlocked": "Bong bóng chat đang tắt trong cài đặt Android.",
-    "openAndroidSettings": "Mở cài đặt",
     "language": "Ngôn ngữ",
     "password": "Mật khẩu STM",
     "change": "Đổi",
@@ -1442,11 +1441,8 @@
   },
   "notify": {
     "title": "Thông báo",
-    "open": "Thông báo",
     "empty": "Chưa có gì mới",
     "clear": "Xoá hết",
-    "push": "Thông báo trên thiết bị này",
-    "bubbles": "Bong bóng chat",
     "jobs": {
       "backup": "Sao lưu",
       "restore": "Khôi phục",

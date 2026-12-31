@@ -70,11 +70,6 @@ export function selectProcessHero(
   }
 }
 
-export interface RowSummary {
-  readonly value: string;
-  readonly tone: Tone;
-}
-
 /** The ways in from another device that are on right now, by name. */
 export function selectAccessWays(status: Pick<ConsoleStatus, 'security' | 'tunnel'>, t: Translate): readonly string[] {
   return [

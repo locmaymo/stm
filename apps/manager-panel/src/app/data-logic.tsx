@@ -105,32 +105,6 @@ export function transferPercent(transfer: R2Transfer | null, jobProgress: number
   return null;
 }
 
-/** Remaining space line for the Storage sheet. */
-export function selectCloudStorageNote(config: R2Config, locale: LocaleCode, t: Translate): string | null {
-  if (config.mode === 'google') {
-    const storage = config.google?.storage ?? null;
-    if (storage && storage.limitBytes !== null) {
-      const remaining = Math.max(0, storage.limitBytes - storage.usedBytes);
-      return t('dataview.spaceRemaining', {
-        free: formatSize(remaining, locale),
-        total: formatSize(storage.limitBytes, locale),
-      });
-    }
-    const used = storage?.backupBytes ?? config.usage.storageBytes;
-    return used > 0 ? t('dataview.spaceUsed', { used: formatSize(used, locale) }) : null;
-  }
-  if (config.limits.maxStorageBytes > 0) {
-    const remaining = Math.max(0, config.limits.maxStorageBytes - config.usage.storageBytes);
-    return t('dataview.spaceRemaining', {
-      free: formatSize(remaining, locale),
-      total: formatSize(config.limits.maxStorageBytes, locale),
-    });
-  }
-  return config.usage.storageBytes > 0
-    ? t('dataview.spaceUsed', { used: formatSize(config.usage.storageBytes, locale) })
-    : null;
-}
-
 export type CloudStatusView =
   | { readonly kind: 'expired'; readonly text: string; readonly provider: CloudProvider | null }
   | { readonly kind: 'incomplete'; readonly text: string; readonly missing: MissingFilesView }

@@ -11,8 +11,8 @@ import {
 import {
   activeVersionLabel, cleanVersionLabel, configFileName, isPasswordRequiredError,
   isResetConfirmationReady, keepOnlineIntervals, matchesTuneQuery, proxyProblemKey,
-  replyNotificationMode, saverReasonKey, shouldShowCloudflareDisconnect,
-  shouldShowKeepOnline, shouldShowSaver, sillyTavernUpdate, validateSillyTavernPort,
+  saverReasonKey, shouldShowCloudflareDisconnect,
+  shouldShowKeepOnline, sillyTavernUpdate, validateSillyTavernPort,
 } from '../src/app/settings-model.js';
 
 function makeInstall(overrides: Partial<Installation> = {}): Installation {
@@ -90,9 +90,6 @@ test('configFileName and saver helpers map paths and reasons cleanly', () => {
     diskBytes: 50_000_000_000,
     diskThresholdBytes: 2_000_000_000,
   };
-  assert.equal(shouldShowSaver(null), false);
-  assert.equal(shouldShowSaver(baseSaver), false);
-  assert.equal(shouldShowSaver({ ...baseSaver, enabled: true }), true);
   assert.equal(saverReasonKey({ ...baseSaver, source: 'environment' }), 'machineview.saverFromEnv');
   assert.equal(saverReasonKey({ ...baseSaver, reason: 'inMemory' }), 'machineview.saverInMemory');
   assert.equal(saverReasonKey({ ...baseSaver, reason: 'lowDisk' }), 'machineview.saverLowDisk');
@@ -137,10 +134,6 @@ test('Cloudflare disconnect shows only when connected for fixed links and not ba
 });
 
 test('notification mode, password error detection, proxy error keys, and reset words behave as expected', () => {
-  assert.equal(replyNotificationMode(true, 'unsupported'), 'android');
-  assert.equal(replyNotificationMode(false, 'ready'), 'push');
-  assert.equal(replyNotificationMode(false, 'blocked'), 'blocked');
-  assert.equal(replyNotificationMode(false, 'needs-https'), 'hidden');
 
   assert.equal(isPasswordRequiredError(new Refusal('msg', 'password_required', 409, null)), true);
   assert.equal(isPasswordRequiredError(new Refusal('msg', 'manager_password_required', 409, null)), true);

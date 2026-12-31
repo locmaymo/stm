@@ -141,11 +141,6 @@ export function stopButtonDelayMs(createdAt: string | null | undefined, now: num
   return Math.max(0, thresholdMs - Math.max(0, now - started));
 }
 
-/** Whether the first install has reached a running SillyTavern and should open chat. */
-export function shouldOpenChatAfterInstall(sawInstall: boolean, alreadyOpened: boolean, processStatus: ProcessStatus | undefined): boolean {
-  return sawInstall && !alreadyOpened && processStatus === 'running';
-}
-
 export type BackupOffer =
   | { readonly kind: 'loading' }
   | { readonly kind: 'connected'; readonly mode: R2ConnectionMode; readonly account: string | null }

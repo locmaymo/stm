@@ -15,7 +15,6 @@ import {
   resolveInstallPhase,
   resolveInstallStages,
   resolveTavernRun,
-  shouldOpenChatAfterInstall,
   stopButtonDelayMs,
 } from '../src/app/welcome-install.js';
 import {
@@ -165,7 +164,6 @@ test('resolveTavernRun keeps the picture honest about actual setup and process s
   assert.equal(resolveTavernRun('done', 'starting', 'starting'), 'starting');
   assert.equal(resolveTavernRun('done', 'starting', 'stopped'), 'stopped');
 });
-
 test('stopButtonDelayMs counts elapsed time from job start and clamps to zero', () => {
   const start = Date.parse('2026-12-30T10:00:00.000Z');
   assert.equal(stopButtonDelayMs('2026-12-30T10:00:00.000Z', start), INSTALL_STOP_DELAY_MS);
@@ -173,14 +171,6 @@ test('stopButtonDelayMs counts elapsed time from job start and clamps to zero', 
   assert.equal(stopButtonDelayMs('2026-12-30T10:00:00.000Z', start + INSTALL_STOP_DELAY_MS + 5000), 0);
   assert.equal(stopButtonDelayMs(null, start), INSTALL_STOP_DELAY_MS);
   assert.equal(stopButtonDelayMs('not-a-date', start), INSTALL_STOP_DELAY_MS);
-});
-
-test('shouldOpenChatAfterInstall opens chat exactly once when an observed install reaches running', () => {
-  assert.equal(shouldOpenChatAfterInstall(false, false, 'running'), false);
-  assert.equal(shouldOpenChatAfterInstall(true, false, 'starting'), false);
-  assert.equal(shouldOpenChatAfterInstall(true, false, 'stopped'), false);
-  assert.equal(shouldOpenChatAfterInstall(true, false, 'running'), true);
-  assert.equal(shouldOpenChatAfterInstall(true, true, 'running'), false);
 });
 
 test('resolveBackupOffer avoids flashing invite while loading and reflects already-connected storage', () => {

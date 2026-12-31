@@ -200,7 +200,10 @@
     "retry": "Start again",
     "noErrors": "No errors",
     "oneError": "1 error",
-    "manyErrors": "{count} errors"
+    "manyErrors": "{count} errors",
+    "offerPush": "Turn on push notifications?",
+    "offerBubbles": "Turn on chat bubbles?",
+    "offerDone": "Push notifications are on"
   },
   "version": {
     "title": "SillyTavern version",
@@ -638,10 +641,6 @@
     "yamlDiscardBody": "Your edits to this file have not been saved.",
     "yamlDiscardAct": "Discard",
     "save": "Save",
-    "notifyReply": "Push notifications",
-    "notifyBlocked": "Notifications are blocked in browser settings.",
-    "bubblesBlocked": "Chat bubbles are turned off in Android settings.",
-    "openAndroidSettings": "Open settings",
     "language": "Language",
     "password": "STM password",
     "change": "Change",
@@ -1442,11 +1441,8 @@
   },
   "notify": {
     "title": "Notifications",
-    "open": "Notifications",
     "empty": "Nothing new",
     "clear": "Clear",
-    "push": "Notifications on this device",
-    "bubbles": "Chat bubbles",
     "jobs": {
       "backup": "The backup",
       "restore": "The restore",

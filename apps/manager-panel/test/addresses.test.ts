@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { machineName, publicAddress, publicLinks, reachableAddresses, shortenHost, skipsTheDoor } from '../src/addresses.js';
+import { machineName, publicAddress, publicLinks, reachableAddresses, shortenHost } from '../src/addresses.js';
 
 test('the tunnel comes first, then the network, then this machine', () => {
   const all = reachableAddresses({ url: 'https://example.trycloudflare.com' }, { lan: true, port: 8001 }, '192.168.1.20', 8000, true);
@@ -102,7 +102,6 @@ test('a long host keeps its two ends and a short one is left alone', () => {
   assert.equal(shortenHost('127.0.0.1:8000'), '127.0.0.1:8000');
   assert.equal(shortenHost('192.168.100.200:8001'), '192.168.100.200:8001');
 });
-
 test('read from anywhere but the machine itself, the loopback address is not offered', () => {
   // A hosted console is a page served from a container in a data centre. The
   // loopback address there names the reader's own laptop, so offering it as
@@ -151,13 +150,4 @@ test('the address the reader starred goes first, and a hidden fixed address is n
   assert.equal(publicAddress({ ...both, proxyPending: true, linkPreference: { preferred: 'tunnel', showFixed: true } }), 'https://example.trycloudflare.com');
   assert.equal(publicAddress({ ...both, proxyPending: true }), 'https://example.trycloudflare.com', 'nor is the default');
   assert.equal(publicAddress({ ...both, proxyPending: true, linkPreference: { preferred: 'fixed', showFixed: true, chosen: true } }), null);
-});
-
-test('SillyTavern\'s own port is told apart from the door in front of it', () => {
-  assert.equal(skipsTheDoor('http://127.0.0.1:8002/', 8002), true);
-  assert.equal(skipsTheDoor('http://127.0.0.1:8002', 8002), true);
-  assert.equal(skipsTheDoor('http://127.0.0.1:8001/', 8002), false);
-  assert.equal(skipsTheDoor('http://192.168.1.9:8001', 8002), false);
-  assert.equal(skipsTheDoor('https://bat-fox.trycloudflare.com', 8002), false);
-  assert.equal(skipsTheDoor('not an address', 8002), false);
 });

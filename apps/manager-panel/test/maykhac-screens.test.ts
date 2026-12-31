@@ -7,8 +7,8 @@ import { resolvePublicLinks, shownHostAddress, tailscaleView, wifiAddress } from
 import { Refusal } from '../src/app/manager.js';
 import {
   activeVersionLabel, configFileName, isPasswordRequiredError, proxyProblemKey,
-  replyNotificationMode, saverReasonKey, shouldShowCloudflareDisconnect,
-  shouldShowKeepOnline, shouldShowSaver,
+  saverReasonKey, shouldShowCloudflareDisconnect,
+  shouldShowKeepOnline,
 } from '../src/app/settings-model.js';
 import {
   filterLogEntries, formatLogsForCopy, formatLogTime, isNearBottom, logSourceForTab,
@@ -98,7 +98,6 @@ test('access hostAddress hides loopback and LAN hosts and keeps public server or
   assert.equal(shownHostAddress('not a url'), null);
   assert.equal(shownHostAddress('https://app.hosted.example'), 'https://app.hosted.example');
 });
-
 test('access Tailscale view separates enabled-but-not-ready from ready with url', () => {
   assert.deepEqual(tailscaleView(undefined), { enabled: false, ready: false, url: null });
   assert.deepEqual(
@@ -148,11 +147,6 @@ test('access public links resolves opening, error, temporary, fixed, and hidden 
 });
 
 test('settings saver visibility only triggers when enabled or reasoned', () => {
-  assert.equal(shouldShowSaver(null), false);
-  assert.equal(shouldShowSaver(BASE_SAVER), false);
-  assert.equal(shouldShowSaver({ ...BASE_SAVER, enabled: true }), true);
-  assert.equal(shouldShowSaver({ ...BASE_SAVER, reason: 'inMemory' }), true);
-  assert.equal(shouldShowSaver({ ...BASE_SAVER, reason: 'lowDisk' }), true);
 
   assert.equal(saverReasonKey({ ...BASE_SAVER, source: 'environment' }), 'machineview.saverFromEnv');
   assert.equal(saverReasonKey({ ...BASE_SAVER, reason: 'inMemory' }), 'machineview.saverInMemory');
@@ -192,13 +186,6 @@ test('settings Cloudflare disconnect appears only when connected for fixed links
 });
 
 test('settings notification mode, password-required detection, and helpers', () => {
-  assert.equal(replyNotificationMode(true, 'app'), 'android');
-  assert.equal(replyNotificationMode(false, 'app'), 'hidden');
-  assert.equal(replyNotificationMode(false, 'unsupported'), 'hidden');
-  assert.equal(replyNotificationMode(false, 'needs-https'), 'hidden');
-  assert.equal(replyNotificationMode(false, 'needs-home-screen'), 'hidden');
-  assert.equal(replyNotificationMode(false, 'blocked'), 'blocked');
-  assert.equal(replyNotificationMode(false, 'ready'), 'push');
 
   assert.equal(isPasswordRequiredError(new Refusal('Need password', 'password_required', 409, null)), true);
   assert.equal(isPasswordRequiredError(new Refusal('Need password', 'manager_password_required', 409, null)), true);

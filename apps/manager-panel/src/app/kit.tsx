@@ -94,15 +94,6 @@ export function SwitchRow({ on, onChange, disabled, ...row }: { t: Translate; la
   return <Row {...row} end={<Switch label={row.label} on={on} onChange={onChange} {...(disabled ? { disabled } : {})} />} />;
 }
 
-/** A line that goes somewhere. `value` is what it is set to now. */
-export function LinkRow({ label, note, tone, value, danger, chevron = true, onPress, disabled }: { label: string; note?: ReactNode; tone?: Tone; value?: ReactNode; danger?: boolean; chevron?: boolean; onPress: () => void; disabled?: boolean }) {
-  return <button type="button" className={`row${note ? ' row-tall' : ''}`} onClick={onPress} disabled={disabled}>
-    <span className="grow"><b className={danger ? 'tone-bad' : undefined}>{label}</b>{note ? <><br /><span className={`sm tone-${tone ?? 'mu'}`}>{note}</span></> : null}</span>
-    {value ? <span className="mu">{value}</span> : null}
-    {chevron ? <span className="mu"><Icon name="next" size={18} /></span> : null}
-  </button>;
-}
-
 export interface Option { readonly id: string; readonly label: string; readonly note?: string; readonly on?: boolean; readonly disabled?: boolean; readonly onPick: () => void }
 
 export function Options({ items }: { items: readonly Option[] }) {
