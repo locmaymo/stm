@@ -3,8 +3,10 @@
  * SillyTavern from another device.
  */
 import { useId, useState, type FormEvent, type InputHTMLAttributes } from 'react';
+import { Eye, EyeOff } from 'lucide-react';
 import { Button, Field, Sheet, useTalk } from './kit.js';
 import { Refusal, useManager, useResource } from './manager.js';
+import { Badge } from './parts.js';
 
 export const MIN_MANAGER_PASSWORD = 6;
 export const MAX_MANAGER_PASSWORD = 256;
@@ -111,27 +113,11 @@ export function PasswordField({ label, revealLabel, hideLabel, error, ...input }
         aria-pressed={visible}
         onClick={() => setVisible((shown) => !shown)}
       >
-        <EyeIcon open={visible} />
+        {visible ? <EyeOff size={20} aria-hidden="true" /> : <Eye size={20} aria-hidden="true" />}
       </button>
     </span>
     {error ? <span id={errorId} className="sm tone-bad" role="alert">{error}</span> : null}
   </label>;
-}
-
-function EyeIcon({ open }: { open: boolean }) {
-  return <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    {open
-      ? <>
-        <path d="M10.7 5.1A10.7 10.7 0 0 1 12 5c6 0 10 7 10 7a17.6 17.6 0 0 1-2.2 3.2" />
-        <path d="M6.6 6.6A17.7 17.7 0 0 0 2 12s4 7 10 7a10.4 10.4 0 0 0 5.4-1.6" />
-        <path d="M14.1 14.1a3 3 0 0 1-4.2-4.2" />
-        <path d="M3 3l18 18" />
-      </>
-      : <>
-        <path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7Z" />
-        <circle cx="12" cy="12" r="3" />
-      </>}
-  </svg>;
 }
 
 /** Setting the password that opens STM from other machines, or changing it. */
@@ -207,7 +193,10 @@ export function PasswordSheet({ onClose, onSaved }: { onClose: () => void; onSav
   };
 
   return <Sheet t={t} title={hasPassword ? t('password.changeTitle') : t('password.setTitle')} onClose={onClose}>
-    {!hasPassword ? <p className="mu">{t('password.why')}</p> : null}
+    <div className="con-sheet-brand">
+      <Badge icon="stm" />
+      <p className="sm mu grow">{hasPassword ? t('password.stmBrandNote') : t('password.why')}</p>
+    </div>
     <form className="stack" onSubmit={(event) => { void submit(event); }}>
       {needsCurrent ? (
         <PasswordField
@@ -242,7 +231,17 @@ export function PasswordSheet({ onClose, onSaved }: { onClose: () => void; onSav
 }
 
 /** The PIN that opens SillyTavern from other machines. */
-export function PinSheet({ onClose, onSaved }: { onClose: () => void; onSaved?: () => void }) {
+export function PinSheet({
+  onClose,
+  onSaved,
+  title,
+  submitLabel,
+}: {
+  onClose: () => void;
+  onSaved?: () => void;
+  title?: string;
+  submitLabel?: string;
+}) {
   const { t, call, refresh } = useManager();
   const { say } = useTalk();
   const [pin, setPin] = useState('');
@@ -277,12 +276,16 @@ export function PinSheet({ onClose, onSaved }: { onClose: () => void; onSaved?: 
     }
   };
 
-  return <Sheet t={t} title={t('password.pinTitle')} onClose={onClose}>
-    <p className="mu">{t('password.pinNote')}</p>
+  return <Sheet t={t} title={title ?? t('password.pinTitle')} onClose={onClose}>
+    <div className="con-sheet-brand">
+      <Badge icon="sillytavern" />
+      <p className="sm mu grow">{t('password.pinNote')}</p>
+    </div>
     <form className="stack" onSubmit={(event) => { void submit(event); }}>
       <Field
         label={t('password.pinLabel')}
         pin
+        placeholder="482915"
         value={pin}
         error={error}
         disabled={busy}
@@ -291,7 +294,9 @@ export function PinSheet({ onClose, onSaved }: { onClose: () => void; onSaved?: 
           setError(null);
         }}
       />
-      <Button type="submit" tone="go" full disabled={busy || pin.length === 0}>{t('password.save')}</Button>
+      <Button type="submit" tone="go" full disabled={busy || pin.length === 0}>
+        {submitLabel ?? t('password.save')}
+      </Button>
       <Button
         tone="text"
         full

@@ -1,1 +1,65 @@
-/* The pages for other devices and the log. */
+/* Styles for Use on another device (Access), Logs, and Password/PIN sheets. Every selector is scoped under .stm. */
+
+/* Access screen: big QR card, address bar, sub-panels, and step lists. */
+.stm .con-qr-card { padding: 20px 18px; display: flex; flex-direction: column; align-items: center; gap: 14px; text-align: center; }
+.stm .con-qr-pick { width: 100%; max-width: 320px; }
+.stm .con-qr-box { background: #fff; border-radius: 20px; padding: 16px; border: 1px solid var(--border); display: inline-flex; max-width: 100%; }
+.stm .con-qr-box svg { max-width: 100%; height: auto; }
+.stm .con-addr { width: 100%; display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 14px; border-radius: 14px; background: var(--muted); text-align: left; }
+.stm .con-addr-text { flex: 1; min-width: 0; font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--primary); text-decoration: none; }
+.stm .con-addr-text:hover { text-decoration: underline; }
+.stm .con-foot { border-top: 1px solid var(--border); }
+.stm .con-sub { padding: 0 16px 14px; display: flex; flex-direction: column; gap: 10px; }
+.stm .con-sub-sep { position: relative; border-top: 1px solid var(--border); display: flex; flex-direction: column; }
+.stm .con-sub-head { position: relative; padding: 12px 16px; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 52px; }
+.stm .con-inline-tag { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.stm .con-link-block { display: flex; flex-direction: column; gap: 4px; }
+.stm .con-link-head { position: relative; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 0 16px; min-height: 36px; }
+.stm .con-link-label { font-size: 13px; font-weight: 600; color: var(--muted-foreground); }
+.stm .con-link-actions { display: inline-flex; align-items: center; gap: 4px; }
+.stm .con-steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted-foreground); }
+.stm .con-step-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.stm .con-link-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; text-decoration: none; }
+
+/* Password / PIN sheet brand header. */
+.stm .con-sheet-brand { display: flex; align-items: center; gap: 12px; }
+
+/* Logs screen and reusable LogLines panel. */
+.stm .con-log-stack { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.stm .con-log-search { position: relative; display: flex; align-items: center; }
+.stm .con-log-search input { width: 100%; height: 46px; padding: 0 42px 0 40px; border-radius: 14px; border: 1px solid var(--border); background: var(--card); }
+.stm .con-log-search-ico { position: absolute; left: 13px; color: var(--muted-foreground); pointer-events: none; }
+.stm .con-log-search-clear { position: absolute; right: 4px; width: 38px; height: 38px; display: grid; place-items: center; border-radius: 10px; color: var(--muted-foreground); }
+.stm .con-log-search-clear:hover { background: var(--muted); }
+.stm .con-log-choice .choice { display: flex; }
+.stm .con-log-choice .choice button { flex: 1 1 auto; min-width: 0; padding: 0 10px; }
+.stm .con-log-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.stm .con-log-live { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 500; color: var(--muted-foreground); }
+.stm .con-log-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted-foreground); flex: none; }
+.stm .con-log-dot[data-on=true] { background: var(--success); }
+.stm .con-log-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.stm .con-log-wrap { position: relative; min-width: 0; }
+.stm .con-log-box { max-height: 54dvh; overflow: auto; padding: 6px 0; font-family: Consolas, "SFMono-Regular", ui-monospace, monospace; font-size: 12.5px; line-height: 1.48; }
+.stm .con-log-box[data-compact=true] { max-height: 46dvh; font-size: 12px; }
+.stm .con-log-page .con-log-box { max-height: max(300px, calc(100dvh - 380px)); }
+.stm .con-log-older { padding: 4px 12px 6px; text-align: center; font-family: inherit; }
+.stm .con-log-line { display: flex; align-items: baseline; gap: 8px; padding: 6px 12px; }
+.stm .con-log-line + .con-log-line { border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
+.stm .con-log-line[data-level=error] { color: var(--destructive); background: color-mix(in srgb, var(--destructive) 11%, transparent); font-weight: 500; }
+.stm .con-log-line[data-level=warn] { background: color-mix(in srgb, var(--amber) 10%, transparent); }
+.stm .con-log-time { flex: none; color: var(--muted-foreground); font-size: 11.5px; }
+.stm .con-log-line[data-level=error] .con-log-time { color: var(--destructive); }
+.stm .con-log-src { flex: none; align-self: flex-start; }
+.stm .con-log-src .logo[data-brand=sillytavern] { background: #1d1413; border-radius: 5px; padding: 1px; }
+.stm .con-log-msg { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.stm .con-log-empty { padding: 24px 16px; text-align: center; font-family: inherit; }
+.stm .con-log-jump { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 14px; border-radius: 99px; background: var(--foreground); color: var(--background); font-size: 13px; font-weight: 600; box-shadow: 0 8px 24px rgb(0 0 0 / .28); white-space: nowrap; }
+.stm .con-log-jump-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--primary); flex: none; }
+
+@media (max-width: 420px) {
+  .stm .con-log-choice .choice button { font-size: 13px; padding: 0 6px; }
+}
+
+@media (max-width: 859px) {
+  .stm .con-log-page .con-log-box { max-height: 64dvh; }
+}
