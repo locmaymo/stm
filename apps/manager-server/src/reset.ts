@@ -52,6 +52,25 @@ function erasable(path: string): boolean {
 }
 
 /**
+ * Remove a directory whole, starting over when something was written into it on the way.
+ *
+ * The manager's log goes on writing through a reset, and Windows lets go of a
+ * file a moment after the program that held it. `maxRetries` is not enough: it
+ * tries the last step again without looking for the files that arrived since.
+ */
+async function removeWhole(path: string): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await rm(path, { recursive: true, force: true });
+      return;
+    } catch (error: unknown) {
+      if (attempt === 20 || !['ENOTEMPTY', 'EBUSY', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+      await new Promise((done) => setTimeout(done, 50));
+    }
+  }
+}
+
+/**
  * Empty the manager's data directory, and leave it ready to be filled again.
  *
  * Each directory is removed whole and made again empty, rather than walked and
@@ -82,7 +101,7 @@ export async function eraseManagerData(paths: PlatformPaths, logger: LogSink): P
       continue;
     }
     try {
-      await rm(absolute, { recursive: true, force: true });
+      await removeWhole(absolute);
       await mkdir(absolute, { recursive: true });
       removed.push(absolute);
     } catch (error: unknown) {

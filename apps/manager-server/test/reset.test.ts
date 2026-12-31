@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, parse } from 'node:path';
 import { getPlatformPaths } from '../../../packages/platform/src/index.js';
@@ -59,6 +59,28 @@ test('the same directory named twice is emptied once', async () => {
 
   assert.equal(report.removed.length, RESET_DIRECTORIES.length - 1);
   assert.equal(new Set(report.removed).size, report.removed.length);
+});
+
+test('a log line written while the reset runs does not leave the logs behind', async () => {
+  const paths = await createPaths();
+  let writing = true;
+  let lines = 0;
+  // What the manager's own log does: it goes on writing while its folder is removed.
+  const writer = (async () => {
+    for (; writing; lines += 1) {
+      await appendFile(join(paths.logs, `manager-${lines % 40}.log`), 'a line').catch(() => undefined);
+      await new Promise((done) => setTimeout(done, 1));
+    }
+  })();
+  try {
+    for (let round = 0; round < 10; round += 1) {
+      await fill(paths);
+      assert.deepEqual((await eraseManagerData(paths, () => undefined)).failures, []);
+    }
+  } finally {
+    writing = false;
+    await writer;
+  }
 });
 
 test('the state store reads the disk again after the file under it is erased', async () => {
