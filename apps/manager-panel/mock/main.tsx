@@ -47,7 +47,7 @@ function Demo() {
   const world = useWorld();
   const [open, setOpen] = useState(false);
   const pick = (run: () => void) => () => { setOpen(false); run(); };
-  return <div className="demo">
+  return <div className="demo" data-over={world.place.welcome || undefined}>
     {open ? <div className="card demo-list">
       <button type="button" onClick={pick(() => world.welcome())}>Người mới, chưa cài gì</button>
       <button type="button" onClick={pick(() => { world.go('home'); world.set({ run: 'running', version: '1.20.1', progress: null, store: 'drive', autoBackup: true }); })}>Đang chạy bình thường</button>
@@ -55,7 +55,7 @@ function Demo() {
       <button type="button" onClick={pick(() => { world.go('home'); world.set({ store: null, copies: world.copies.map((copy) => ({ ...copy, cloud: false, here: true })) }); })}>Chưa nối kho lưu trữ</button>
       <button type="button" onClick={pick(() => world.set({ dark: !world.dark }))}>{world.dark ? 'Giao diện sáng' : 'Giao diện tối'}</button>
     </div> : null}
-    <button type="button" aria-expanded={open} onClick={() => setOpen((now) => !now)}>Xem thử tình huống</button>
+    <button type="button" aria-expanded={open} onClick={() => setOpen((now) => !now)}>Bản xem thử, đổi tình huống</button>
   </div>;
 }
 
@@ -69,8 +69,8 @@ function App() {
       {TABS.map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-current={place.tab === id ? 'page' : undefined} onClick={() => go(id)}><Icon size={22} aria-hidden="true" />{label}</button>)}
       <span className="nav-foot sm mu">Phiên bản {__STM_VERSION__}</span>
     </nav>
-    <main className="screen"><Screen /></main>
-    {place.tavern ? <Inside /> : <Demo />}
+    <main className="screen"><Demo /><Screen /></main>
+    {place.tavern ? <Inside /> : null}
   </div>;
 }
 

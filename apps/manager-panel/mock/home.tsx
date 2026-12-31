@@ -26,7 +26,7 @@ function Hero({ onVersion }: { onVersion: () => void }) {
     {progress !== null ? <div className="hero-work" role="status">
       <div className="line"><b className="grow">Đang chuẩn bị bản mới</b><span className="mu nums">{progress}%</span></div>
       <Bar percent={progress} />
-      <span className="sm mu">Bạn cứ chat tiếp. Lúc đổi bản chỉ dừng vài giây.</span>
+      <span className="sm mu">{up ? 'Bạn cứ chat tiếp. Lúc đổi bản chỉ dừng vài giây.' : 'Xong thì bản mới tự chạy.'}</span>
     </div> : null}
     <div className="hero-acts">
       {up ? <Button tone="go" size="big" grow onClick={openTavern}>Mở SillyTavern</Button> : <Button tone="go" size="big" grow disabled={busy} onClick={start}><Play size={20} fill="currentColor" aria-hidden="true" />{busy ? 'Chờ một chút' : 'Chạy SillyTavern'}</Button>}
