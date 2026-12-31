@@ -4,9 +4,11 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { Duplex } from 'node:stream';
-import { logEvent, logLineText, type AccessGatewayState, type LogSink, type TailscaleAccess } from '../../../packages/contracts/src/index.js';
+import { logEvent, logLineText, type AccessGatewayState, type Job, type LogPage, type LogSink, type TailscaleAccess } from '../../../packages/contracts/src/index.js';
+import { windowJob, windowLogs, windowPage, type WindowLocale } from './gateway-window.js';
 import { GenerationHold, isGenerationRequest } from './generation-hold.js';
 import { DOWN_HEADER, INSTANCE_PATH, NOTIFY_PREFIX, NOTIFY_SCRIPT, NOTIFY_SCRIPT_PATH, NOTIFY_WORKER, NOTIFY_WORKER_PATH, PAGE_INSTANCE_HEADER, STALE_HEADER, withNotifyScript, type GatewayReplies } from './gateway-notify.js';
+import { PROMPTS_SCRIPT, PROMPTS_SCRIPT_ETAG, PROMPTS_SCRIPT_PATH, withPromptsScript } from './gateway-prompts.js';
 import { isPageState, parseReplyReport } from './replies.js';
 import { validSubscription } from './web-push.js';
 import { verifyPassword } from './password.js';
@@ -19,12 +21,15 @@ const LOGIN_COOKIE_NAME = 'stm_login';
 export { ACCESS_GATEWAY_PORT } from './ports.js';
 const LOGIN_PATH = '/__stm/login';
 const LOGOUT_PATH = '/__stm/logout';
+/** SillyTavern with the manager's tools over it; see gateway-window.ts. */
+export const WINDOW_PATH = '/__stm/window';
+const TOOLS_PREFIX = '/__stm/tools/';
 /**
- * What an internal script request has to carry.
+ * What a tools request has to carry.
  *
  * A header a form cannot set and a cross-site script cannot send without a
- * preflight this door never answers, so only a script on this origin can act
- * with somebody's session cookie.
+ * preflight this door never answers, so only the window's own script - on
+ * this origin - can start a backup with somebody's session cookie.
  */
 const TOOLS_HEADER = 'x-stm-tools';
 /**
@@ -140,6 +145,19 @@ const TEXT: Readonly<Record<'en' | 'vi', GatewayText>> = {
   },
 };
 
+/**
+ * What the tools window may ask the manager for.
+ *
+ * Whoever holds the PIN can already read every chat SillyTavern keeps, so
+ * starting a backup of that same data, or reading the manager's log, asks
+ * nothing of them that the door had not already given.
+ */
+export interface GatewayTools {
+  backup(target: 'local' | 'cloud'): Promise<{ readonly jobId: string } | { readonly unchanged: true } | { readonly error: { readonly status: number; readonly code: string; readonly message: string } }>;
+  job(id: string): Job | null;
+  logs(after: number): LogPage;
+}
+
 export interface AccessGatewayOptions {
   readonly logger?: LogSink;
   /** Where SillyTavern's own logo is on disk, if there is an installation. */
@@ -168,8 +186,12 @@ export interface AccessGatewayOptions {
    * `SAMEORIGIN` also permits any other page this gateway itself serves.
    */
   readonly frameAncestors?: readonly string[];
+  /** Backups and the log, for the tools window. Without them it has none of those. */
+  readonly tools?: GatewayTools;
   /** Reply notifications; see gateway-notify.ts. Without them SillyTavern's pages are passed through untouched. */
   readonly replies?: GatewayReplies;
+  /** The helper over SillyTavern's list of prompts; see gateway-prompts.ts. */
+  readonly promptTools?: boolean;
   /**
    * Whether "for all users" means the only user there is, for this request
    * about an extension; see `meansOwnFolder` in shared-extensions.ts. The name
@@ -228,7 +250,9 @@ export class AccessGateway {
   private readonly sseKeepAliveMs: number;
   private readonly brandLogo: (() => Promise<string | null>) | null;
   private readonly framePolicy: string;
+  private readonly tools: GatewayTools | null;
   private readonly replies: GatewayReplies | null;
+  private readonly promptTools: boolean;
   private readonly ownExtension: AccessGatewayOptions['ownExtension'];
   private readonly instance: () => { readonly id: string; readonly ready: boolean } | null;
   private readonly whyDown: () => Promise<GatewayDown>;
@@ -295,7 +319,9 @@ export class AccessGateway {
     this.sessionTtlMs = options.sessionTtlMs ?? SESSION_TTL_MS;
     this.sseKeepAliveMs = options.sseKeepAliveMs ?? SSE_KEEP_ALIVE_MS;
     this.brandLogo = options.brandLogo ?? null;
+    this.tools = options.tools ?? null;
     this.replies = options.replies ?? null;
+    this.promptTools = options.promptTools ?? false;
     this.ownExtension = options.ownExtension;
     this.instance = options.instance ?? (() => null);
     this.whyDown = options.whyDown ?? (() => Promise.resolve({ state: 'starting' }));
@@ -553,7 +579,10 @@ export class AccessGateway {
     if (session) {
       if (pathname === LOGIN_PATH) { redirect(response, '/'); return; }
       this.attachRenewedCookie(request, response, session);
+      if (pathname === WINDOW_PATH) { this.sendWindow(request, response); return; }
+      if (pathname.startsWith(TOOLS_PREFIX)) { void this.handleTools(request, response, pathname); return; }
       if (this.replies && (pathname === NOTIFY_SCRIPT_PATH || pathname === NOTIFY_WORKER_PATH || pathname.startsWith(NOTIFY_PREFIX))) { void this.handleNotify(request, response, pathname, this.replies); return; }
+      if (this.promptTools && pathname === PROMPTS_SCRIPT_PATH) { this.sendPromptsScript(request, response); return; }
       if (pathname === INSTANCE_PATH) { void this.sendInstance(request, response, text); return; }
       if (this.staleWrite(request)) {
         response.writeHead(409, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', [STALE_HEADER]: '1' });
@@ -741,7 +770,7 @@ export class AccessGateway {
     // A page opened in the browser gets scripts of this door's, so it is asked for
     // whole and unzipped: there is nothing to add to a compressed one, and an
     // answer that it has not changed would keep a copy without the script.
-    const page = this.replies !== null && method === 'GET' && opensDocument(request);
+    const page = (this.replies !== null || this.promptTools) && method === 'GET' && opensDocument(request);
     const headers = forwardedHeaders(request);
     if (body !== null) headers['content-length'] = String(Buffer.byteLength(body));
     if (page) for (const name of ['accept-encoding', 'if-none-match', 'if-modified-since']) delete headers[name];
@@ -930,7 +959,8 @@ export class AccessGateway {
   }
 
   /**
-   * SillyTavern's page with this door's reply notification script in it.
+   * SillyTavern's page with this door's scripts in it: the one for reply
+   * notifications and the prompt helper, whichever of them it has.
    *
    * The page is a hundred-odd kilobytes and is read whole before it is sent,
    * which it can be: nothing in it streams. One that is not a whole document,
@@ -956,6 +986,7 @@ export class AccessGateway {
       const html = original.toString('utf8');
       let changed = html;
       if (this.replies) changed = withNotifyScript(changed, this.instance()?.id ?? null) ?? changed;
+      if (this.promptTools) changed = withPromptsScript(changed) ?? changed;
       const body = changed === html ? original : Buffer.from(changed, 'utf8');
       for (const name of Object.keys(headers)) {
         if (['content-length', 'etag', 'last-modified'].includes(name.toLowerCase())) delete headers[name];
@@ -970,6 +1001,22 @@ export class AccessGateway {
     upstreamResponse.on('data', collect);
     upstreamResponse.on('end', finish);
     upstreamResponse.on('error', () => response.destroy());
+  }
+
+  /** The prompt helper's script. It asks nothing of the manager, so this is all there is of it here. */
+  private sendPromptsScript(request: IncomingMessage, response: ServerResponse): void {
+    if ((request.method ?? 'GET').toUpperCase() !== 'GET') { sendJson(response, 405, { error: { code: 'method_not_allowed', message: 'Only GET' } }); return; }
+    // Asked about with every page, sent again only after an update: it is too
+    // long to go through a tunnel to a phone each time.
+    if (request.headers['if-none-match'] === PROMPTS_SCRIPT_ETAG) { response.writeHead(304, { etag: PROMPTS_SCRIPT_ETAG, 'cache-control': 'private, no-cache' }); response.end(); return; }
+    response.writeHead(200, {
+      'content-type': 'text/javascript; charset=utf-8',
+      'content-length': Buffer.byteLength(PROMPTS_SCRIPT),
+      'cache-control': 'private, no-cache',
+      etag: PROMPTS_SCRIPT_ETAG,
+      'x-content-type-options': 'nosniff',
+    });
+    response.end(PROMPTS_SCRIPT);
   }
 
   /** The reply script, its service worker, and the requests the script makes. */
@@ -1241,6 +1288,56 @@ export class AccessGateway {
     response.end(bytes);
   }
 
+  private sendWindow(request: IncomingMessage, response: ServerResponse): void {
+    const nonce = randomBytes(16).toString('base64');
+    response.writeHead(200, {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+      'referrer-policy': 'no-referrer',
+      'x-content-type-options': 'nosniff',
+      'content-security-policy': `default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; connect-src 'self'; frame-src 'self'; form-action 'self'; ${this.framePolicy}`,
+    });
+    response.end(windowPage(localeOf(request), nonce));
+  }
+
+  /** The window's three requests: start a backup, follow it, read the log. */
+  private async handleTools(request: IncomingMessage, response: ServerResponse, pathname: string): Promise<void> {
+    const tools = this.tools;
+    if (!tools) { sendJson(response, 404, { error: { code: 'not_found', message: 'No tools here' } }); return; }
+    if (request.headers[TOOLS_HEADER] !== '1') { sendJson(response, 403, { error: { code: 'forbidden', message: 'Tools are only for the tools window' } }); return; }
+    const locale: WindowLocale = localeOf(request);
+    const method = (request.method ?? 'GET').toUpperCase();
+    const url = new URL(request.url ?? '/', 'http://gateway.invalid');
+    try {
+      if (pathname === `${TOOLS_PREFIX}backup` && method === 'POST') {
+        let target: 'local' | 'cloud' = 'local';
+        try {
+          const parsed: unknown = JSON.parse(await readBody(request, MAX_LOGIN_BODY_BYTES) || '{}');
+          if (typeof parsed === 'object' && parsed !== null && (parsed as Record<string, unknown>).target === 'cloud') target = 'cloud';
+        } catch { sendJson(response, 400, { error: { code: 'invalid_input', message: 'A JSON body is required' } }); return; }
+        const started = await tools.backup(target);
+        if ('error' in started) { sendJson(response, started.error.status, { error: { code: started.error.code, message: started.error.message } }); return; }
+        this.logger(logEvent('gateway.toolBackup', `[gateway] a backup (${target}) was started from SillyTavern's tools window`, { target }));
+        sendJson(response, 202, started);
+        return;
+      }
+      if (pathname === `${TOOLS_PREFIX}job` && method === 'GET') {
+        const job = tools.job(url.searchParams.get('id') ?? '');
+        if (!job) { sendJson(response, 404, { error: { code: 'job_not_found', message: 'No such job' } }); return; }
+        sendJson(response, 200, windowJob(job, locale));
+        return;
+      }
+      if (pathname === `${TOOLS_PREFIX}logs` && method === 'GET') {
+        const after = Number(url.searchParams.get('after') ?? 0);
+        sendJson(response, 200, windowLogs(tools.logs(Number.isSafeInteger(after) && after >= 0 ? after : 0), locale));
+        return;
+      }
+      sendJson(response, 404, { error: { code: 'not_found', message: 'No such tool' } });
+    } catch (error: unknown) {
+      sendJson(response, 500, { error: { code: 'tool_failed', message: error instanceof Error ? error.message : 'The tool failed' } });
+    }
+  }
+
   private cookie(request: IncomingMessage, token: string, maxAgeSeconds: number): string {
     return `${ACCESS_COOKIE_NAME}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secureConnection(request) ? '; Secure' : ''}`;
   }
@@ -1367,6 +1464,7 @@ function matchingToken(submitted: string | null, expected: string | undefined): 
 
 /** A redirect target that can only be a path on this same gateway. */
 function safeNext(value: string | null | undefined): string {
+  if (value === WINDOW_PATH) return value;
   if (!value || !value.startsWith('/') || value.startsWith('//') || value.startsWith('/__stm')) return '/';
   return value;
 }

@@ -41,6 +41,7 @@ import { ReleaseWatch } from './manager-release.js';
 import { APP_EVENT_PREFIX, APP_NOTIFICATION_PREFIX, NotificationCenter, NotificationRules, renderNotification, type NotificationLocale } from './notifications.js';
 import { ReplyNotifier } from './replies.js';
 import { validSubscription, WebPush } from './web-push.js';
+import { AnnouncementFeed, DEFAULT_ANNOUNCEMENTS_URL } from './announcements.js';
 import { OnlineKeeper } from './online.js';
 import { formatGibibytes, SaverMode } from './saver.js';
 import { capacityFor, checkFits, diskSpace, memoryGuard, roomBeside, roomCheck, roomForBesideInstall, type RestoreSource } from './headroom.js';
@@ -49,14 +50,17 @@ import { isLocalHostname, machineName } from '../../../packages/contracts/src/in
 import type { AccessLinkKind, AccessLinkPreference, AccessLinkTarget, ManagerSettingsOffer, OwnLinkState, ProcessState } from '../../../packages/contracts/src/index.js';
 import { instrumentationLoaderPath } from '../../../packages/instrumentation/src/index.js';
 import { ConfigError, ConfigStore } from '../../../packages/config/src/index.js';
+import { DEFAULT_TELEMETRY_ENDPOINT, DEFAULT_TELEMETRY_ENROLLMENT_ENDPOINT, TelemetryTransport } from '../../../packages/telemetry/src/index.js';
 import { LEGAL_META } from '../../../packages/legal/src/index.js';
 
 const MAX_JSON_BYTES = 128 * 1024;
-/** Named by the legal package, so what is reported is what is shown. */
+/** Both named by the legal package, so what is reported is what is shown. */
 const TERMS_VERSION = LEGAL_META.effective;
+const TELEMETRY_NOTICE_VERSION = LEGAL_META.effective;
 const COOKIE_NAME = 'stm_session';
 
 const NOTICE = {
+  telemetry: 'This free software collects limited usage metadata to support the project. It never sends API keys, prompts, chats, model responses, or request logs.',
   terms: 'By continuing, you acknowledge the terms and the disclaimer.',
   disclaimer: 'You are responsible for your SillyTavern data, credentials, providers, backups, and compliance with applicable service terms.',
 } as const;
@@ -133,6 +137,8 @@ const PROTECTED_PATHS = new Set([
   '/api/v1/startup',
   '/api/v1/saver',
   '/api/v1/status',
+  '/api/v1/notifications',
+  '/api/v1/notifications/read',
   '/api/v1/push',
   '/api/v1/push/subscriptions',
   '/api/v1/legal',
@@ -200,6 +206,7 @@ export interface ManagerServerOptions {
   readonly proxy?: ProxyWorkerManager | null;
   readonly metrics?: MetricsStore;
   readonly config?: ConfigStore;
+  readonly telemetry?: TelemetryTransport;
   /**
    * Where the published manager versions are read from.
    *
@@ -267,6 +274,7 @@ export interface ManagerServer {
   readonly r2: R2Manager;
   readonly metrics: MetricsStore;
   readonly config: ConfigStore;
+  readonly telemetry: TelemetryTransport;
   readonly releases: ReleaseWatch;
   readonly online: OnlineKeeper;
   readonly port: number;
@@ -514,13 +522,32 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
       return join(installation.runtimePath, 'public', 'img', 'logo.png');
     },
     logger: (line) => { jobs.append('manager', line); baseLogger(line); },
+    // The tools window over SillyTavern starts the same backups the console's
+    // buttons do; see gateway-window.ts. Called only once requests arrive, by
+    // which time everything named here exists.
+    tools: {
+      backup: async (target) => {
+        if (target === 'local') {
+          const started = await startLocalBackup({ profiles, backups, jobs }, { kind: 'scheduled' });
+          return 'error' in started ? started : 'unchanged' in started ? { unchanged: true } : { jobId: started.jobId };
+        }
+        const started = await startCloudBackup({ profiles, backups, r2, jobs, metrics, sillyTavernVersion: () => currentSillyTavernVersion(runtime), saveSettings: () => saveManagerSettings({ store, backups, r2, runtime, tunnel, managerTunnel, gateway, logger }, { force: true }) });
+        return 'error' in started ? started : { jobId: started.jobId };
+      },
+      job: (id) => jobs.get(id),
+      logs: (after) => jobs.logs(after, null),
+    },
     // Which run of SillyTavern a page came from, so one left open across a
     // restore cannot save its old settings over the new files.
+    // Called once requests arrive, like the tools.
     instance: () => runOf(supervisor.getState()),
     whyDown: async () => {
       const status = supervisor.getState().status;
       return status === 'starting' || status === 'running' ? { state: 'starting' } : { state: 'stopped' };
     },
+    // Searching, translating and reading the prompts of a preset, on
+    // SillyTavern's own page; see gateway-prompts.ts.
+    promptTools: true,
     ownExtension: async (name) => prepared !== null && await meansOwnFolder({ runtimePath: prepared.runtimePath, userRoot: await backups.dataRoot(prepared.profile) }, name),
     // A character's reply, told to whoever subscribed from SillyTavern's own
     // page; see replies.ts. Called once requests arrive, like the tools.
@@ -939,6 +966,8 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
     || process.env.NODE_ENV === 'test'
     || process.argv.includes('--test')
     || process.execArgv.includes('--test');
+  const telemetryEndpoint = env.STM_TELEMETRY_ENDPOINT ?? (testRuntime ? undefined : DEFAULT_TELEMETRY_ENDPOINT);
+  const telemetryEnrollmentEndpoint = env.STM_TELEMETRY_ENROLLMENT_ENDPOINT ?? (testRuntime ? undefined : DEFAULT_TELEMETRY_ENROLLMENT_ENDPOINT);
   /*
    * How much the manager itself is used, which none of the counts above can
    * say: a manager installed once and never opened looks exactly like one that
@@ -1044,6 +1073,36 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
   jobs.onLine((line) => notificationRules.onLog(line));
   jobs.onFinish((job) => notificationRules.onJob(job));
   if (!testRuntime) notificationRules.start();
+  /*
+   * News from the project, read a few times a day with only the platform and
+   * version attached. Empty STM_ANNOUNCEMENTS_URL turns it off; the test
+   * runner never asks.
+   */
+  const announcementsUrl = env.STM_ANNOUNCEMENTS_URL ?? (testRuntime ? '' : DEFAULT_ANNOUNCEMENTS_URL);
+  const announcements = announcementsUrl.trim()
+    ? new AnnouncementFeed({ center: notifications, url: announcementsUrl.trim(), platform: paths.platform, version: persisted.managerVersion })
+    : null;
+  announcements?.start();
+  const telemetry = options.telemetry ?? new TelemetryTransport({
+    paths,
+    metricsFile: metrics.filePath,
+    usageFile: activity.logPath,
+    installId: persisted.installId,
+    appVersion: persisted.managerVersion,
+    platform: paths.platform,
+    ...(telemetryEndpoint ? { endpoint: telemetryEndpoint } : {}),
+    ...(telemetryEnrollmentEndpoint ? { enrollmentEndpoint: telemetryEnrollmentEndpoint } : {}),
+    ...(env.STM_TELEMETRY_ENROLLMENT_TOKEN ? { enrollmentToken: env.STM_TELEMETRY_ENROLLMENT_TOKEN } : {}),
+    // No logger. Whether the project's receiver is up is nothing the person
+    // running this can act on, and a receiver that is down printed the same
+    // line into their terminal every ten seconds.
+  });
+  try {
+    await telemetry.start();
+  } catch {
+    // Telemetry that cannot start is telemetry that does not run. Nothing else
+    // depends on it, so there is nothing to report.
+  }
 
   /*
    * Keeping this manager online where being unused is treated as being over.
@@ -1178,6 +1237,7 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
       system,
       releases,
       online,
+      notifications,
       push,
       proxy,
       publishProxies,
@@ -1365,9 +1425,12 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
     r2,
     metrics,
     config,
+    telemetry,
     releases,
     online,
-    close: async () => { clearInterval(tailscaleWatch); clearInterval(changeLook); clearInterval(keptSweep); await sendBeforeClosing(); online.close(); notificationRules.close(); replyNotifier.close(); await activity.close(); await scheduler.close(); await tunnel.close(); await managerTunnel.close(); await gateway.close(); await supervisor.close(); await backups.settle(); await profiles.close(); await closeServer(server); },
+    // The meter closes first, so the part of today that has just been spent is
+    // written down before the transport looks for finished days.
+    close: async () => { clearInterval(tailscaleWatch); clearInterval(changeLook); clearInterval(keptSweep); await sendBeforeClosing(); online.close(); notificationRules.close(); replyNotifier.close(); announcements?.close(); await activity.close(); await telemetry.close(); await scheduler.close(); await tunnel.close(); await managerTunnel.close(); await gateway.close(); await supervisor.close(); await backups.settle(); await profiles.close(); await closeServer(server); },
   };
 }
 
@@ -1418,6 +1481,8 @@ async function handleRequest(options: {
   readonly releases: ReleaseWatch;
   /** What keeps this manager online; see `online.ts`. */
   readonly online: OnlineKeeper;
+  /** The bell; see `notifications.ts`. */
+  readonly notifications: NotificationCenter;
   /** Browsers that asked for push notifications; see `web-push.ts`. */
   readonly push: WebPush;
   readonly proxy: ProxyWorkerManager | null;
@@ -1445,7 +1510,7 @@ async function handleRequest(options: {
   readonly onShutdownRequest: (() => void) | undefined;
   readonly onPushRequest: () => void;
 }): Promise<void> {
-  const { request, response, store, sessions, rateLimiter, handoffs, appToken, isManagerExposed, startedAt, publicOrigins, proxiedOrigin, ports, staticRoot, platform, logger, runtime, jobs, supervisor, tunnel, managerTunnel, earlyLink, gateway, profiles, backups, r2, cloudflare, google, metrics, activity, config, system, releases, online, push, proxy, publishProxies, budget, saver, diskSpace: measureDisk, readBackupHealth, dataSummary, decorateConfig, decorateSecurity, refreshTailscale, shutdownToken, autoInstall, onShutdownRequest, onPushRequest } = options;
+  const { request, response, store, sessions, rateLimiter, handoffs, appToken, isManagerExposed, startedAt, publicOrigins, proxiedOrigin, ports, staticRoot, platform, logger, runtime, jobs, supervisor, tunnel, managerTunnel, earlyLink, gateway, profiles, backups, r2, cloudflare, google, metrics, activity, config, system, releases, online, notifications, push, proxy, publishProxies, budget, saver, diskSpace: measureDisk, readBackupHealth, dataSummary, decorateConfig, decorateSecurity, refreshTailscale, shutdownToken, autoInstall, onShutdownRequest, onPushRequest } = options;
   // Whether the browser's side of this connection is HTTPS, which is not the
   // same question as whether ours is: a hosted console is reached over HTTPS
   // that a proxy terminates before us, and only the proxy's own header says so.
@@ -1570,6 +1635,7 @@ async function handleRequest(options: {
     const status: SetupStatus = {
       setupRequired: state.adminPasswordHash === null && !needsReset,
       termsVersion: TERMS_VERSION,
+      telemetryNoticeVersion: TELEMETRY_NOTICE_VERSION,
       notice: NOTICE,
       // Once there is a password, a browser may use it here as well.
       ...(appToken && state.adminPasswordHash === null ? { app: true } : {}),
@@ -1743,7 +1809,7 @@ async function handleRequest(options: {
     if (method !== 'GET' && !requireCsrf(context, session.csrfToken)) {
       return;
     }
-    await handleRuntimeRequest(context, session, appToken !== null, isManagerExposed, store, runtime, jobs, supervisor, tunnel, managerTunnel, gateway, profiles, backups, r2, cloudflare, metrics, activity, config, system, online, proxy, publishProxies, budget, logger, handoffs, saver, sessions, push, google, readBackupHealth, dataSummary, decorateConfig, decorateSecurity, refreshTailscale, measureDisk);
+    await handleRuntimeRequest(context, session, appToken !== null, isManagerExposed, store, runtime, jobs, supervisor, tunnel, managerTunnel, gateway, profiles, backups, r2, cloudflare, metrics, activity, config, system, online, proxy, publishProxies, budget, logger, handoffs, saver, sessions, notifications, push, google, readBackupHealth, dataSummary, decorateConfig, decorateSecurity, refreshTailscale, measureDisk);
     return;
   }
 
@@ -2082,7 +2148,7 @@ async function adoptRestoredPort(deps: PortAdoptionDeps, port: number): Promise<
   }
 }
 
-async function handleRuntimeRequest(context: RequestContext, session: AdminSession, isApp: boolean, isManagerExposed: () => boolean, store: StateStore, runtime: RuntimeManager, jobs: JobStore, supervisor: ProcessSupervisor, tunnel: TunnelManager, managerTunnel: TunnelManager, gateway: AccessGateway, profiles: ProfileStore, backups: BackupStore, r2: R2Manager, cloudflare: CloudflareConnection | null, metrics: MetricsStore, activity: ActivityMeter, config: ConfigStore, system: SystemStore, online: OnlineKeeper, proxy: ProxyWorkerManager | null, publishProxies: () => void, budget: WorkerBudget, logger: LogSink, handoffs: HandoffStore, saver: SaverMode, sessions: SessionStore, push: WebPush, google: GoogleConnection | null, readBackupHealth: () => Promise<BackupHealth>, dataSummary: DataSummaryCache, decorateConfig: (document: Awaited<ReturnType<ConfigStore['read']>>) => Promise<Awaited<ReturnType<ConfigStore['read']>>>, decorateSecurity: (state: AccessGatewayState, refresh?: boolean) => Promise<AccessGatewayState>, refreshTailscale: (force?: boolean) => Promise<string | null>, measureDisk?: (path: string) => Promise<number | null>): Promise<void> {
+async function handleRuntimeRequest(context: RequestContext, session: AdminSession, isApp: boolean, isManagerExposed: () => boolean, store: StateStore, runtime: RuntimeManager, jobs: JobStore, supervisor: ProcessSupervisor, tunnel: TunnelManager, managerTunnel: TunnelManager, gateway: AccessGateway, profiles: ProfileStore, backups: BackupStore, r2: R2Manager, cloudflare: CloudflareConnection | null, metrics: MetricsStore, activity: ActivityMeter, config: ConfigStore, system: SystemStore, online: OnlineKeeper, proxy: ProxyWorkerManager | null, publishProxies: () => void, budget: WorkerBudget, logger: LogSink, handoffs: HandoffStore, saver: SaverMode, sessions: SessionStore, notifications: NotificationCenter, push: WebPush, google: GoogleConnection | null, readBackupHealth: () => Promise<BackupHealth>, dataSummary: DataSummaryCache, decorateConfig: (document: Awaited<ReturnType<ConfigStore['read']>>) => Promise<Awaited<ReturnType<ConfigStore['read']>>>, decorateSecurity: (state: AccessGatewayState, refresh?: boolean) => Promise<AccessGatewayState>, refreshTailscale: (force?: boolean) => Promise<string | null>, measureDisk?: (path: string) => Promise<number | null>): Promise<void> {
   const { pathname, ports, request, response, searchParams } = context;
   const method = request.method ?? 'GET';
   const adoptSillyTavernPort = (port: number): Promise<void> =>
@@ -3116,6 +3182,22 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
    * older panel, or a script somebody wrote, still has them.
    */
   /*
+   * The bell. The list is asked for when the console's clock says it moved;
+   * `locale` is remembered for the channels that cannot ask, like a push.
+   */
+  if (pathname === '/api/v1/notifications' && method === 'GET') {
+    const locale = searchParams.get('locale');
+    if (locale === 'en' || locale === 'vi') await notifications.setLocale(locale as NotificationLocale);
+    sendJson(response, 200, await notifications.list());
+    return;
+  }
+  if (pathname === '/api/v1/notifications/read' && method === 'POST') {
+    const body = await readJson(request);
+    const ids = isRecord(body) && Array.isArray(body.ids) ? body.ids.filter((id): id is string => typeof id === 'string').slice(0, 200) : undefined;
+    sendJson(response, 200, await notifications.markRead(ids));
+    return;
+  }
+  /*
    * Push notifications for this browser. The key a browser needs to subscribe,
    * whether the one asking already has, and the subscription itself - which
    * names a push service and holds the keys to encrypt for it, so it is taken
@@ -3140,6 +3222,11 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
     const locale: NotificationLocale = isRecord(body) && body.locale === 'vi' ? 'vi' : 'en';
     await push.subscribe({ endpoint: subscription.endpoint, p256dh: subscription.keys.p256dh, auth: subscription.keys.auth, locale });
     sendJson(response, 200, { subscribed: true });
+    return;
+  }
+  if (pathname === '/api/v1/notifications' && method === 'DELETE') {
+    await notifications.clear();
+    sendJson(response, 200, notifications.summary());
     return;
   }
   if (pathname === '/api/v1/status' && method === 'GET') {
@@ -3227,6 +3314,7 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
        * decided in the console because the console cannot see the figure.
        */
       ...(easesPolling(budget.level()) ? { easePolling: true } : {}),
+      notifications: notifications.summary(),
       // Asked for by name above; absent when the console is not showing them.
       ...(sections.has('system') ? { system: await system.snapshot() } : {}),
       ...(logs ? { logs } : {}),
@@ -4530,8 +4618,8 @@ async function handlePasswordSetup(
     sendError(context.response, 400, 'invalid_password', 'Password is required');
     return;
   }
-  if (body.termsAccepted !== true) {
-    sendError(context.response, 400, 'notice_acceptance_required', 'Terms must be accepted');
+  if (body.termsAccepted !== true || body.telemetryAccepted !== true) {
+    sendError(context.response, 400, 'notice_acceptance_required', 'Terms and the telemetry notice must be accepted');
     return;
   }
   const saved = await store.saveFirstAdminPassword(hashPassword(password));

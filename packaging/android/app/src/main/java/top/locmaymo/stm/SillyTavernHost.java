@@ -51,6 +51,8 @@ final class SillyTavernHost {
     static final int FILE_CHOOSER = 11;
     private static final String PREFERENCES = "sillytavern";
     private static final String LAST_URL = "url";
+    /** The page the tools window serves, with SillyTavern framed inside it. */
+    private static final String WINDOW_PATH = "/__stm/window";
 
     interface Opened {
         /** {@code problem} is empty when the chat is on screen, or says why not. */
@@ -87,24 +89,21 @@ final class SillyTavernHost {
 
     /** The address to open when nothing has asked for one: where SillyTavern was last. */
     static String lastUrl(Context context) {
-        String saved = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getString(LAST_URL, null);
-        if (saved != null && saved.endsWith("/__stm/window")) {
-            return saved.substring(0, saved.length() - "/__stm/window".length()) + "/";
-        }
-        return saved;
+        return context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getString(LAST_URL, null);
     }
 
     /**
      * Show SillyTavern from {@code next}. A page already running is kept rather
      * than loaded again - its chat, its extensions and a reply still arriving -
-     * unless it came from another port: SillyTavern's own port and the door in
-     * front of it both show SillyTavern, and only the door adds what STM adds
-     * to it.
+     * unless it is the tools window being swapped for SillyTavern alone, or the
+     * other way round, or it came from another port: SillyTavern's own port and
+     * the door in front of it both show SillyTavern, and only the door adds
+     * what STM adds to it.
      */
     static void load(Context caller, String next) {
         if (next == null) return;
         create(caller);
-        if (url != null && port(url) == port(next)) return;
+        if (url != null && window(url) == window(next) && port(url) == port(next)) return;
         url = next;
         page = null;
         caller.getApplicationContext().getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit().putString(LAST_URL, next).apply();
@@ -323,6 +322,11 @@ final class SillyTavernHost {
 
     private static int port(String address) {
         return Uri.parse(address).getPort();
+    }
+
+    private static boolean window(String address) {
+        String path = Uri.parse(address).getPath();
+        return path != null && path.startsWith(WINDOW_PATH);
     }
 
     private static boolean answers(String address) {

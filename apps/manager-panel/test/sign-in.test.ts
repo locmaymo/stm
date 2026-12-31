@@ -37,6 +37,7 @@ test('buildAuthRequest builds login and setup payloads with terms and confirmati
       password: 'secret-2',
       confirmPassword: 'secret-2',
       termsAccepted: true,
+      telemetryAccepted: true,
     },
   });
 });

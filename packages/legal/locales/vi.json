@@ -20,7 +20,8 @@
       "Bản sao lưu nay có thể lưu lên Google Drive. Thông báo quyền riêng tư có thêm một mục nói rõ trình quản lý đọc gì từ tài khoản Google của bạn, những gì đi qua dịch vụ token của dự án trên đường tới Google, và cách thu hồi tất cả.",
       "Thông báo nay có thể báo lên điện thoại hay máy tính của bạn rằng nhân vật đã trả lời, kèm vài chữ đầu của câu trả lời nếu bạn không ẩn đi. Thông báo quyền riêng tư nói rõ chúng mang theo gì và ai chuyển chúng đi.",
       "Trang chuyển tiếp đăng nhập nay phục vụ cả Google, và chỉ tự chuyển tiếp tới các địa chỉ trên chính máy hay mạng của bạn. Mọi nơi khác, nó hỏi bạn trước.",
-      "Nay có thể mở trình quản lý bằng một tài khoản Cloudflare hoặc Google. Tài khoản nào được phép mở chỉ được ghi trên máy bạn và không gửi đi đâu cả."
+      "Nay có thể mở trình quản lý bằng một tài khoản Cloudflare hoặc Google. Tài khoản nào được phép mở chỉ được ghi trên máy bạn và không gửi đi đâu cả.",
+      "Báo cáo theo ngày nay cho biết sao lưu đám mây có đang lưu lên Google Drive hay không, và tính dung lượng lưu ở đó chung với dung lượng lưu trên R2."
     ]
   },
   "documents": {
@@ -90,11 +91,19 @@
             "Phục hồi là ghi đè dữ liệu. Trình quản lý chụp một bản an toàn trước và xem trước tệp lưu trữ trước khi ghi, nhưng việc chọn đúng tệp và đúng chế độ là trách nhiệm của bạn."
           ]
         },
+        "telemetry": {
+          "heading": "Số liệu sử dụng",
+          "body": [
+            "Phần mềm gửi về dự án một bản tóm tắt nhỏ, nằm trong danh sách cho phép, về mức độ được sử dụng: nền tảng, phiên bản ứng dụng, và với mỗi lượt gọi mô hình là nhà cung cấp, tên mô hình, tên máy chủ điểm cuối, số token, mã trạng thái và thời lượng.",
+            "Phần mềm không bao giờ gửi prompt, đoạn chat, câu trả lời của mô hình, API key, tên tệp, đường dẫn tệp, địa chỉ IP hay chuỗi truy vấn URL. Đây là cách một dự án miễn phí biết được cần tiếp tục hỗ trợ nền tảng, phiên bản và nhà cung cấp nào.",
+            "Chấp nhận điều khoản này bao gồm chấp nhận bản tóm tắt đó. Thông báo quyền riêng tư liệt kê đầy đủ những gì được gửi, những gì không, và cách tắt hẳn việc gửi."
+          ]
+        },
         "availability": {
           "heading": "Tính sẵn có, cập nhật và việc dừng dự án",
           "body": [
             "Phần mềm được phát hành đúng như nó có, vào lúc nó được phát hành. Không có lịch phát hành, không có cam kết hỗ trợ, không có mức dịch vụ, và không có bảo đảm rằng một phiên bản sẽ tiếp tục chạy được, rằng một tính năng sẽ được giữ lại, hay rằng dự án sẽ còn tiếp tục.",
-            "Trang web của dự án, trang chuyển tiếp đăng nhập và dịch vụ token Google chỉ là tiện ích. Chúng có thể thay đổi, chuyển đi hoặc ngừng hoạt động mà không báo trước. Một bản cài đặt vẫn chạy bình thường khi không có chúng, trừ hai trường hợp. Đăng nhập Cloudflare qua OAuth client của dự án thì cần trang chuyển tiếp, và bạn hoàn toàn có thể đăng ký client riêng rồi tự chạy trang chuyển tiếp của mình, kho mã có hướng dẫn. Sao lưu Google Drive cần trang chuyển tiếp để kết nối và cần dịch vụ token để tiếp tục chạy; nếu một trong hai ngừng hoạt động, việc sao lưu lên Drive sẽ dừng, còn các bản đã có trong Drive vẫn là của bạn."
+            "Trang web của dự án, trang chuyển tiếp đăng nhập, dịch vụ token Google và máy chủ nhận số liệu chỉ là tiện ích. Chúng có thể thay đổi, chuyển đi hoặc ngừng hoạt động mà không báo trước. Một bản cài đặt vẫn chạy bình thường khi không có chúng, trừ hai trường hợp. Đăng nhập Cloudflare qua OAuth client của dự án thì cần trang chuyển tiếp, và bạn hoàn toàn có thể đăng ký client riêng rồi tự chạy trang chuyển tiếp của mình, kho mã có hướng dẫn. Sao lưu Google Drive cần trang chuyển tiếp để kết nối và cần dịch vụ token để tiếp tục chạy; nếu một trong hai ngừng hoạt động, việc sao lưu lên Drive sẽ dừng, còn các bản đã có trong Drive vẫn là của bạn."
           ]
         },
         "licence": {
@@ -201,13 +210,13 @@
     "privacy": {
       "title": "Thông báo quyền riêng tư",
       "short": "Quyền riêng tư",
-      "summary": "Không có tài khoản nào với dự án, không có số liệu gửi về dự án, và dự án không giữ bản sao dữ liệu nào của bạn.",
+      "summary": "Không có tài khoản nào với dự án, và dự án không giữ bản sao dữ liệu nào của bạn. Chỉ một bản tóm tắt sử dụng nhỏ được gửi đi, và bạn có thể tắt nó.",
       "sections": {
         "summary": {
           "heading": "Nói ngắn gọn",
           "body": [
             "Không có tài khoản nào với dự án, và dự án không giữ bản sao dữ liệu nào của bạn. Đoạn chat, nhân vật, prompt, thiết lập, bản sao lưu và API key đều nằm trên máy do bạn kiểm soát, và trong kho lưu trữ đám mây của chính bạn nếu bạn kết nối.",
-            "Phần mềm không tự gửi gì về dự án. Nếu bạn kết nối Google Drive, token đăng nhập Google của bạn sẽ đi qua dịch vụ token của dự án trên đường tới Google, và không được giữ lại."
+            "Phần mềm tự gửi về dự án đúng một thứ: một bản tóm tắt sử dụng nhỏ nằm trong danh sách cho phép, mô tả bên dưới, không chứa bất cứ điều gì bạn viết và không chứa gì nhận dạng được bạn. Nếu bạn kết nối Google Drive, token đăng nhập Google của bạn cũng đi qua dịch vụ token của dự án trên đường tới Google, và không được giữ lại."
           ]
         },
         "local": {
@@ -219,6 +228,17 @@
             "Chuyển một SillyTavern từ Termux sang ứng dụng Android sẽ đọc thư mục của nó qua trình chọn tệp của chính Android, chỉ sau khi bạn cho phép, rồi chép nó ngay trên điện thoại. Không thứ gì trong đó rời khỏi thiết bị."
           ]
         },
+        "sent": {
+          "heading": "Những gì được gửi về dự án",
+          "body": [
+            "Một lần cho mỗi bản cài đặt: một mã định danh cài đặt ngẫu nhiên, sinh ra trên máy bạn và không gắn với bất cứ thứ gì khác.",
+            "Kèm mỗi lô dữ liệu: nền tảng (Windows, Linux, Termux, ứng dụng Android, Docker, máy chủ lưu trữ hoặc không xác định) và phiên bản ứng dụng.",
+            "Với mỗi lượt gọi mô hình mà SillyTavern thực hiện: thời điểm, tên nhà cung cấp, định dạng API hoàn thành, tên mô hình, tên máy chủ điểm cuối, có dùng truyền theo luồng hay không, thiết lập token tối đa, số token đầu vào, đầu ra và tổng cộng, số token đọc và ghi bộ nhớ đệm, số token suy luận, mã trạng thái HTTP, và thời lượng tính bằng mili giây.",
+            "Một lần cho mỗi ngày đã qua: trình quản lý chạy bao lâu, SillyTavern chạy bao lâu trong đó, bảng điều khiển được mở và xem bao lâu, trình quản lý khởi động bao nhiêu lần, sao lưu đám mây đang tắt, được thiết lập bằng khoá R2, qua đăng nhập Cloudflare, hay lưu lên Google Drive, và ba con số dung lượng tính bằng byte: dữ liệu SillyTavern trong hồ sơ đang dùng, các bản sao lưu giữ trên máy, và phần trình quản lý đã lưu trên R2 hoặc Google Drive. Không kèm tên bucket, tài khoản hay tệp nào.",
+            "Vài lần mỗi ngày, trình quản lý cũng hỏi dự án xem có thông báo nào để hiện trong mục thông báo không. Yêu cầu đó chỉ mang theo nền tảng và phiên bản ứng dụng: không có mã định danh cài đặt, không có gì về bạn.",
+            "Đó là toàn bộ danh sách. Danh sách cho phép nằm trong mã nguồn, tại packages/instrumentation và packages/telemetry, và bạn có thể đọc nó."
+          ]
+        },
         "never": {
           "heading": "Những gì không bao giờ được gửi",
           "body": [
@@ -226,6 +246,14 @@
             "API key, header xác thực, cookie, token phiên và mật khẩu.",
             "Tên tệp, đường dẫn tệp, nội dung thư mục, tệp sao lưu và mọi thứ bên trong chúng.",
             "Địa chỉ IP, chuỗi truy vấn URL, tên máy của bạn, tên người dùng, địa chỉ e-mail, và mọi thứ khác có thể nhận dạng bạn."
+          ]
+        },
+        "howsent": {
+          "heading": "Gửi bằng cách nào, và tắt ra sao",
+          "body": [
+            "Các sự kiện được ghi nối vào một tệp hộp gửi cục bộ rồi gửi đi bất đồng bộ, có ký bằng khoá riêng của bản cài đặt đó. Máy chủ nhận nếu ngừng hoạt động cũng không bao giờ làm nghẽn SillyTavern; hộp gửi được cắt bớt và các mục trong đó hết hạn sau 90 ngày.",
+            "Để dừng hẳn việc gửi, hãy đặt STM_TELEMETRY_ENDPOINT thành giá trị rỗng trong tệp .env hoặc trong biến môi trường rồi khởi động lại trình quản lý. Sau đó không gì rời khỏi máy nữa.",
+            "Đây là phần mềm tự do: bạn cũng có thể đọc mã thu thập, sửa nó, và tự dựng bản của mình."
           ]
         },
         "cloudflare": {
@@ -276,8 +304,8 @@
         "rights": {
           "heading": "Lựa chọn và quyền của bạn",
           "body": [
-            "Vì dự án không giữ dữ liệu cá nhân nào về bạn, không có gì ở phía dự án để truy cập, sửa, xuất hay xoá.",
-            "Bạn có thể ngắt kết nối Cloudflare hay Google Drive bất cứ lúc nào, tắt thông báo trong từng trình duyệt, và xoá thư mục dữ liệu để bỏ đi mọi thứ phần mềm từng ghi ra."
+            "Vì dự án không giữ dữ liệu cá nhân nào về bạn, thường sẽ không có gì để truy cập, sửa, xuất hay xoá. Nếu bạn cho rằng một mã định danh cài đặt hay một bản ghi số liệu nào đó liên quan tới mình, hãy viết vào trang theo dõi vấn đề và nó sẽ được xoá.",
+            "Bạn có thể tắt số liệu sử dụng bằng thiết lập nêu trên, ngắt kết nối Cloudflare hay Google Drive bất cứ lúc nào, tắt thông báo trong từng trình duyệt, và xoá thư mục dữ liệu để bỏ đi mọi thứ phần mềm từng ghi ra."
           ]
         },
         "changes": {

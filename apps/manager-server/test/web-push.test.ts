@@ -68,7 +68,7 @@ test('a push reaches the push service signed and encrypted, in the subscriber’
   assert.equal(b64(publicKey).length, 65);
   await push.subscribe({ endpoint: 'https://push.example/send/abc', p256dh: phone.publicKey.toString('base64url'), auth: phone.auth.toString('base64url'), locale: 'vi' });
 
-  await push.deliver({ id: 'n1', kind: 'sillytavernCrashed', level: 'error', createdAt: '2026-09-28T10:00:00.000Z', params: { detail: 'code 1' } });
+  await push.deliver({ id: 'n1', kind: 'sillytavernCrashed', level: 'error', createdAt: '2026-09-28T10:00:00.000Z', readAt: null, params: { detail: 'code 1' } });
   assert.equal(sent.length, 1);
   const [request] = sent;
   assert.equal(request!.headers['content-encoding'], 'aes128gcm');
@@ -89,7 +89,7 @@ test('a push reaches the push service signed and encrypted, in the subscriber’
 
   // A browser that unsubscribed is forgotten at the first 410.
   status = 410;
-  await push.deliver({ id: 'n2', kind: 'installFinished', level: 'success', createdAt: '2026-09-28T10:00:00.000Z', params: { ref: '1.19.0' } });
+  await push.deliver({ id: 'n2', kind: 'installFinished', level: 'success', createdAt: '2026-09-28T10:00:00.000Z', readAt: null, params: { ref: '1.19.0' } });
   assert.equal(await push.has('https://push.example/send/abc'), false);
   // And the key survives a restart, or every browser would have to subscribe again.
   assert.equal(await new WebPush({ paths }).publicKey(), publicKey);
@@ -122,7 +122,7 @@ test('a browser that subscribed in SillyTavern hears only replies, and the conso
   await push.subscribe({ endpoint: 'https://push.example/phone', p256dh: phone.publicKey.toString('base64url'), auth: phone.auth.toString('base64url'), locale: 'vi', scope: 'sillytavern' });
   assert.equal(await push.hasScope('sillytavern'), true);
 
-  await push.deliver({ id: 'n1', kind: 'installFinished', level: 'success', createdAt: '2026-10-12T10:00:00.000Z', params: { ref: '1.19.0' } });
+  await push.deliver({ id: 'n1', kind: 'installFinished', level: 'success', createdAt: '2026-10-12T10:00:00.000Z', readAt: null, params: { ref: '1.19.0' } });
   assert.deepEqual(sent.map((item) => item.url), ['https://push.example/desk'], 'the bell is the console’s');
 
   sent.length = 0;

@@ -18,6 +18,7 @@ const STATE_SCHEMA_VERSION = 1 as const;
  * state file says which wording was actually on screen.
  */
 const TERMS_VERSION = LEGAL_META.effective;
+const TELEMETRY_NOTICE_VERSION = LEGAL_META.effective;
 
 export interface PersistedManagerState {
   readonly schemaVersion: 1;
@@ -57,6 +58,7 @@ export interface PersistedManagerState {
   readonly sillyTavernPort: number;
   readonly setupAcceptedAt: string | null;
   readonly termsVersion: string;
+  readonly telemetryNoticeVersion: string;
   /**
    * When the reader last acknowledged a revision of the terms after setup.
    *
@@ -259,6 +261,7 @@ export class StateStore {
       sillyTavernPort: SILLYTAVERN_PORT,
       setupAcceptedAt: null,
       termsVersion: TERMS_VERSION,
+      telemetryNoticeVersion: TELEMETRY_NOTICE_VERSION,
       noticeAcknowledgedAt: null,
       autoStartSillyTavern: true,
       firstInstallStartedAt: null,
@@ -347,6 +350,10 @@ export class StateStore {
    * because the caller is the one that checked which revision the reader was
    * actually shown - a console left open across an update could otherwise
    * acknowledge wording that arrived after the card it answered.
+   *
+   * Both versions move together. They are one document set, shown on one
+   * screen, agreed to in one gesture, and keeping two dates that can differ
+   * would be recording a distinction nobody was ever offered.
    */
   public async acknowledgeNotice(revision: string): Promise<void> {
     const operation = async (): Promise<void> => {
@@ -355,6 +362,7 @@ export class StateStore {
       const updated: PersistedManagerState = {
         ...state,
         termsVersion: revision,
+        telemetryNoticeVersion: revision,
         noticeAcknowledgedAt: now,
         setupAcceptedAt: state.setupAcceptedAt ?? now,
         updatedAt: now,
@@ -723,6 +731,7 @@ export class StateStore {
       adminConfigured: state.adminPasswordHash !== null,
       setupAcceptedAt: state.setupAcceptedAt,
       termsVersion: state.termsVersion,
+      telemetryNoticeVersion: state.telemetryNoticeVersion,
       platform: this.paths.platform,
       storageRoot: this.paths.root,
       storageDurable: this.paths.platform !== 'unknown',
@@ -790,6 +799,7 @@ export class StateStore {
       'createdAt',
       'updatedAt',
       'termsVersion',
+      'telemetryNoticeVersion',
     ] as const;
     for (const key of requiredStrings) {
       if (typeof input[key] !== 'string' || input[key].length === 0) {
@@ -865,6 +875,7 @@ export class StateStore {
       sillyTavernPort,
       setupAcceptedAt: input.setupAcceptedAt,
       termsVersion: input.termsVersion as string,
+      telemetryNoticeVersion: input.telemetryNoticeVersion as string,
       noticeAcknowledgedAt,
       autoStartSillyTavern,
       firstInstallStartedAt,

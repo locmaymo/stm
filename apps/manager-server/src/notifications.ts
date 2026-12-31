@@ -3,10 +3,13 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import en from '../../../packages/ui/locales/en.json' with { type: 'json' };
 import vi from '../../../packages/ui/locales/vi.json' with { type: 'json' };
-import { interpolate, isLogEvent, type BackupHealth, type Job, type LogLine, type ManagerNotification, type MessageParams, type NotificationKind, type NotificationLevel } from '../../../packages/contracts/src/index.js';
+import { interpolate, isLogEvent, NOTIFICATION_KINDS, type BackupHealth, type Job, type LogLine, type ManagerNotification, type MessageParams, type NotificationKind, type NotificationLevel, type NotificationList, type NotificationSummary } from '../../../packages/contracts/src/index.js';
 import type { PlatformPaths } from '../../../packages/platform/src/index.js';
 
 const STATE_FILE = 'notifications.json';
+/** Enough to scroll back over a busy week; older ones are not news. */
+const MAX_KEPT = 100;
+const MAX_AGE_MS = 60 * 24 * 60 * 60 * 1000;
 
 export type NotificationLocale = 'en' | 'vi';
 
@@ -21,7 +24,7 @@ export interface RenderedNotification {
   readonly level: NotificationLevel;
   readonly title: string;
   readonly body: string;
-  /** Where a press should go: null opens the console. */
+  /** Where a press should go: the broadcast's own link, or the console. */
   readonly url: string | null;
   /** Notifications of one kind replace each other on a phone rather than piling up. */
   readonly tag: string;
@@ -32,17 +35,20 @@ export interface EmitOptions {
   /**
    * Said once per key within `dedupeMs`. Most kinds are things that can
    * happen again and again - a backup failing every tick, a disk that stays
-   * full - and repeating the same alert forty times makes people mute it.
+   * full - and a bell that says the same thing forty times is a bell nobody
+   * reads.
    */
   readonly dedupeKey?: string;
   readonly dedupeMs?: number;
+  readonly broadcast?: ManagerNotification['broadcast'];
 }
 
 interface PersistedNotifications {
   readonly schemaVersion: 1;
+  readonly items: readonly ManagerNotification[];
   /** When each dedupe key last produced a notification. */
   readonly said: Readonly<Record<string, string>>;
-  /** The language used for channels that cannot ask, like app stdout. */
+  /** The language the console was last read in, for channels that cannot ask. */
   readonly locale: NotificationLocale;
 }
 
@@ -55,12 +61,13 @@ export interface NotificationCenterOptions {
 type Listener = (notification: ManagerNotification) => void;
 
 /**
- * Deduplicating dispatcher for manager notifications sent to push subscribers
- * and the Android/desktop app.
+ * The bell: what happened that the owner would want to know about, kept on
+ * the machine and handed to whatever can reach them.
  *
- * Dedupe timestamps are kept in a small file so an alert already sent before a
- * restart (such as a release update or 24-hour backup warning) does not fire
- * again immediately after restarting.
+ * Kept in a small file rather than in memory, because the moments worth a
+ * notification are exactly the ones around a restart - SillyTavern crashing,
+ * an install finishing while nobody watched - and a bell emptied by the
+ * restart would have nothing to say about them.
  */
 export class NotificationCenter {
   private readonly paths: PlatformPaths;
@@ -73,22 +80,23 @@ export class NotificationCenter {
   public constructor(options: NotificationCenterOptions) {
     this.paths = options.paths;
     this.now = options.now ?? (() => new Date());
-    this.state = { schemaVersion: 1, said: {}, locale: options.locale ?? 'en' };
+    this.state = { schemaVersion: 1, items: [], said: {}, locale: options.locale ?? 'en' };
   }
 
-  /** One read, shared: concurrent emits wait for the same initial load. */
+  /** One read, shared: two things happening at once must not each start from an empty bell. */
   public load(): Promise<void> {
     this.loading ??= (async () => {
       try {
         this.state = parseState(JSON.parse(await readFile(join(this.paths.state, STATE_FILE), 'utf8')), this.state.locale);
       } catch {
-        // Absent on a first run; unreadable is the same as absent.
+        // Absent on a first run; unreadable is the same as absent. A bell that
+        // starts empty is a smaller loss than a manager that will not start.
       }
     })();
     return this.loading;
   }
 
-  /** Hand every new notification to a channel: web push, the Android or desktop app. */
+  /** Hand every new notification to a channel: web push, the Android app. */
   public subscribe(listener: Listener): () => void {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
@@ -96,7 +104,7 @@ export class NotificationCenter {
 
   public get locale(): NotificationLocale { return this.state.locale; }
 
-  /** Remember the language for channels that cannot ask. */
+  /** Remember the language the console is read in, for a push that cannot ask. */
   public async setLocale(locale: NotificationLocale): Promise<void> {
     await this.load();
     if (this.state.locale === locale) return;
@@ -104,7 +112,7 @@ export class NotificationCenter {
     await this.save();
   }
 
-  /** Emit one, unless the same thing was said too recently. Null when suppressed. */
+  /** Record one, unless the same thing was said too recently. Null when it was not recorded. */
   public async emit(kind: NotificationKind, level: NotificationLevel, options: EmitOptions = {}): Promise<ManagerNotification | null> {
     await this.load();
     const now = this.now();
@@ -117,19 +125,55 @@ export class NotificationCenter {
       kind,
       level,
       createdAt: now.toISOString(),
+      readAt: null,
       ...(options.params ? { params: options.params } : {}),
+      ...(options.broadcast ? { broadcast: options.broadcast } : {}),
     };
-    if (options.dedupeKey) {
-      const said = { ...this.state.said, [options.dedupeKey]: now.toISOString() };
-      this.state = { ...this.state, said: trimSaid(said, now) };
-    }
+    const said = options.dedupeKey ? { ...this.state.said, [options.dedupeKey]: now.toISOString() } : this.state.said;
+    this.state = { ...this.state, items: trim([notification, ...this.state.items], now), said: trimSaid(said, now) };
+    await this.save();
     for (const listener of this.listeners) {
       try { listener(notification); } catch { /* one channel failing must not stop the others */ }
     }
-    if (options.dedupeKey) {
+    return notification;
+  }
+
+  public async list(limit = 50): Promise<NotificationList> {
+    await this.load();
+    return { items: this.state.items.slice(0, limit), unread: this.unreadCount() };
+  }
+
+  /** What the console's clock carries. Read from memory once loaded. */
+  public summary(): NotificationSummary {
+    return { unread: this.unreadCount(), latestId: this.state.items[0]?.id ?? null };
+  }
+
+  /** Mark these read, or every one when no ids are given. */
+  public async markRead(ids?: readonly string[]): Promise<NotificationSummary> {
+    await this.load();
+    const at = this.now().toISOString();
+    const wanted = ids ? new Set(ids) : null;
+    let changed = false;
+    const items = this.state.items.map((item) => {
+      if (item.readAt || (wanted && !wanted.has(item.id))) return item;
+      changed = true;
+      return { ...item, readAt: at };
+    });
+    if (changed) {
+      this.state = { ...this.state, items };
       await this.save();
     }
-    return notification;
+    return this.summary();
+  }
+
+  public async clear(): Promise<void> {
+    await this.load();
+    this.state = { ...this.state, items: [] };
+    await this.save();
+  }
+
+  private unreadCount(): number {
+    return this.state.items.reduce((count, item) => count + (item.readAt ? 0 : 1), 0);
   }
 
   private async save(): Promise<void> {
@@ -150,7 +194,10 @@ const CATALOGS: Readonly<Record<NotificationLocale, unknown>> = { en, vi };
 
 /** A notification in one language, for a channel that shows words rather than codes. */
 export function renderNotification(notification: ManagerNotification, locale: NotificationLocale): RenderedNotification {
-  const base = { id: notification.id, level: notification.level, tag: notification.kind };
+  const base = { id: notification.id, level: notification.level, tag: notification.kind === 'broadcast' ? `broadcast-${notification.id}` : notification.kind };
+  if (notification.broadcast) {
+    return { ...base, title: notification.broadcast.title[locale] || notification.broadcast.title.en, body: notification.broadcast.body[locale] || notification.broadcast.body.en, url: notification.broadcast.url };
+  }
   const params = localizedParams(notification.params, (path) => lookup(CATALOGS[locale], path) ?? lookup(CATALOGS.en, path));
   const words = (field: 'title' | 'body'): string => {
     const template = lookup(CATALOGS[locale], `notify.${notification.kind}.${field}`) ?? lookup(CATALOGS.en, `notify.${notification.kind}.${field}`) ?? '';
@@ -183,20 +230,37 @@ function lookup(catalog: unknown, path: string): string | undefined {
   return typeof current === 'string' ? current : undefined;
 }
 
+function trim(items: readonly ManagerNotification[], now: Date): ManagerNotification[] {
+  const cutoff = now.getTime() - MAX_AGE_MS;
+  return items.filter((item) => Date.parse(item.createdAt) >= cutoff).slice(0, MAX_KEPT);
+}
+
 function trimSaid(said: Readonly<Record<string, string>>, now: Date): Record<string, string> {
   // Kept for a year: an update announced once should not come back after a restart.
   const cutoff = now.getTime() - 366 * 24 * 60 * 60 * 1000;
   return Object.fromEntries(Object.entries(said).filter(([, at]) => Date.parse(at) >= cutoff));
 }
 
+const LEVELS = new Set<NotificationLevel>(['info', 'success', 'warning', 'error']);
+
 function parseState(value: unknown, locale: NotificationLocale): PersistedNotifications {
   if (typeof value !== 'object' || value === null) throw new Error('not a notifications file');
   const record = value as Record<string, unknown>;
-  // Legacy files also carried `items`; ignored now that only dedupe and locale are kept.
+  const items = Array.isArray(record.items) ? record.items.filter(isNotification) : [];
   const said = typeof record.said === 'object' && record.said !== null
     ? Object.fromEntries(Object.entries(record.said as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
     : {};
-  return { schemaVersion: 1, said, locale: record.locale === 'vi' || record.locale === 'en' ? record.locale : locale };
+  return { schemaVersion: 1, items, said, locale: record.locale === 'vi' || record.locale === 'en' ? record.locale : locale };
+}
+
+function isNotification(value: unknown): value is ManagerNotification {
+  if (typeof value !== 'object' || value === null) return false;
+  const item = value as Record<string, unknown>;
+  return typeof item.id === 'string'
+    && typeof item.kind === 'string' && (NOTIFICATION_KINDS as readonly string[]).includes(item.kind)
+    && typeof item.level === 'string' && LEVELS.has(item.level as NotificationLevel)
+    && typeof item.createdAt === 'string'
+    && (item.readAt === null || typeof item.readAt === 'string');
 }
 
 const HOUR = 60 * 60 * 1000;

@@ -32,7 +32,7 @@ export function buildAuthRequest(mode: 'login' | 'setup', password: string): {
   if (mode === 'setup') {
     return {
       path: '/api/v1/setup/password',
-      body: { password, confirmPassword: password, termsAccepted: true },
+      body: { password, confirmPassword: password, termsAccepted: true, telemetryAccepted: true },
     };
   }
   return { path: '/api/v1/auth/login', body: { password } };

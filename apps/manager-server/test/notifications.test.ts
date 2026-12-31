@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { logEvent, type BackupHealth, type Job, type ManagerNotification, type R2Config } from '../../../packages/contracts/src/index.js';
@@ -12,17 +12,10 @@ import { backupHealth } from '../src/backup-health.js';
 import { BackupScheduler } from '../src/r2-scheduler.js';
 import { NotificationCenter, NotificationRules, renderNotification, type NotificationRulesDeps } from '../src/notifications.js';
 
-async function center(now: () => Date = () => new Date('2026-09-28T10:00:00.000Z')): Promise<{
-  center: NotificationCenter;
-  paths: ReturnType<typeof getPlatformPaths>;
-  emitted: ManagerNotification[];
-}> {
+async function center(now: () => Date = () => new Date('2026-09-28T10:00:00.000Z')): Promise<{ center: NotificationCenter; paths: ReturnType<typeof getPlatformPaths> }> {
   const root = await mkdtemp(join(tmpdir(), 'stm-notify-'));
   const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
-  const bell = new NotificationCenter({ paths, now });
-  const emitted: ManagerNotification[] = [];
-  bell.subscribe((item) => { emitted.push(item); });
-  return { center: bell, paths, emitted };
+  return { center: new NotificationCenter({ paths, now }), paths };
 }
 
 function rules(bell: NotificationCenter, overrides: Partial<NotificationRulesDeps> = {}): NotificationRules {
@@ -39,56 +32,28 @@ function rules(bell: NotificationCenter, overrides: Partial<NotificationRulesDep
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
-/** Until a dedupe key is persisted to disk, for a restarted instance to read. */
-const savedKey = async (paths: { readonly state: string }, key: string) => {
+/** Until everything the bell was told is in its file, for a second one to read. */
+const saved = async (paths: { readonly state: string }, count: number) => {
   for (;;) {
-    const present = await readFile(join(paths.state, 'notifications.json'), 'utf8')
-      .then((text) => typeof (JSON.parse(text) as { said?: Record<string, unknown> }).said?.[key] === 'string', () => false);
-    if (present) return;
+    const items = await readFile(join(paths.state, 'notifications.json'), 'utf8').then((text) => (JSON.parse(text) as { items: unknown[] }).items.length, () => 0);
+    if (items >= count) return;
     await settle();
   }
 };
 
-test('subscribers receive emitted notifications and dedupe survives a restart', async () => {
-  const { center: bell, paths, emitted } = await center();
+test('the bell keeps what it was told across a restart, and counts what is unread', async () => {
+  const { center: bell, paths } = await center();
   await bell.emit('installFinished', 'success', { params: { ref: '1.19.0' } });
-  await bell.emit('sillytavernCrashed', 'error', { params: { detail: 'code 1' }, dedupeKey: 'sillytavernCrashed', dedupeMs: 60_000 });
-  assert.deepEqual(emitted.map((item) => item.kind), ['installFinished', 'sillytavernCrashed']);
+  const second = await bell.emit('sillytavernCrashed', 'error', { params: { detail: 'code 1' } });
+  assert.deepEqual(bell.summary(), { unread: 2, latestId: second?.id });
 
-  const again = new NotificationCenter({ paths, now: () => new Date('2026-09-28T10:00:10.000Z') });
-  const received: ManagerNotification[] = [];
-  again.subscribe((item) => { received.push(item); });
-  assert.equal(await again.emit('sillytavernCrashed', 'error', { dedupeKey: 'sillytavernCrashed', dedupeMs: 60_000 }), null);
-  assert.equal(received.length, 0);
-});
-
-test('a legacy notifications.json with stored bell items and broadcast entries loads cleanly', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'stm-notify-legacy-'));
-  const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
-  await mkdir(paths.state, { recursive: true });
-  await writeFile(join(paths.state, 'notifications.json'), JSON.stringify({
-    schemaVersion: 1,
-    locale: 'vi',
-    said: { 'managerUpdate:1.2.0': '2026-09-28T10:00:00.000Z' },
-    items: [
-      {
-        id: 'old-1',
-        kind: 'broadcast',
-        level: 'info',
-        createdAt: '2026-09-28T10:00:00.000Z',
-        readAt: null,
-        broadcast: { title: { en: 'Hi', vi: 'Chào' }, body: { en: 'Body', vi: 'Nội dung' }, url: null },
-      },
-    ],
-  }), 'utf8');
-
-  const bell = new NotificationCenter({ paths, now: () => new Date('2026-09-28T12:00:00.000Z') });
-  await bell.load();
-  assert.equal(bell.locale, 'vi');
-  assert.equal(await bell.emit('managerUpdate', 'info', { dedupeKey: 'managerUpdate:1.2.0' }), null);
-  assert.ok(await bell.emit('diskLow', 'warning', { dedupeKey: 'diskLow', dedupeMs: 60_000 }));
-  const raw = await readFile(join(paths.state, 'notifications.json'), 'utf8');
-  assert.equal(raw.includes('"items"'), false);
+  const again = new NotificationCenter({ paths });
+  const list = await again.list();
+  assert.deepEqual(list.items.map((item) => item.kind), ['sillytavernCrashed', 'installFinished']);
+  assert.equal((await again.markRead([second!.id])).unread, 1);
+  assert.equal((await again.markRead()).unread, 0);
+  await again.clear();
+  assert.deepEqual(again.summary(), { unread: 0, latestId: null });
 });
 
 test('the same thing is said once per window, however often it happens', async () => {
@@ -105,14 +70,17 @@ test('the same thing is said once per window, however often it happens', async (
 });
 
 test('a notification is put into words in the language asked for', () => {
-  const failed: ManagerNotification = { id: 'n1', kind: 'operationFailed', level: 'error', createdAt: '2026-09-28T10:00:00.000Z', params: { job: 'r2Upload', reason: 'network down' } };
+  const failed: ManagerNotification = { id: 'n1', kind: 'operationFailed', level: 'error', createdAt: '2026-09-28T10:00:00.000Z', readAt: null, params: { job: 'r2Upload', reason: 'network down' } };
   assert.deepEqual([renderNotification(failed, 'vi').title, renderNotification(failed, 'vi').body], ['Sao lưu lên cloud không thành công', 'network down']);
   assert.equal(renderNotification(failed, 'en').title, 'The cloud backup did not finish');
-  assert.equal(renderNotification(failed, 'en').url, null);
+  const news: ManagerNotification = { id: 'n2', kind: 'broadcast', level: 'info', createdAt: '2026-09-28T10:00:00.000Z', readAt: null, broadcast: { title: { en: 'Hello', vi: 'Xin chào' }, body: { en: 'Body', vi: '' }, url: 'https://stm.example/news' } };
+  const rendered = renderNotification(news, 'vi');
+  // A missing translation falls back to the English it was written in.
+  assert.deepEqual([rendered.title, rendered.body, rendered.url], ['Xin chào', 'Body', 'https://stm.example/news']);
 });
 
-test('what the manager logs triggers notifications, and backups working again is said once', async () => {
-  const { center: bell, emitted } = await center();
+test('what the manager logs rings the bell, and backups working again is said once', async () => {
+  const { center: bell } = await center();
   const watch = rules(bell);
   watch.onLog(logEvent('sillytavern.exited', '[sillytavern] exited on its own (code 1)', { detail: 'code 1' }));
   watch.onLog(logEvent('backup.scheduleSkipped', '[backup] scheduled backup skipped: disk full', { reason: 'disk full' }));
@@ -122,41 +90,43 @@ test('what the manager logs triggers notifications, and backups working again is
   watch.onLog(logEvent('backup.scheduleRecovered', '[backup] scheduled backups are working again'));
   watch.onLog('a plain line from SillyTavern itself');
   await settle();
-  assert.deepEqual(emitted.map((item) => item.kind), ['sillytavernCrashed', 'backupFailed', 'backupRecovered']);
+  const kinds = (await bell.list()).items.map((item) => item.kind).reverse();
+  assert.deepEqual(kinds, ['sillytavernCrashed', 'backupFailed', 'backupRecovered']);
 });
 
 test('running out of memory is said as that, with the file that most likely filled it', async () => {
-  const { center: bell, emitted } = await center();
+  const { center: bell } = await center();
   rules(bell, { largestFile: async () => ({ name: 'chats/Seraphina/long.jsonl', bytes: 180 * 1024 * 1024 }) })
     .onLog(logEvent('sillytavern.outOfMemory', '[sillytavern] ran out of the 1077 MiB of memory it may use and stopped (signal SIGABRT)', { heap: 1077, detail: 'signal SIGABRT' }));
   await settle();
-  assert.deepEqual(emitted.map((item) => [item.kind, item.level]), [['sillytavernOutOfMemory', 'error']]);
-  const said = renderNotification(emitted[0] as ManagerNotification, 'vi');
+  const items = (await bell.list()).items;
+  assert.deepEqual(items.map((item) => [item.kind, item.level]), [['sillytavernOutOfMemory', 'error']]);
+  const said = renderNotification(items[0] as ManagerNotification, 'vi');
   assert.equal(said.title, 'SillyTavern hết bộ nhớ');
   assert.ok(said.body.includes('1077 MB') && said.body.includes('chats/Seraphina/long.jsonl (180 MB)'), said.body);
 
   // With no file to point at, it is still a crash, said the old way.
-  const { center: other, emitted: otherEmitted } = await center();
+  const { center: other } = await center();
   rules(other, { largestFile: async () => null }).onLog(logEvent('sillytavern.outOfMemory', '[sillytavern] ran out', { heap: 1077, detail: 'signal SIGABRT' }));
   await settle();
-  assert.deepEqual(otherEmitted.map((item) => [item.kind, item.params?.detail]), [['sillytavernCrashed', 'signal SIGABRT']]);
+  assert.deepEqual((await other.list()).items.map((item) => [item.kind, item.params?.detail]), [['sillytavernCrashed', 'signal SIGABRT']]);
 });
 
 test('a dropped tunnel is only news once it has stayed down', async () => {
-  const { center: bell, emitted } = await center();
+  const { center: bell } = await center();
   let down = false;
   const watch = rules(bell, { tunnelDown: () => down });
   watch.onLog(logEvent('cloudflared.exited', '[cloudflared] exited on its own', { detail: 'code 1' }));
   await settle();
-  assert.equal(emitted.length, 0, 'it came straight back');
+  assert.equal(bell.summary().unread, 0, 'it came straight back');
   down = true;
   watch.onLog(logEvent('cloudflared.exited', '[cloudflared] exited on its own', { detail: 'code 1' }));
   await settle();
-  assert.deepEqual(emitted.map((item) => item.kind), ['tunnelDown']);
+  assert.deepEqual((await bell.list()).items.map((item) => item.kind), ['tunnelDown']);
 });
 
 test('jobs somebody started say how they ended, and a stopped one says nothing', async () => {
-  const { center: bell, emitted } = await center();
+  const { center: bell } = await center();
   const watch = rules(bell);
   const job = (kind: Job['kind'], state: Job['state']): Job => ({ id: `job-${kind}-${state}`, kind, state, progress: 100, step: '', installationId: null, createdAt: '', updatedAt: '', error: state === 'failed' ? 'no room' : null });
   watch.onJob(job('r2Upload', 'succeeded'));
@@ -164,12 +134,13 @@ test('jobs somebody started say how they ended, and a stopped one says nothing',
   watch.onJob(job('backup', 'canceled'));
   watch.onJob(job('installation', 'succeeded'));
   await settle();
-  assert.deepEqual(emitted.map((item) => item.kind), ['cloudBackupDone', 'operationFailed']);
-  assert.deepEqual(emitted[1]?.params, { job: 'restore', reason: 'no room' });
+  const items = [...(await bell.list()).items].reverse();
+  assert.deepEqual(items.map((item) => item.kind), ['cloudBackupDone', 'operationFailed']);
+  assert.deepEqual(items[1]?.params, { job: 'restore', reason: 'no room' });
 });
 
 test('the slow clock tells of space, the cloud allowance and new releases, each once', async () => {
-  const { center: bell, emitted } = await center();
+  const { center: bell } = await center();
   const watch = rules(bell, {
     freeBytes: async () => ({ free: 500 * 1024 ** 2, total: 64 * 1024 ** 3 }),
     cloudUse: async () => ({ storage: 0.5, writes: 0.93, reads: 0.1 }),
@@ -179,14 +150,15 @@ test('the slow clock tells of space, the cloud allowance and new releases, each 
   });
   await watch.look();
   await watch.look();
-  assert.deepEqual(emitted.map((item) => item.kind), ['diskLow', 'cloudQuota', 'sillytavernUpdate']);
-  assert.deepEqual(emitted[1]?.params, { percent: 93, what: 'writes' });
-  assert.equal(renderNotification(emitted[0]!, 'en').body, 'Only 500.0 MB is left where the manager keeps your data.');
+  const items = [...(await bell.list()).items].reverse();
+  assert.deepEqual(items.map((item) => item.kind), ['diskLow', 'cloudQuota', 'sillytavernUpdate']);
+  assert.deepEqual(items[1]?.params, { percent: 93, what: 'writes' });
+  assert.equal(renderNotification(items[0]!, 'en').body, 'Only 500.0 MB is left where the manager keeps your data.');
 });
 
 test('cloud sign-out notifies immediately, reminds every 24h while unresolved, and stops when reconnected', async () => {
   let clock = Date.parse('2026-09-28T10:00:00.000Z');
-  const { center: bell, paths, emitted } = await center(() => new Date(clock));
+  const { center: bell, paths } = await center(() => new Date(clock));
   let health: BackupHealth = {
     local: { on: true, lastAt: null },
     cloud: { on: true, lastAt: '2026-09-28T09:00:00.000Z' },
@@ -201,42 +173,41 @@ test('cloud sign-out notifies immediately, reminds every 24h while unresolved, a
   // Immediate notification from the log event when sign-out is detected.
   watch.onLog(logEvent('r2.cloudSignedOut', '[r2] signed out', { provider: 'Google Drive' }));
   await settle();
-  assert.deepEqual(emitted.map((item) => [item.kind, item.level]), [['cloudSignedOut', 'error']]);
-  assert.equal(renderNotification(emitted[0]!, 'vi').body, 'Google Drive đã đăng xuất. Kết nối lại để sao lưu tiếp.');
-  assert.equal(renderNotification(emitted[0]!, 'en').body, 'Google Drive was signed out. Reconnect to keep backing up.');
+  const initial = (await bell.list()).items;
+  assert.deepEqual(initial.map((item) => [item.kind, item.level]), [['cloudSignedOut', 'error']]);
+  assert.equal(renderNotification(initial[0]!, 'vi').body, 'Google Drive đã đăng xuất. Kết nối lại để sao lưu tiếp.');
+  assert.equal(renderNotification(initial[0]!, 'en').body, 'Google Drive was signed out. Reconnect to keep backing up.');
 
   // Within 24h, look() does not re-emit, even across a restart.
   clock += 2 * 60 * 60 * 1000;
   await watch.look();
   assert.equal(calls, 1, 'look() reads backupHealth once');
-  assert.equal(emitted.length, 1);
+  assert.equal((await bell.list()).items.length, 1);
 
-  await savedKey(paths, 'cloudSignedOut');
+  await saved(paths, 1);
   const restartedBell = new NotificationCenter({ paths, now: () => new Date(clock) });
-  const restartedEmitted: ManagerNotification[] = [];
-  restartedBell.subscribe((item) => { restartedEmitted.push(item); });
   const restartedWatch = rules(restartedBell, {
     now: () => new Date(clock),
     backupHealth: async () => health,
   });
   await restartedWatch.look();
-  assert.equal(restartedEmitted.length, 0, 'restarting within 24h does not re-emit');
+  assert.equal((await restartedBell.list()).items.length, 1, 'restarting within 24h does not re-emit');
 
   // After 24h while still signed out, look() reminds once more.
   clock += 23 * 60 * 60 * 1000;
   await restartedWatch.look();
-  assert.equal(restartedEmitted.length, 1);
+  assert.equal((await restartedBell.list()).items.length, 2);
 
   // Once reconnected, reminders stop even after another 24h.
   health = { ...health, trouble: null };
   clock += 25 * 60 * 60 * 1000;
   await restartedWatch.look();
-  assert.equal(restartedEmitted.length, 1);
+  assert.equal((await restartedBell.list()).items.length, 2);
 });
 
 test('backupFailed repeats every 24h via look(), and recovery fires only on backup.scheduleRecovered', async () => {
   let clock = Date.parse('2026-09-28T10:00:00.000Z');
-  const { center: bell, emitted } = await center(() => new Date(clock));
+  const { center: bell } = await center(() => new Date(clock));
   let health: BackupHealth = {
     local: { on: true, lastAt: '2026-09-28T09:30:00.000Z' },
     cloud: { on: true, lastAt: '2026-09-28T08:00:00.000Z' },
@@ -252,30 +223,31 @@ test('backupFailed repeats every 24h via look(), and recovery fires only on back
   // Local ZIP alone does not claim recovery.
   watch.onLog(logEvent('backup.scheduledSnapshot', 'local ok', { name: 'a.zip' }));
   await settle();
-  assert.deepEqual(emitted.map((item) => item.kind), ['backupFailed']);
+  assert.deepEqual((await bell.list()).items.map((item) => item.kind), ['backupFailed']);
 
   // Still failing 12h later: suppressed.
   clock += 12 * 60 * 60 * 1000;
   await watch.look();
-  assert.equal(emitted.length, 1);
+  assert.equal((await bell.list()).items.length, 1);
 
   // Still failing 24h after the first notice: look() sends the reminder.
   clock += 13 * 60 * 60 * 1000;
   await watch.look();
-  assert.equal(emitted.length, 2);
-  assert.equal(emitted[1]?.kind, 'backupFailed');
-  assert.equal(emitted[1]?.params?.reason, 'storage ceiling');
+  const items = (await bell.list()).items;
+  assert.equal(items.length, 2);
+  assert.equal(items[0]?.kind, 'backupFailed');
+  assert.equal(items[0]?.params?.reason, 'storage ceiling');
 
-  // Once the scheduler finishes a clean tick, backup.scheduleRecovered emits backupRecovered.
+  // Once the scheduler finishes a clean tick, backup.scheduleRecovered rings backupRecovered.
   health = { ...health, trouble: null };
   watch.onLog(logEvent('backup.scheduleRecovered', 'recovered'));
   await settle();
-  assert.equal(emitted.at(-1)?.kind, 'backupRecovered');
+  assert.equal((await bell.list()).items[0]?.kind, 'backupRecovered');
 });
 
 test('backupIncomplete warns with file count at most every 24h, and backupNowhere warns every 7 days', async () => {
   let clock = Date.parse('2026-09-28T10:00:00.000Z');
-  const { center: bell, paths, emitted } = await center(() => new Date(clock));
+  const { center: bell, paths } = await center(() => new Date(clock));
   let health: BackupHealth = {
     local: { on: true, lastAt: '2026-09-28T09:00:00.000Z' },
     cloud: { on: false, lastAt: null },
@@ -285,16 +257,17 @@ test('backupIncomplete warns with file count at most every 24h, and backupNowher
 
   await watch.look();
   await watch.look();
-  assert.equal(emitted.length, 1);
-  assert.equal(emitted[0]?.kind, 'backupIncomplete');
-  assert.equal(emitted[0]?.level, 'warning');
-  assert.equal(emitted[0]?.params?.count, '3');
-  assert.ok(renderNotification(emitted[0]!, 'vi').body.includes('3'));
-  assert.ok(renderNotification(emitted[0]!, 'en').body.includes('3'));
+  let items = (await bell.list()).items;
+  assert.equal(items.length, 1);
+  assert.equal(items[0]?.kind, 'backupIncomplete');
+  assert.equal(items[0]?.level, 'warning');
+  assert.equal(items[0]?.params?.count, '3');
+  assert.ok(renderNotification(items[0]!, 'vi').body.includes('3'));
+  assert.ok(renderNotification(items[0]!, 'en').body.includes('3'));
 
   clock += 24 * 60 * 60 * 1000;
   await watch.look();
-  assert.equal(emitted.length, 2);
+  assert.equal((await bell.list()).items.length, 2);
 
   // Switch to nowhere: warns once, stays quiet across a restart for 7 days, then reminds.
   health = {
@@ -303,28 +276,26 @@ test('backupIncomplete warns with file count at most every 24h, and backupNowher
     trouble: { code: 'nowhere', since: null, detail: null },
   };
   await watch.look();
-  const nowhere = emitted.at(-1)!;
-  assert.equal(nowhere.kind, 'backupNowhere');
-  assert.equal(nowhere.level, 'warning');
-  assert.ok(renderNotification(nowhere, 'vi').title.length > 0);
-  assert.ok(renderNotification(nowhere, 'en').title.length > 0);
+  items = (await bell.list()).items;
+  assert.equal(items[0]?.kind, 'backupNowhere');
+  assert.equal(items[0]?.level, 'warning');
+  assert.ok(renderNotification(items[0]!, 'vi').title.length > 0);
+  assert.ok(renderNotification(items[0]!, 'en').title.length > 0);
 
   clock += 6 * 24 * 60 * 60 * 1000;
   const afterRestart = new NotificationCenter({ paths, now: () => new Date(clock) });
-  const restartedEmitted: ManagerNotification[] = [];
-  afterRestart.subscribe((item) => { restartedEmitted.push(item); });
   const restartedWatch = rules(afterRestart, { now: () => new Date(clock), backupHealth: async () => health });
   await restartedWatch.look();
-  assert.equal(restartedEmitted.filter((item) => item.kind === 'backupNowhere').length, 0);
+  assert.equal((await afterRestart.list()).items.filter((item) => item.kind === 'backupNowhere').length, 1);
 
   clock += 24 * 60 * 60 * 1000;
   await restartedWatch.look();
-  assert.equal(restartedEmitted.filter((item) => item.kind === 'backupNowhere').length, 1);
+  assert.equal((await afterRestart.list()).items.filter((item) => item.kind === 'backupNowhere').length, 2);
 });
 
 test('a network failure followed by a clean no-op tick clears health and emits exactly one backupRecovered', async () => {
   let clock = Date.parse('2026-09-28T10:00:00.000Z');
-  const { center: bell, emitted } = await center(() => new Date(clock));
+  const { center: bell } = await center(() => new Date(clock));
   let offline = true;
   const r2Config = {
     mode: 'keys',
@@ -430,5 +401,6 @@ test('a network failure followed by a clean no-op tick clears health and emits e
   await settle();
 
   assert.equal((await readHealth()).trouble, null);
-  assert.deepEqual(emitted.map((item) => item.kind), ['backupFailed', 'backupRecovered']);
+  const kinds = (await bell.list()).items.map((item) => item.kind).reverse();
+  assert.deepEqual(kinds, ['backupFailed', 'backupRecovered']);
 });
