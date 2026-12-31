@@ -1,13 +1,14 @@
 import { useState } from 'react';
 import { useConnect } from './connect.js';
-import { AddressLine, Bar, Button, Hint, LinkRow, Page, Row, SwitchRow, useTalk } from './kit.js';
+import { AddressLine, Bar, Button, Hint, LinkRow, Row, SwitchRow, useTalk } from './kit.js';
 import { useAct, useManager, useResource } from './manager.js';
+import { Page } from './parts.js';
 import { PinSheet } from './password.js';
 import { resolvePublicLinks, shownHostAddress, tailscaleView, wifiAddress, type AccessWay } from './access-model.js';
 
 const TAILSCALE_DOWNLOAD_URL = 'https://tailscale.com/download';
 
-export function AccessScreen({ back }: { back: () => void }) {
+export function AccessScreen() {
   const { t, status, call } = useManager();
   const { say, ask } = useTalk();
   const { connect, waiting } = useConnect();
@@ -72,7 +73,7 @@ export function AccessScreen({ back }: { back: () => void }) {
     });
   };
 
-  return <Page t={t} title={t('access.title')} back={back}>
+  return <Page title={t('access.title')}>
     <div className="two">
       <section className="card">
         <SwitchRow

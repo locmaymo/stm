@@ -7,8 +7,8 @@
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type {
-  BackupHealth, BackupManifest, ConfigDocument, ConsoleStatus, DataSummary, Installation, Job, KeptData, LegalReview, ManagerUpdateStatus,
-  OnlineState, Profile, R2Config, R2SnapshotSummary, SaverState, StartupSettings, StorageDurabilityReport, VersionOption,
+  BackupHealth, BackupManifest, ConfigDocument, ConsoleStatus, DataSummary, ExtrasSettings, Installation, Job, KeptData, LegalReview, ManagerUpdateStatus,
+  NotificationList, OnlineState, Profile, R2Config, R2SnapshotSummary, SaverState, StartupSettings, StorageDurabilityReport, SystemSnapshot, VersionOption,
 } from '../../../../packages/contracts/src/index.js';
 import { translateStep } from '../../../../packages/contracts/src/index.js';
 import { failures, logCatalog, translator, type Fail, type Translate } from '../i18n.js';
@@ -34,6 +34,11 @@ export interface Resources {
   readonly update: ManagerUpdateStatus;
   readonly legal: LegalReview;
   readonly session: { readonly managerPassword?: boolean };
+  /** What STM does beyond running SillyTavern. */
+  readonly extras: { readonly extras: ExtrasSettings };
+  readonly notifications: NotificationList;
+  /** Memory, disk and what takes it up; the manager measures it now and then. */
+  readonly system: SystemSnapshot;
 }
 export type ResourceName = keyof Resources;
 
@@ -53,6 +58,9 @@ const PATHS: Readonly<Record<ResourceName, string>> = {
   update: '/api/v1/manager-update',
   legal: '/api/v1/legal',
   session: '/api/v1/auth/session',
+  extras: '/api/v1/extras',
+  notifications: '/api/v1/notifications',
+  system: '/api/v1/system',
 };
 
 /** The manager said no, in a sentence already fit to show. */

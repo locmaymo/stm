@@ -209,7 +209,7 @@ test('the script is one a browser can run, in two languages, and never writes HT
 
 const PAGE = '<!doctype html><html><head><title>SillyTavern</title></head><body></body></html>';
 
-async function door(t: TestContext, options: { promptTools?: boolean; replies?: GatewayReplies }): Promise<{ base: string; cookie: string; seen: IncomingMessage[] }> {
+async function door(t: TestContext, options: { promptTools?: () => boolean; replies?: GatewayReplies }): Promise<{ base: string; cookie: string; seen: IncomingMessage[] }> {
   const seen: IncomingMessage[] = [];
   const upstream: Server = createServer((request, response) => { seen.push(request); response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', etag: '"theirs"' }); response.end(PAGE); });
   await new Promise<void>((resolve) => { upstream.listen(0, '127.0.0.1', resolve); });
@@ -229,7 +229,7 @@ async function door(t: TestContext, options: { promptTools?: boolean; replies?: 
 const opening = (cookie: string): Record<string, string> => ({ cookie, accept: 'text/html', 'sec-fetch-dest': 'document', 'accept-encoding': 'gzip', 'if-none-match': '"old"' });
 
 test('the helper is in the page and its script only behind the door', async (t) => {
-  const { base, cookie, seen } = await door(t, { promptTools: true });
+  const { base, cookie, seen } = await door(t, { promptTools: () => true });
   assert.equal((await fetch(`${base}${PROMPTS_SCRIPT_PATH}`)).status, 401);
   const opened = await fetch(`${base}/`, { headers: opening(cookie) });
   const html = await opened.text();
@@ -256,7 +256,7 @@ test('a door without the helper leaves the page and the path alone, and one with
   assert.equal(await (await fetch(`${bare.base}${PROMPTS_SCRIPT_PATH}`, { headers: { cookie: bare.cookie } })).text(), PAGE, 'it is SillyTavern’s to answer');
   const nothing = async (): Promise<void> => undefined;
   const replies: GatewayReplies = { presence: () => undefined, reply: nothing, expect: () => undefined, publicKey: async () => '', preview: async () => null, setPreview: async () => false, anyone: async () => false, subscribe: nothing, unsubscribe: nothing, revoked: () => undefined };
-  const both = await door(t, { promptTools: true, replies });
+  const both = await door(t, { promptTools: () => true, replies });
   const html = await (await fetch(`${both.base}/`, { headers: opening(both.cookie) })).text();
   assert.ok(html.includes('/__stm/notify.js') && html.includes(PROMPTS_SCRIPT_PATH));
 });
@@ -294,4 +294,12 @@ test('the helper waits for SillyTavern however long it takes to come up', () => 
   page.SillyTavern = { getContext: () => ({}) };
   (next as unknown as () => void)();
   assert.ok(asked > before + 1, 'and puts its tools in once SillyTavern is there');
+});
+
+test('turned off, the helper is gone from the next page and back when turned on', async (t) => {
+  let on = false;
+  const { base, cookie } = await door(t, { promptTools: () => on });
+  assert.equal(await (await fetch(`${base}/`, { headers: opening(cookie) })).text(), PAGE);
+  on = true;
+  assert.ok((await (await fetch(`${base}/`, { headers: opening(cookie) })).text()).includes(PROMPTS_SCRIPT_PATH));
 });

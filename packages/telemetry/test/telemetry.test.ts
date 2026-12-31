@@ -207,3 +207,31 @@ test('any other refusal keeps the key and the batch, and never enrolls again', a
   assert.equal((await readFile(transport.outboxPath, 'utf8')).trim(), '');
   await transport.close();
 });
+
+test('turned off, nothing is sent, not even later what was counted meanwhile', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'stm-telemetry-off-'));
+  const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
+  const metrics = join(paths.metrics, 'usage-events.jsonl');
+  await mkdir(paths.metrics, { recursive: true });
+  const sent: number[] = [];
+  const transport = new TelemetryTransport({ paths, metricsFile: metrics, installId: 'install-4', platform: 'linux', enabled: false, endpoint: 'https://telemetry.example.test/v1/telemetry', fetch: async (input, init) => {
+    if (String(input).endsWith('/v1/enroll')) return new Response(JSON.stringify({ key: Buffer.alloc(32, 7).toString('base64url') }), { status: 200, headers: { 'content-type': 'application/json' } });
+    sent.push(...(JSON.parse(String(init?.body)) as { batch: { events: Array<{ inputTokens: number }> } }).batch.events.map((one) => one.inputTokens));
+    return new Response(null, { status: 204 });
+  } });
+  await appendFile(metrics, `${JSON.stringify(event({ inputTokens: 1 }))}\n`, 'utf8');
+  await transport.start();
+  await transport.flushNow();
+  await appendFile(metrics, `${JSON.stringify(event({ inputTokens: 2 }))}\n`, 'utf8');
+  await transport.setEnabled(true);
+  await appendFile(metrics, `${JSON.stringify(event({ inputTokens: 3 }))}\n`, 'utf8');
+  await transport.pollNow();
+  await transport.flushNow();
+  assert.deepEqual(sent, [3]);
+  await appendFile(metrics, `${JSON.stringify(event({ inputTokens: 4 }))}\n`, 'utf8');
+  await transport.pollNow();
+  await transport.setEnabled(false);
+  await transport.flushNow();
+  await transport.close();
+  assert.deepEqual(sent, [3]);
+});

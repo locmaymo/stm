@@ -31,6 +31,8 @@ export interface TelemetryTransportOptions {
   readonly installId: string;
   readonly platform: PlatformKind;
   readonly appVersion?: string;
+  /** Whether anything is sent at all; it is unless this says no. See `setEnabled`. */
+  readonly enabled?: boolean;
   readonly endpoint?: string;
   readonly enrollmentEndpoint?: string;
   readonly enrollmentToken?: string;
@@ -70,6 +72,7 @@ export class TelemetryTransport {
   private flushTimer: NodeJS.Timeout | null = null;
   private busy = false;
   private closed = false;
+  private enabled: boolean;
   private signingKey: string | null = null;
   private startupFlush: Promise<void> = Promise.resolve();
   /**
@@ -93,6 +96,7 @@ export class TelemetryTransport {
     this.enrollmentToken = options.enrollmentToken?.trim() || null;
     this.request = options.fetch ?? globalThis.fetch;
     this.logger = options.logger ?? (() => undefined);
+    this.enabled = options.enabled ?? true;
     this.pollIntervalMs = options.pollIntervalMs ?? 5_000;
     this.flushIntervalMs = options.flushIntervalMs ?? 10_000;
     this.signingKeyPath = join(this.paths.outbox, 'telemetry-identity.json');
@@ -112,6 +116,23 @@ export class TelemetryTransport {
     // Network enrollment/delivery is deliberately detached from manager
     // startup. A slow or unavailable receiver must never delay the UI.
     this.startupFlush = this.flush();
+  }
+
+  /**
+   * Send, or stop sending.
+   *
+   * Off means nothing leaves: what was waiting is thrown away, and what is
+   * counted while it is off is read past, so turning it on again later does
+   * not send it after all.
+   */
+  public async setEnabled(on: boolean): Promise<void> {
+    if (on === this.enabled) return;
+    // Turning on: what was counted until now is read past first.
+    if (on) await this.poll();
+    this.pending = [];
+    this.pendingUsage = [];
+    await rm(this.outboxPath, { force: true });
+    this.enabled = on;
   }
 
   public async close(): Promise<void> {
@@ -163,6 +184,10 @@ export class TelemetryTransport {
           }
         }
       }
+      if (!this.enabled) {
+        this.pending = [];
+        this.pendingUsage = [];
+      }
       // Persist the cursor only after the events have reached the durable
       // outbox. A crash between these operations must not lose telemetry.
       await this.enqueuePending();
@@ -204,7 +229,7 @@ export class TelemetryTransport {
   }
 
   private async flush(): Promise<void> {
-    if (this.busy || this.closed && this.pending.length === 0) return;
+    if (!this.enabled || this.busy || this.closed && this.pending.length === 0) return;
     this.busy = true;
     try {
       await this.enqueuePending();

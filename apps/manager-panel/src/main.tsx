@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { Gate } from './app/gate.js';
 import { CloudflareReturn } from './cloudflare-return.js';
 import { cloudflareReturn, isReturnWindow } from './oauth.js';
-import { browserEnvironment, browserStorage, readPreferences } from './preferences.js';
+import { browserEnvironment, browserStorage, isDark, readPreferences } from './preferences.js';
 import './styles.css';
 
 const root = document.getElementById('root');
@@ -27,7 +27,7 @@ const returning = isReturnWindow(returned, window) ? returned : null;
 // the language, so it settles them here instead.
 const chrome = returning ? readPreferences(browserStorage(), browserEnvironment()) : null;
 if (chrome) {
-  document.documentElement.classList.toggle('dark', chrome.theme === 'dark');
+  document.documentElement.classList.toggle('dark', isDark(chrome.theme, browserEnvironment()));
   document.documentElement.lang = chrome.locale;
 }
 

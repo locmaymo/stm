@@ -5,7 +5,7 @@ import { createReadStream } from 'node:fs';
 import { hostname } from 'node:os';
 import { createSocket } from 'node:dgram';
 import { extname, join, relative, resolve, sep } from 'node:path';
-import { applyQuery, BACKUP_PURPOSES, isLogEvent, availableUpdate, backupSearchText, backupSortValue, installationSearchText, installationSortValue, pageInfo, parseTableQuery, runsOnAndroid, snapshotSearchText, snapshotSortValue, logEvent, logLineText, isConsoleStatusSection, KEEP_ONLINE_DEFAULT_MINUTES, OPERATION_JOB_KINDS, SETUP_STEPS, type AccessGatewayState, type AdminSession, type ApiErrorBody, type BackupHealth, type BackupManifest, type BackupPurpose, type ConfigUpdateInput, type ConsoleStatus, type ConsoleStatusSection, type DataSummary, type HealthResponse, type Installation, type Job, type JobKind, type JobState, type KeptData, type LogEntry, type LogEvent, type LogLine, type LogPage, type LogSink, type LogSourceFilter, type LegalReview, type ManagerPorts, type ManagerUpdateStatus, type OnlineState, type PortSettings, type Profile, type ProfileLayout, type RestorePreview, type SetupChecklistState, type SetupStatus, type SetupStep, type StartupSettings, type TunnelState, type VersionSelector } from '../../../packages/contracts/src/index.js';
+import { applyQuery, BACKUP_PURPOSES, isLogEvent, availableUpdate, backupSearchText, backupSortValue, installationSearchText, installationSortValue, pageInfo, parseTableQuery, runsOnAndroid, snapshotSearchText, snapshotSortValue, logEvent, logLineText, isConsoleStatusSection, KEEP_ONLINE_DEFAULT_MINUTES, OPERATION_JOB_KINDS, SETUP_STEPS, type AccessGatewayState, type AdminSession, type ApiErrorBody, type BackupHealth, type BackupManifest, type BackupPurpose, type ConfigUpdateInput, type ConsoleStatus, type ConsoleStatusSection, type DataSummary, type HealthResponse, type Installation, type Job, type JobKind, type JobState, type KeptData, type LogEntry, type LogEvent, type LogLine, type LogPage, type LogSink, type LogSourceFilter, type LegalReview, type ManagerPorts, type ManagerUpdateStatus, type OnlineState, type PortSettings, type Profile, type ProfileLayout, type RestorePreview, type ExtrasSettings, type SetupChecklistState, type SetupStatus, type SetupStep, type StartupSettings, type TunnelState, type VersionSelector } from '../../../packages/contracts/src/index.js';
 import { findTailscaleAddress, getPlatformPaths, onNetworkStorage, PROFILE_STORE_DIR, readNetworkInterfaces, storageDurability, storageMedium, storageReport, workedFromLocalDisk, type NetworkInterfaceMap, type PlatformPaths } from '../../../packages/platform/src/index.js';
 import { INSTALL_CANCELED, RuntimeError, RuntimeManager, type InstallationProgress } from '../../../packages/sillytavern-runtime/src/index.js';
 import { hashPassword, MIN_PASSWORD_LENGTH, validatePasscode, validatePassword, verifyPassword } from './password.js';
@@ -141,6 +141,7 @@ const PROTECTED_PATHS = new Set([
   '/api/v1/startup',
   '/api/v1/checklist',
   '/api/v1/saver',
+  '/api/v1/extras',
   '/api/v1/status',
   '/api/v1/notifications',
   '/api/v1/notifications/read',
@@ -159,6 +160,9 @@ const DEVICES_LOOK_MS = 30 * 1000;
 
 /** How often a console being read checks whether storage holds another machine's settings. */
 const SETTINGS_OFFER_LOOK_MS = 60 * 1000;
+
+/** The extras as they stand, shared by the switch that changes them and the door that obeys them. */
+interface ExtrasHold { now: ExtrasSettings; applyTelemetry?: (on: boolean) => Promise<void> }
 
 /** Nothing to offer; also what is said while this manager is acting on one. */
 const NO_SETTINGS_OFFER: ManagerSettingsOffer = { available: false, label: null, writtenAt: null, mine: false, hasAdminPassword: false, hasAccessPassword: false };
@@ -514,6 +518,8 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
   // origin is compared as written.
   /** Filled in once the listener is up; an ephemeral port is not known before that. */
   let boundPort: number = consolePort;
+  /** What STM does beyond running SillyTavern, as it was last set; read from the state file below. */
+  const extras: ExtrasHold = { now: { promptTools: true, button: true, telemetry: true } };
   const gateway = options.gateway ?? new AccessGateway({
     port: accessPort,
     targetPort: sillyTavernPort,
@@ -552,7 +558,8 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
     },
     // Searching, translating and reading the prompts of a preset, on
     // SillyTavern's own page; see gateway-prompts.ts.
-    promptTools: true,
+    promptTools: () => extras.now.promptTools,
+    button: () => extras.now.button,
     ownExtension: async (name) => prepared !== null && await meansOwnFolder({ runtimePath: prepared.runtimePath, userRoot: await backups.dataRoot(prepared.profile) }, name),
     // A character's reply, told to whoever subscribed from SillyTavern's own
     // page; see replies.ts. Called once requests arrive, like the tools.
@@ -892,6 +899,7 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
   // running the tests would otherwise decide what every test that takes a
   // backup gets.
   const diskBytes = medium.inMemory || process.env.NODE_TEST_CONTEXT !== undefined ? null : await diskSpace(paths.root);
+  extras.now = persisted.extras;
   const saver = options.saver ?? new SaverMode({ env, choice: persisted.saverMode, storage: medium, diskBytes });
   backups.saving = saver.enabled;
   {
@@ -1090,6 +1098,7 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
   announcements?.start();
   const telemetry = options.telemetry ?? new TelemetryTransport({
     paths,
+    enabled: persisted.extras.telemetry,
     metricsFile: metrics.filePath,
     usageFile: activity.logPath,
     installId: persisted.installId,
@@ -1102,6 +1111,7 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
     // running this can act on, and a receiver that is down printed the same
     // line into their terminal every ten seconds.
   });
+  extras.applyTelemetry = (on) => telemetry.setEnabled(on);
   try {
     await telemetry.start();
   } catch {
@@ -1248,6 +1258,7 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
       publishProxies,
       budget,
       saver,
+      extras,
       diskSpace: options.diskSpace,
       readBackupHealth,
       dataSummary,
@@ -1497,6 +1508,7 @@ async function handleRequest(options: {
   readonly budget: WorkerBudget;
   /** Whether the manager keeps disk and memory to the minimum; see `saver.ts`. */
   readonly saver: SaverMode;
+  readonly extras: ExtrasHold;
   readonly diskSpace: ((path: string) => Promise<number | null>) | undefined;
   readonly readBackupHealth: () => Promise<BackupHealth>;
   readonly dataSummary: DataSummaryCache;
@@ -1515,7 +1527,7 @@ async function handleRequest(options: {
   readonly onShutdownRequest: (() => void) | undefined;
   readonly onPushRequest: () => void;
 }): Promise<void> {
-  const { request, response, store, sessions, rateLimiter, handoffs, appToken, isManagerExposed, startedAt, publicOrigins, proxiedOrigin, ports, staticRoot, platform, logger, runtime, jobs, supervisor, tunnel, managerTunnel, earlyLink, gateway, profiles, backups, r2, cloudflare, google, metrics, activity, config, system, releases, online, notifications, push, proxy, publishProxies, budget, saver, diskSpace: measureDisk, readBackupHealth, dataSummary, decorateConfig, decorateSecurity, refreshTailscale, shutdownToken, autoInstall, onShutdownRequest, onPushRequest } = options;
+  const { request, response, store, sessions, rateLimiter, handoffs, appToken, isManagerExposed, startedAt, publicOrigins, proxiedOrigin, ports, staticRoot, platform, logger, runtime, jobs, supervisor, tunnel, managerTunnel, earlyLink, gateway, profiles, backups, r2, cloudflare, google, metrics, activity, config, system, releases, online, notifications, push, proxy, publishProxies, budget, saver, extras, diskSpace: measureDisk, readBackupHealth, dataSummary, decorateConfig, decorateSecurity, refreshTailscale, shutdownToken, autoInstall, onShutdownRequest, onPushRequest } = options;
   // Whether the browser's side of this connection is HTTPS, which is not the
   // same question as whether ours is: a hosted console is reached over HTTPS
   // that a proxy terminates before us, and only the proxy's own header says so.
@@ -1818,7 +1830,7 @@ async function handleRequest(options: {
     if (method !== 'GET' && !requireCsrf(context, session.csrfToken)) {
       return;
     }
-    await handleRuntimeRequest(context, session, appToken !== null, isManagerExposed, store, runtime, jobs, supervisor, tunnel, managerTunnel, gateway, profiles, backups, r2, cloudflare, metrics, activity, config, system, online, proxy, publishProxies, budget, logger, handoffs, saver, sessions, notifications, push, google, readBackupHealth, dataSummary, decorateConfig, decorateSecurity, refreshTailscale, measureDisk);
+    await handleRuntimeRequest(context, session, appToken !== null, isManagerExposed, store, runtime, jobs, supervisor, tunnel, managerTunnel, gateway, profiles, backups, r2, cloudflare, metrics, activity, config, system, online, proxy, publishProxies, budget, logger, handoffs, saver, extras, sessions, notifications, push, google, readBackupHealth, dataSummary, decorateConfig, decorateSecurity, refreshTailscale, measureDisk);
     return;
   }
 
@@ -2157,7 +2169,7 @@ async function adoptRestoredPort(deps: PortAdoptionDeps, port: number): Promise<
   }
 }
 
-async function handleRuntimeRequest(context: RequestContext, session: AdminSession, isApp: boolean, isManagerExposed: () => boolean, store: StateStore, runtime: RuntimeManager, jobs: JobStore, supervisor: ProcessSupervisor, tunnel: TunnelManager, managerTunnel: TunnelManager, gateway: AccessGateway, profiles: ProfileStore, backups: BackupStore, r2: R2Manager, cloudflare: CloudflareConnection | null, metrics: MetricsStore, activity: ActivityMeter, config: ConfigStore, system: SystemStore, online: OnlineKeeper, proxy: ProxyWorkerManager | null, publishProxies: () => void, budget: WorkerBudget, logger: LogSink, handoffs: HandoffStore, saver: SaverMode, sessions: SessionStore, notifications: NotificationCenter, push: WebPush, google: GoogleConnection | null, readBackupHealth: () => Promise<BackupHealth>, dataSummary: DataSummaryCache, decorateConfig: (document: Awaited<ReturnType<ConfigStore['read']>>) => Promise<Awaited<ReturnType<ConfigStore['read']>>>, decorateSecurity: (state: AccessGatewayState, refresh?: boolean) => Promise<AccessGatewayState>, refreshTailscale: (force?: boolean) => Promise<string | null>, measureDisk?: (path: string) => Promise<number | null>): Promise<void> {
+async function handleRuntimeRequest(context: RequestContext, session: AdminSession, isApp: boolean, isManagerExposed: () => boolean, store: StateStore, runtime: RuntimeManager, jobs: JobStore, supervisor: ProcessSupervisor, tunnel: TunnelManager, managerTunnel: TunnelManager, gateway: AccessGateway, profiles: ProfileStore, backups: BackupStore, r2: R2Manager, cloudflare: CloudflareConnection | null, metrics: MetricsStore, activity: ActivityMeter, config: ConfigStore, system: SystemStore, online: OnlineKeeper, proxy: ProxyWorkerManager | null, publishProxies: () => void, budget: WorkerBudget, logger: LogSink, handoffs: HandoffStore, saver: SaverMode, extras: ExtrasHold, sessions: SessionStore, notifications: NotificationCenter, push: WebPush, google: GoogleConnection | null, readBackupHealth: () => Promise<BackupHealth>, dataSummary: DataSummaryCache, decorateConfig: (document: Awaited<ReturnType<ConfigStore['read']>>) => Promise<Awaited<ReturnType<ConfigStore['read']>>>, decorateSecurity: (state: AccessGatewayState, refresh?: boolean) => Promise<AccessGatewayState>, refreshTailscale: (force?: boolean) => Promise<string | null>, measureDisk?: (path: string) => Promise<number | null>): Promise<void> {
   const { pathname, ports, request, response, searchParams } = context;
   const method = request.method ?? 'GET';
   const adoptSillyTavernPort = (port: number): Promise<void> =>
@@ -3392,6 +3404,20 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
    * Takes effect at once: the next scheduled backup is skipped, and the next
    * restore writes without a local safety copy.
    */
+  if (pathname === '/api/v1/extras' && method === 'GET') {
+    sendJson(response, 200, { extras: extras.now });
+    return;
+  }
+  if (pathname === '/api/v1/extras' && method === 'PUT') {
+    const body = await readJson(request);
+    const change: { -readonly [K in keyof ExtrasSettings]?: boolean } = {};
+    if (isRecord(body)) for (const name of ['promptTools', 'button', 'telemetry'] as const) if (typeof body[name] === 'boolean') change[name] = body[name];
+    if (Object.keys(change).length === 0) { sendError(response, 400, 'invalid_input', 'promptTools, button or telemetry must be true or false'); return; }
+    extras.now = await store.setExtras(change);
+    if (change.telemetry !== undefined) await extras.applyTelemetry?.(change.telemetry);
+    sendJson(response, 200, { extras: extras.now });
+    return;
+  }
   if (pathname === '/api/v1/saver' && method === 'GET') {
     sendJson(response, 200, { saver: saver.state() });
     return;

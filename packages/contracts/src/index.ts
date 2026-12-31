@@ -152,6 +152,21 @@ export interface StartupSettings {
   readonly autoStartSillyTavern: boolean;
 }
 
+/**
+ * What STM does beyond running SillyTavern, each on until it is turned off.
+ *
+ * Only what the manager itself decides is here. Whether a device is told about
+ * replies belongs to that device's browser, and is kept there.
+ */
+export interface ExtrasSettings {
+  /** Searching, translating and reading the prompts of a preset. */
+  readonly promptTools: boolean;
+  /** STM's button over SillyTavern, and the panel it opens. */
+  readonly button: boolean;
+  /** Sending the project anonymous counts of use; see packages/telemetry. */
+  readonly telemetry: boolean;
+}
+
 /** The steps on the overview's setup checklist, in the order they are shown. */
 export const SETUP_STEPS = ['install', 'cloudflare', 'password', 'pin', 'r2', 'open'] as const;
 export type SetupStep = typeof SETUP_STEPS[number];

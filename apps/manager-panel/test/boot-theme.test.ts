@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { readPreferences } from '../src/preferences.js';
+import { isDark, readPreferences } from '../src/preferences.js';
 
 const indexHtml = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'index.html'), 'utf8');
 
@@ -29,9 +29,9 @@ function bootTheme(stored: string | null, prefersLight: boolean): 'light' | 'dar
 
 test('the page picks the theme the app would have picked', () => {
   const storage = (theme: string | null) => ({ getItem: (key: string) => key === 'stm-theme' ? theme : null, setItem: () => undefined });
-  for (const stored of [null, 'dark', 'light']) {
+  for (const stored of [null, 'dark', 'light', 'auto']) {
     for (const prefersLight of [true, false]) {
-      const app = readPreferences(storage(stored), { prefersLight }).theme;
+      const app = isDark(readPreferences(storage(stored), { prefersLight }).theme, { prefersLight }) ? 'dark' : 'light';
       assert.equal(bootTheme(stored, prefersLight), app, `stored ${String(stored)}, prefers light ${String(prefersLight)}`);
     }
   }

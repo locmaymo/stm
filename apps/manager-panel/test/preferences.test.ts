@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { preferredLocale, readPreferences, savePreferences } from '../src/preferences.js';
+import { isDark, preferredLocale, readPreferences, savePreferences } from '../src/preferences.js';
 
 test('preferences accept only supported locale and theme values', () => {
   const values = new Map<string, string>([['stm-locale', 'fr'], ['stm-theme', 'sepia']]);
   const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => values.set(key, value) };
-  assert.deepEqual(readPreferences(storage), { locale: 'en', theme: 'dark' });
+  assert.deepEqual(readPreferences(storage), { locale: 'en', theme: 'auto' });
   savePreferences({ locale: 'vi', theme: 'light' }, storage);
   assert.equal(values.get('stm-locale'), 'vi');
   assert.equal(values.get('stm-theme'), 'light');
@@ -15,8 +15,12 @@ test('the browser decides the first visit and a stored choice decides every late
   const empty = { getItem: () => null, setItem: () => undefined };
   assert.deepEqual(
     readPreferences(empty, { languages: ['vi-VN', 'en-US'], prefersLight: true }),
-    { locale: 'vi', theme: 'light' },
+    { locale: 'vi', theme: 'auto' },
   );
+  assert.equal(isDark('auto', { prefersLight: true }), false);
+  assert.equal(isDark('auto', {}), true);
+  assert.equal(isDark('light', {}), false);
+  assert.equal(isDark('dark', { prefersLight: true }), true);
   const chosen = new Map<string, string>([['stm-locale', 'en'], ['stm-theme', 'dark']]);
   assert.deepEqual(
     readPreferences({ getItem: (key: string) => chosen.get(key) ?? null, setItem: () => undefined }, { languages: ['vi'], prefersLight: true }),

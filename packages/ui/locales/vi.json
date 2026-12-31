@@ -12,10 +12,12 @@
     "offline": "STM không trả lời. Kiểm tra xem STM còn chạy không."
   },
   "shell": {
-    "home": "Tổng quan",
+    "home": "Trang chủ",
     "data": "Dữ liệu",
-    "settings": "Thiết lập",
-    "main": "Chính"
+    "extras": "Tiện ích",
+    "settings": "Cài đặt",
+    "main": "Chính",
+    "where": "Vị trí"
   },
   "signin": {
     "title": "Đăng nhập STM",
@@ -439,6 +441,15 @@
     "resetDone": "Đã xoá hết. Đang tải lại…",
     "resetPartial": "Đã xoá, còn sót {count} mục. Đang tải lại…"
   },
+  "tuneview": {
+    "title": "Tuỳ chỉnh"
+  },
+  "machineview": {
+    "title": "RAM và dung lượng"
+  },
+  "advancedview": {
+    "title": "Nâng cao"
+  },
   "logview": {
     "title": "Nhật ký",
     "all": "Tất cả",
@@ -470,6 +481,12 @@
     "documents": "Các văn bản",
     "readingTime": "Đọc khoảng {minutes} phút",
     "online": "Cũng được công bố tại stm.locmaymo.top"
+  },
+  "extrasview": {
+    "title": "Tiện ích"
+  },
+  "statsview": {
+    "title": "Thống kê"
   },
   "console": {
     "heroFailed": "SillyTavern không khởi động được",
@@ -945,8 +962,7 @@
       "budgetShared": "Đã dùng {used} trong {limit} lượt Cloudflare Worker của hôm nay ({percent}%). Địa chỉ cố định của SillyTavern tạm được giữ lại và địa chỉ tunnel được đưa ra thay thế. Hạn mức đặt lại vào nửa đêm UTC. Địa chỉ đã chia sẻ trước đó vẫn đi qua Worker và sẽ ngừng trả lời nếu hết hạn mức trong ngày.",
       "budgetClear": "Hôm nay đã dùng {used} trong {limit} lượt Cloudflare Worker. Các địa chỉ cố định được đưa ra trở lại."
     },
-    "auth": {
-    }
+    "auth": {}
   },
   "notify": {
     "title": "Thông báo",

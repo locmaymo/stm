@@ -12,10 +12,12 @@
     "offline": "STM is not answering. Check that it is running."
   },
   "shell": {
-    "home": "Overview",
+    "home": "Home",
     "data": "Data",
+    "extras": "Extras",
     "settings": "Settings",
-    "main": "Main"
+    "main": "Main",
+    "where": "Where you are"
   },
   "signin": {
     "title": "Sign in to STM",
@@ -439,6 +441,15 @@
     "resetDone": "Erased. Reloading…",
     "resetPartial": "Erased with {count} items left behind. Reloading…"
   },
+  "tuneview": {
+    "title": "Fine-tuning"
+  },
+  "machineview": {
+    "title": "Memory and storage"
+  },
+  "advancedview": {
+    "title": "Advanced"
+  },
   "logview": {
     "title": "Logs",
     "all": "All",
@@ -470,6 +481,12 @@
     "documents": "Documents",
     "readingTime": "About {minutes} minutes to read",
     "online": "Also published at stm.locmaymo.top"
+  },
+  "extrasview": {
+    "title": "Extras"
+  },
+  "statsview": {
+    "title": "Statistics"
   },
   "console": {
     "heroFailed": "SillyTavern could not start",
@@ -945,8 +962,7 @@
       "budgetShared": "{used} of today's {limit} Cloudflare Worker requests are used ({percent}%). SillyTavern's fixed address is held back and the tunnel address is offered instead. The allowance resets at midnight UTC. An address already shared goes on using the Worker and will stop answering if the day runs out.",
       "budgetClear": "{used} of {limit} Cloudflare Worker requests used today. The fixed addresses are being handed out again."
     },
-    "auth": {
-    }
+    "auth": {}
   },
   "notify": {
     "title": "Notifications",

@@ -191,7 +191,9 @@ export interface AccessGatewayOptions {
   /** Reply notifications; see gateway-notify.ts. Without them SillyTavern's pages are passed through untouched. */
   readonly replies?: GatewayReplies;
   /** The helper over SillyTavern's list of prompts; see gateway-prompts.ts. */
-  readonly promptTools?: boolean;
+  readonly promptTools?: () => boolean;
+  /** Whether STM's own button floats over SillyTavern in its window; it does unless this says no. */
+  readonly button?: () => boolean;
   /**
    * Whether "for all users" means the only user there is, for this request
    * about an extension; see `meansOwnFolder` in shared-extensions.ts. The name
@@ -252,7 +254,8 @@ export class AccessGateway {
   private readonly framePolicy: string;
   private readonly tools: GatewayTools | null;
   private readonly replies: GatewayReplies | null;
-  private readonly promptTools: boolean;
+  private readonly promptTools: () => boolean;
+  private readonly button: () => boolean;
   private readonly ownExtension: AccessGatewayOptions['ownExtension'];
   private readonly instance: () => { readonly id: string; readonly ready: boolean } | null;
   private readonly whyDown: () => Promise<GatewayDown>;
@@ -321,7 +324,8 @@ export class AccessGateway {
     this.brandLogo = options.brandLogo ?? null;
     this.tools = options.tools ?? null;
     this.replies = options.replies ?? null;
-    this.promptTools = options.promptTools ?? false;
+    this.promptTools = options.promptTools ?? (() => false);
+    this.button = options.button ?? (() => true);
     this.ownExtension = options.ownExtension;
     this.instance = options.instance ?? (() => null);
     this.whyDown = options.whyDown ?? (() => Promise.resolve({ state: 'starting' }));
@@ -582,7 +586,7 @@ export class AccessGateway {
       if (pathname === WINDOW_PATH) { this.sendWindow(request, response); return; }
       if (pathname.startsWith(TOOLS_PREFIX)) { void this.handleTools(request, response, pathname); return; }
       if (this.replies && (pathname === NOTIFY_SCRIPT_PATH || pathname === NOTIFY_WORKER_PATH || pathname.startsWith(NOTIFY_PREFIX))) { void this.handleNotify(request, response, pathname, this.replies); return; }
-      if (this.promptTools && pathname === PROMPTS_SCRIPT_PATH) { this.sendPromptsScript(request, response); return; }
+      if (this.promptTools() && pathname === PROMPTS_SCRIPT_PATH) { this.sendPromptsScript(request, response); return; }
       if (pathname === INSTANCE_PATH) { void this.sendInstance(request, response, text); return; }
       if (this.staleWrite(request)) {
         response.writeHead(409, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', [STALE_HEADER]: '1' });
@@ -770,7 +774,7 @@ export class AccessGateway {
     // A page opened in the browser gets scripts of this door's, so it is asked for
     // whole and unzipped: there is nothing to add to a compressed one, and an
     // answer that it has not changed would keep a copy without the script.
-    const page = (this.replies !== null || this.promptTools) && method === 'GET' && opensDocument(request);
+    const page = (this.replies !== null || this.promptTools()) && method === 'GET' && opensDocument(request);
     const headers = forwardedHeaders(request);
     if (body !== null) headers['content-length'] = String(Buffer.byteLength(body));
     if (page) for (const name of ['accept-encoding', 'if-none-match', 'if-modified-since']) delete headers[name];
@@ -986,7 +990,7 @@ export class AccessGateway {
       const html = original.toString('utf8');
       let changed = html;
       if (this.replies) changed = withNotifyScript(changed, this.instance()?.id ?? null) ?? changed;
-      if (this.promptTools) changed = withPromptsScript(changed) ?? changed;
+      if (this.promptTools()) changed = withPromptsScript(changed) ?? changed;
       const body = changed === html ? original : Buffer.from(changed, 'utf8');
       for (const name of Object.keys(headers)) {
         if (['content-length', 'etag', 'last-modified'].includes(name.toLowerCase())) delete headers[name];

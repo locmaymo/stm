@@ -141,9 +141,10 @@ export function Bar({ percent }: { percent: number | null }) {
   return <div className="bar" role="progressbar" data-unknown={!known} {...(known ? { 'aria-valuenow': Math.round(width), 'aria-valuemin': 0, 'aria-valuemax': 100 } : {})}><i {...(known ? { style: { width: `${width}%` } } : {})} /></div>;
 }
 
-/** One thing worth saying at the top of a page, with the one button that answers it. */
-export function Notice({ tone, title, note, action, children }: { tone?: 'bad'; title: string; note?: ReactNode; action?: ReactNode; children?: ReactNode }) {
+/** One thing worth saying at the top of a page, with the one button that answers it; `lead` says whose it is. */
+export function Notice({ tone, lead, title, note, action, children }: { tone?: 'bad'; lead?: ReactNode; title: string; note?: ReactNode; action?: ReactNode; children?: ReactNode }) {
   return <div className={`card notice${tone ? ' notice-bad' : ''}`} role="status">
+    {lead}
     <div className="grow"><b className={tone ? 'tone-bad' : undefined}>{title}</b>{note ? <><br /><span className="sm mu">{note}</span></> : null}{children}</div>
     {action}
   </div>;
@@ -205,6 +206,14 @@ export interface Ask { readonly title: string; readonly text: ReactNode; readonl
 
 interface Talk { readonly say: (text: string, options?: SayOptions) => void; readonly ask: (question: Ask) => void; readonly showQr: (url: string) => void }
 const TalkContext = createContext<Talk | null>(null);
+const WordsContext = createContext<Translate | null>(null);
+
+/** The words of the language in use, for a piece that is not handed them. */
+export function useWords(): Translate {
+  const words = useContext(WordsContext);
+  if (!words) throw new Error('useWords outside of TalkHost');
+  return words;
+}
 
 /** One line at the bottom, one question at a time, and the QR of an address. */
 export function useTalk(): Talk {
@@ -225,7 +234,7 @@ export function TalkHost({ t, children }: { t: Translate; children: ReactNode })
   }, []);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   const talk = useMemo<Talk>(() => ({ say, ask: setQuestion, showQr: setQr }), [say]);
-  return <TalkContext.Provider value={talk}>
+  return <WordsContext.Provider value={t}><TalkContext.Provider value={talk}>
     {children}
     {qr ? <Sheet t={t} title={t('kit.scan')} onClose={() => setQr(null)}><div style={{ alignSelf: 'center', background: '#fff', borderRadius: 20, padding: 22 }}><QrCode value={qr} label={qr} size={216} /></div><p className="center" style={{ fontWeight: 500, overflowWrap: 'anywhere' }}>{qr}</p></Sheet> : null}
     {question ? <Sheet t={t} title={question.title} onClose={() => setQuestion(null)}>
@@ -233,7 +242,7 @@ export function TalkHost({ t, children }: { t: Translate; children: ReactNode })
       <Button full tone={question.tone ?? 'plain'} onClick={() => { const { onYes } = question; setQuestion(null); onYes(); }}>{question.act}</Button>
     </Sheet> : null}
     {line ? <div className="toast" role="status" aria-live="polite"><span>{line.text}</span>{line.undo ? <button type="button" onClick={() => { line.undo?.(); setLine(null); }}>{t('kit.undo')}</button> : null}</div> : null}
-  </TalkContext.Provider>;
+  </TalkContext.Provider></WordsContext.Provider>;
 }
 
 /** Puts text on the clipboard, including where the page is not on https. */

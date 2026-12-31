@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { KEEP_ONLINE_DEFAULT_MINUTES, logEvent, parseAccessLinks, SETUP_STEPS, type AccessLinkPreference, type AccessLinkPreferences, type AccessLinkTarget, type LogSink, type ManagerState, type SetupStep } from '../../../packages/contracts/src/index.js';
+import { KEEP_ONLINE_DEFAULT_MINUTES, logEvent, parseAccessLinks, SETUP_STEPS, type AccessLinkPreference, type AccessLinkPreferences, type AccessLinkTarget, type ExtrasSettings, type LogSink, type ManagerState, type SetupStep } from '../../../packages/contracts/src/index.js';
 import { getPlatformPaths, type PlatformPaths } from '../../../packages/platform/src/index.js';
 import { LEGAL_META } from '../../../packages/legal/src/index.js';
 import { SILLYTAVERN_PORT } from './ports.js';
@@ -122,6 +122,8 @@ export interface PersistedManagerState {
    * Null is not off: it leaves the answer to how much memory the machine has.
    */
   readonly saverMode: boolean | null;
+  /** What STM does beyond running SillyTavern; all of it until something is turned off. */
+  readonly extras: ExtrasSettings;
   /** Whether SillyTavern's access link has ever been turned on; see `AccessGatewayState.opened`. */
   readonly accessLinkOpened: boolean;
   /**
@@ -271,6 +273,7 @@ export class StateStore {
       keepOnlineMinutes: KEEP_ONLINE_DEFAULT_MINUTES,
       keepOnlineOrigin: null,
       saverMode: null,
+      extras: { promptTools: true, button: true, telemetry: true },
       accessLinkOpened: false,
       firstRunDeferred: false,
       setupStepsDone: [],
@@ -504,6 +507,22 @@ export class StateStore {
     // As they were recorded: a default that came back is still a default.
     await this.setAccessLink('sillyTavern', { ...links.sillyTavern, chosen: links.sillyTavern.chosen === true });
     await this.setAccessLink('manager', { ...links.manager, chosen: links.manager.chosen === true });
+  }
+
+  /** Turn an extra on or off; what is not named stays as it is. */
+  public async setExtras(change: Partial<ExtrasSettings>): Promise<ExtrasSettings> {
+    let extras!: ExtrasSettings;
+    const operation = async (): Promise<void> => {
+      const state = await this.load();
+      extras = { ...state.extras, ...change };
+      const updated: PersistedManagerState = { ...state, extras, updatedAt: this.now().toISOString() };
+      await this.write(updated);
+      this.state = updated;
+    };
+    const previous = this.adminWriteQueue;
+    this.adminWriteQueue = previous.then(operation, operation);
+    await this.adminWriteQueue;
+    return extras;
   }
 
   /** Whether SillyTavern comes up with the manager. */
@@ -872,6 +891,9 @@ export class StateStore {
     const noticeAcknowledgedAt = isNullableString(input.noticeAcknowledgedAt) ? input.noticeAcknowledgedAt : null;
     // Absent in a file written before saver mode existed: nobody has chosen.
     const saverMode = typeof input.saverMode === 'boolean' ? input.saverMode : null;
+    // Absent in a file written before anything could be turned off: all on.
+    const kept = isRecord(input.extras) ? input.extras : {};
+    const extras: ExtrasSettings = { promptTools: kept.promptTools !== false, button: kept.button !== false, telemetry: kept.telemetry !== false };
     const firstRunDeferred = input.firstRunDeferred === true;
     // Absent in a file written before the checklist asked: not yet, as far as
     // anybody can tell.
@@ -908,6 +930,7 @@ export class StateStore {
       keepOnlineMinutes,
       keepOnlineOrigin,
       saverMode,
+      extras,
       accessLinkOpened,
       firstRunDeferred,
       setupStepsDone,

@@ -1,5 +1,6 @@
 export type LocaleCode = 'en' | 'vi';
-export type ThemeMode = 'light' | 'dark';
+/** `auto` is as the device is set, now and when that changes. */
+export type ThemeMode = 'light' | 'dark' | 'auto';
 export type Preferences = { locale: LocaleCode; theme: ThemeMode };
 
 type PreferenceStorage = Pick<Storage, 'getItem' | 'setItem'>;
@@ -38,18 +39,23 @@ export function preferredLocale(languages: readonly string[] = [], timeZone?: st
 export function readPreferences(storage?: PreferenceStorage, environment: EnvironmentHints = {}): Preferences {
   const fallback: Preferences = {
     locale: preferredLocale(environment.languages ?? [], environment.timeZone),
-    theme: environment.prefersLight === true ? 'light' : 'dark',
+    theme: 'auto',
   };
   try {
     const locale = storage?.getItem('stm-locale');
     const theme = storage?.getItem('stm-theme');
     return {
       locale: locale === 'vi' ? 'vi' : locale === 'en' ? 'en' : fallback.locale,
-      theme: theme === 'light' ? 'light' : theme === 'dark' ? 'dark' : fallback.theme,
+      theme: theme === 'light' || theme === 'dark' || theme === 'auto' ? theme : fallback.theme,
     };
   } catch {
     return fallback;
   }
+}
+
+/** Whether that choice is dark on a device set like this. */
+export function isDark(theme: ThemeMode, environment: Pick<EnvironmentHints, 'prefersLight'>): boolean {
+  return theme === 'auto' ? environment.prefersLight !== true : theme === 'dark';
 }
 
 export function savePreferences(preferences: Preferences, storage?: PreferenceStorage): void {

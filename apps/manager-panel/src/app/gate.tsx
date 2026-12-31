@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SetupStatus } from '../../../../packages/contracts/src/index.js';
 import { appToken, chooseEntryScreen, createAppReauth, exchangeAppToken, takeAppTokenFromLocation, type EntryScreen } from '../auth-entry.js';
 import { translator } from '../i18n.js';
-import { browserEnvironment, browserStorage, readPreferences, savePreferences, type Preferences } from '../preferences.js';
+import { browserEnvironment, browserStorage, isDark, readPreferences, savePreferences, type Preferences } from '../preferences.js';
 import { apiFetch, onSessionActive, onSessionExpired, resetSessionWatch, sessionToken, setSessionToken } from '../session.js';
 import { ConnectHost } from './connect.js';
 import { TalkHost } from './kit.js';
@@ -15,6 +15,14 @@ import { RestoreHost } from './restore.js';
 import { Shell } from './shell.js';
 import { SignInScreen } from './sign-in.js';
 import './app.css';
+import './look.css';
+import './tavern.css';
+import './data.css';
+import './settings.css';
+import './extras.css';
+import './welcome.css';
+import './connect.css';
+import './motion.css';
 
 type AuthMode = 'checking' | EntryScreen | 'ready';
 
@@ -30,10 +38,18 @@ export function Gate() {
   const lastStatus = useRef<Pick<SetupStatus, 'setupRequired' | 'app' | 'needsReset'>>({ setupRequired: false });
 
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', preferences.theme === 'dark');
+    const paint = (): void => {
+      const dark = isDark(preferences.theme, browserEnvironment());
+      document.documentElement.classList.toggle('dark', dark);
+      document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    };
+    paint();
     document.documentElement.lang = preferences.locale;
-    document.documentElement.dataset.theme = preferences.theme;
     savePreferences(preferences, browserStorage());
+    if (preferences.theme !== 'auto') return undefined;
+    const device = window.matchMedia('(prefers-color-scheme: light)');
+    device.addEventListener('change', paint);
+    return () => device.removeEventListener('change', paint);
   }, [preferences]);
 
   const readSetupStatus = async (): Promise<Pick<SetupStatus, 'setupRequired' | 'app' | 'needsReset'>> => {

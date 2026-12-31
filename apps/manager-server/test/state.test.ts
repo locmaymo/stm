@@ -110,3 +110,12 @@ test('when both state and backup are unreadable, fresh state requires reset unle
   assert.equal(withApp.adminPasswordHash, null);
   assert.equal(withApp.needsReset, false);
 });
+
+test('what STM adds to SillyTavern is on until it is turned off, and stays off', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'stm-state-extras-'));
+  const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
+  const first = new StateStore({ paths });
+  assert.deepEqual((await first.load()).extras, { promptTools: true, button: true, telemetry: true });
+  assert.deepEqual(await first.setExtras({ button: false }), { promptTools: true, button: false, telemetry: true });
+  assert.deepEqual((await new StateStore({ paths }).load()).extras, { promptTools: true, button: false, telemetry: true });
+});

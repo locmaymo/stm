@@ -4,8 +4,9 @@ import { logCatalog, type MessageKey } from '../i18n.js';
 import { apiFetch } from '../session.js';
 import { useLiveLogs } from '../use-live-logs.js';
 import { usePoll } from '../use-poll.js';
-import { Button, copyText, Page, useTalk } from './kit.js';
+import { Button, copyText, useTalk } from './kit.js';
 import { useManager } from './manager.js';
+import { Page } from './parts.js';
 
 export type LogTab = 'all' | 'error' | 'sillytavern' | 'stm';
 
@@ -56,7 +57,7 @@ export function isNearBottom(scrollTop: number, clientHeight: number, scrollHeig
   return scrollHeight - scrollTop - clientHeight <= slack;
 }
 
-export function LogsScreen({ back }: { back: () => void }) {
+export function LogsScreen() {
   const { t, preferences } = useManager();
   const { say } = useTalk();
   const [tab, setTab] = useState<LogTab>('all');
@@ -136,9 +137,8 @@ export function LogsScreen({ back }: { back: () => void }) {
   };
 
   return <Page
-    t={t}
+
     title={t('logview.title')}
-    back={back}
     end={<Button size="small" disabled={shown.length === 0} onClick={copyAll}>{t('logview.copyAll')}</Button>}
   >
     <div className="line" style={{ flexWrap: 'wrap', gap: 8 }}>

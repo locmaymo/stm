@@ -1,27 +1,44 @@
 /**
- * The console once somebody is in it: the three places, the pages behind them,
+ * The console once somebody is in it: the four places, the pages behind them,
  * and SillyTavern itself over everything.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Blocks, Database, House, SlidersHorizontal } from 'lucide-react';
 import { AccessScreen } from './access.js';
+import { AdvancedScreen } from './advanced.js';
 import { ChatScreen } from './chat.js';
 import { DataScreen } from './data.js';
+import { ExtrasScreen } from './extras.js';
 import { HomeScreen } from './home.js';
-import { Icon, Mark } from './kit.js';
+import { Mark } from './kit.js';
 import { LogsScreen } from './logs.js';
+import { MachineScreen } from './machine.js';
 import { useManager, useResource } from './manager.js';
+import { CrumbContext, useSlide, type Crumb } from './parts.js';
 import { SettingsScreen } from './settings.js';
+import { StatsScreen } from './stats.js';
+import { TuneScreen } from './tune.js';
 import { WelcomeScreen } from './welcome.js';
 
-export type Place = 'home' | 'data' | 'access' | 'settings' | 'logs' | 'chat';
-const PLACES: readonly Place[] = ['home', 'data', 'access', 'settings', 'logs', 'chat'];
+const TABS = [
+  { id: 'home', label: 'shell.home', icon: House },
+  { id: 'data', label: 'shell.data', icon: Database },
+  { id: 'extras', label: 'shell.extras', icon: Blocks },
+  { id: 'settings', label: 'shell.settings', icon: SlidersHorizontal },
+] as const;
+type Tab = (typeof TABS)[number]['id'];
+/** The pages behind the main places, and which one each belongs to. */
+const BEHIND = { access: 'home', logs: 'home', chat: 'home', stats: 'extras', tune: 'settings', machine: 'settings', advanced: 'settings' } as const satisfies Record<string, Tab>;
+type Behind = keyof typeof BEHIND;
+export type Place = Tab | Behind;
+
+function isTab(place: Place): place is Tab { return TABS.some((tab) => tab.id === place); }
 /** How long an installed SillyTavern gets to begin starting before the console opens without it. */
 const STARTS_WITHIN_MS = 6000;
-const TABS = [{ id: 'home', label: 'shell.home' }, { id: 'data', label: 'shell.data' }, { id: 'settings', label: 'shell.settings' }] as const;
 
 function placeFromHash(): Place {
   const name = window.location.hash.slice(1);
-  return PLACES.find((place) => place === name) ?? 'home';
+  return TABS.find((tab) => tab.id === name)?.id ?? (name in BEHIND ? name as Behind : 'home');
 }
 
 /** Where we are, held in the address so the phone's back button works. */
@@ -44,9 +61,15 @@ export function Shell() {
   const process = status?.process.status ?? null;
   const working = Boolean(status?.install);
 
+  // A page behind the main places goes back to the one it was opened from.
+  const [tab, setTab] = useState<Tab>(() => isTab(place) ? place : BEHIND[place]);
+  useEffect(() => { if (isTab(place)) setTab(place); }, [place]);
+  const crumb = useMemo<Crumb | null>(() => isTab(place) ? null : { label: t(`shell.${tab}`), back: () => go(tab) }, [go, place, t, tab]);
+
   // The first screens stay until the SillyTavern they installed is up, which is
   // a little after the installation itself is ready, so they can open it.
   const [welcoming, setWelcoming] = useState(false);
+  const nav = useSlide<HTMLElement>('[aria-current=page]', `${isTab(place) ? place : tab}:${place === 'chat'}:${Boolean(status)}:${ready}:${welcoming}`);
   useEffect(() => {
     if (ready === false) { setWelcoming(true); return undefined; }
     if (!welcoming || ready === null || working || process === 'starting') return undefined;
@@ -68,21 +91,27 @@ export function Shell() {
   // Nothing to run yet: the only things to do are to begin, or to bring data in.
   if (!ready || welcoming) return <WelcomeScreen />;
 
-  const at = place === 'access' ? 'home' : place === 'logs' ? 'settings' : place;
+  const at = isTab(place) ? place : tab;
   return <>
     {place === 'chat' || chatKept ? <ChatScreen active={place === 'chat'} onLeave={() => go('home')} /> : null}
     {place === 'chat' ? null : <>
-      <nav className="nav" aria-label={t('shell.main')}>
-        <div className="nav-brand"><Mark />STM</div>
-        {TABS.map((tab) => <button key={tab.id} type="button" aria-current={at === tab.id ? 'page' : undefined} onClick={() => go(tab.id)}><Icon name={tab.id} />{t(tab.label)}</button>)}
+      <nav className="nav slide" aria-label={t('shell.main')} ref={nav}>
+        <span className="nav-brand"><Mark />STM</span>
+        {TABS.map(({ id, label, icon: Glyph }) => <button key={id} type="button" aria-current={at === id ? 'page' : undefined} onClick={() => go(id)}><Glyph size={22} aria-hidden="true" />{t(label)}</button>)}
+        <span className="nav-foot sm mu">STM {__STM_VERSION__}</span>
       </nav>
-      <main className="screen">
-        {place === 'home' ? <HomeScreen go={go} /> : null}
-        {place === 'data' ? <DataScreen /> : null}
-        {place === 'access' ? <AccessScreen back={() => go('home')} /> : null}
-        {place === 'settings' ? <SettingsScreen go={go} /> : null}
-        {place === 'logs' ? <LogsScreen back={() => go('settings')} /> : null}
-      </main>
+      <main className="screen"><CrumbContext.Provider value={crumb}>
+        {place === 'data' ? <DataScreen />
+          : place === 'access' ? <AccessScreen />
+          : place === 'logs' ? <LogsScreen />
+          : place === 'extras' ? <ExtrasScreen go={go} />
+          : place === 'stats' ? <StatsScreen />
+          : place === 'settings' ? <SettingsScreen go={go} />
+          : place === 'tune' ? <TuneScreen />
+          : place === 'machine' ? <MachineScreen />
+          : place === 'advanced' ? <AdvancedScreen />
+          : <HomeScreen go={go} />}
+      </CrumbContext.Provider></main>
     </>}
   </>;
 }
