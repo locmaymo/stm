@@ -85,9 +85,9 @@
         "sha256": "0c8374c392f60b43eb61437dae1b30d1a45807960a6b80f356a398b6b722ea3a"
       },
       "libssh2": {
-        "version": "1.11.1-3",
-        "filename": "pool/main/libs/libssh2/libssh2_1.11.1-3_aarch64.deb",
-        "sha256": "7116d89d473ea508412204f9ee3cb318274bacd96b49218b3d4193778aa3e0f8"
+        "version": "1.11.1-4",
+        "filename": "pool/main/libs/libssh2/libssh2_1.11.1-4_aarch64.deb",
+        "sha256": "03d43f76358a54ad8f37a77a7d6db27ce89c387e3e3b0b324f367891ec444d23"
       },
       "nodejs-lts": {
         "version": "24.24.0-1",
@@ -197,9 +197,9 @@
         "sha256": "442ae4df82e7777b04f04678de190a63dad8bed5ba8fde07bfa1cfdd55c419a9"
       },
       "libssh2": {
-        "version": "1.11.1-3",
-        "filename": "pool/main/libs/libssh2/libssh2_1.11.1-3_x86_64.deb",
-        "sha256": "8b02b130eaeba13498e41af58144a196cebe68b87fd2b07024bfe3d0c5d839bc"
+        "version": "1.11.1-4",
+        "filename": "pool/main/libs/libssh2/libssh2_1.11.1-4_x86_64.deb",
+        "sha256": "fc7feba4dc6122fde0c97c5607f1f17c9407876677d662319a867ce31fc5b366"
       },
       "nodejs-lts": {
         "version": "24.24.0-1",
