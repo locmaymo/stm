@@ -54,5 +54,5 @@ export function useBackupNow(): BackupNow {
     });
   }, [act, call, config, follow, locale, refresh, say, t]);
 
-  return { busy: pressed || own !== null, percent: transferPercent(config?.transfer ?? null, progress ?? own?.progress ?? null), start };
+  return { busy: pressed || own !== null || Boolean(config?.transfer), percent: transferPercent(config?.transfer ?? null, progress ?? own?.progress ?? null), start };
 }

@@ -1,7 +1,8 @@
 /**
- * Pure formatting, merging, and state selection helpers for the Data screen.
+ * Pure formatting, merging, filtering, and state selection helpers for the Data screen.
  */
 import {
+  backupKind,
   machineName,
   type BackupContents,
   type BackupHealth,
@@ -18,13 +19,39 @@ import type { CloudProvider } from '../cloud-connect.js';
 import { otherDeviceName } from '../devices.js';
 import type { Fail, Translate } from '../i18n.js';
 import type { LocaleCode } from '../preferences.js';
-import { formatKeptTime, formatPointTime, formatSize, localeTagFor } from './data-format.js';
+import {
+  dayKeyFor,
+  formatClock,
+  formatDayHeading,
+  formatKeptTime,
+  formatPointTime,
+  formatSize,
+  localeTagFor,
+} from './data-format.js';
 import type { Tone } from './kit.js';
 import type { RestoreSource } from './restore.js';
 
-export { formatKeptTime, formatPointTime, formatSize };
+export { dayKeyFor, formatClock, formatDayHeading, formatKeptTime, formatPointTime, formatSize, localeTagFor };
+export {
+  LOCAL_BACKUP_CHOICES,
+  R2_HISTORY_CHOICES,
+  R2_UPLOAD_CHOICES,
+  matchHistoryChoice,
+  matchUploadChoice,
+  selectCloudMeter,
+  selectUsageBars,
+  type HistoryPresetId,
+  type LocalSchedulePresetId,
+  type StorageMeterView,
+  type UploadPresetId,
+  type UsageBarItem,
+} from './data-store-model.js';
 
-export const SAVED_PAGE_SIZE = 8;
+export const SAVED_PAGE_SIZE = 5;
+
+/** Two copies of the same profile taken within this window with matching counts merge into one row. */
+const SAME_COPY_WINDOW_MS = 2 * 60 * 1000;
+const MANAGER_ARCHIVE_SUFFIX = /-(scheduled|prerestore|preswitch)\.zip$|-r2-[^.]+\.zip$|-\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}\.zip$/u;
 
 /** True when a cloud destination is linked, including one paused by an expired sign-in. */
 export function isCloudLinked(config: R2Config): boolean {
@@ -46,6 +73,14 @@ export function cloudPlaceName(config: R2Config, t: Translate): string {
   if (config.mode === 'google') return t('dataview.googleDrive');
   if (config.mode === 'cloudflare') return t('dataview.cloudflare');
   return config.bucket || t('dataview.s3Store');
+}
+
+/** Account email, Cloudflare account name, or S3 host for the connected destination. */
+export function cloudAccountLabel(config: R2Config): string | null {
+  if (config.mode === 'google') return config.google?.email ?? null;
+  if (config.mode === 'cloudflare') return config.cloudflare?.account?.name ?? null;
+  if (config.endpoint) return config.endpoint.replace(/^https?:\/\//u, '').replace(/\/.*$/u, '') || config.endpoint;
+  return null;
 }
 
 /** Cloud provider behind the current config, or null for manual S3 keys. */
@@ -70,7 +105,7 @@ export function transferPercent(transfer: R2Transfer | null, jobProgress: number
   return null;
 }
 
-/** Remaining space line for the small Storage sheet. */
+/** Remaining space line for the Storage sheet. */
 export function selectCloudStorageNote(config: R2Config, locale: LocaleCode, t: Translate): string | null {
   if (config.mode === 'google') {
     const storage = config.google?.storage ?? null;
@@ -202,6 +237,51 @@ export interface SavedPoint {
   readonly state: string | null;
   readonly stateTone: Tone;
   readonly source: RestoreSource;
+  readonly here: boolean;
+  readonly cloud: boolean;
+  readonly archive: BackupManifest | null;
+  readonly snapshot: R2SnapshotSummary | null;
+  readonly device: OtherDevice | null;
+  readonly customName: string | null;
+  readonly timeLabel: string;
+  readonly dayKey: string;
+  readonly dayLabel: string;
+  readonly rowTitle: string;
+  readonly rowSub: string;
+  readonly why: string | null;
+  readonly ownerName: string | null;
+  readonly chats: number | null;
+  readonly characters: number | null;
+  readonly worlds: number | null;
+  readonly extensions: number | null;
+  readonly fileCount: number | null;
+  readonly sizeBytes: number | null;
+  readonly missingCount: number;
+  readonly missingNames: readonly string[];
+  readonly placesText: string;
+  readonly placesAria: string;
+}
+
+function isManagerArchiveName(archive: BackupManifest): boolean {
+  if (archive.autoNamed) return true;
+  if (archive.kind) return false;
+  return MANAGER_ARCHIVE_SUFFIX.test(archive.name);
+}
+
+function customArchiveName(archive: BackupManifest | null): string | null {
+  if (!archive) return null;
+  if (archive.source === 'uploaded') return archive.name;
+  return isManagerArchiveName(archive) ? null : archive.name;
+}
+
+function archiveWhyText(archive: BackupManifest | null, t: Translate): string | null {
+  if (!archive) return null;
+  if (archive.purpose === 'before-termux') return t('dataview.whyBeforeTermux');
+  const kind = backupKind(archive);
+  if (kind === 'manual') return t('dataview.whyHand');
+  if (kind === 'before-restore' || kind === 'before-switch') return t('dataview.whyBefore');
+  if (kind === 'uploaded') return t('dataview.whyFile');
+  return null;
 }
 
 function formatChatsPart(count: number, locale: LocaleCode, t: Translate): string {
@@ -230,7 +310,121 @@ function timestampRank(iso: string): number {
   return Number.isNaN(parsed) ? 0 : parsed;
 }
 
-/** Merge cloud snapshots, other devices' latest copies, and local archives, newest first. */
+/** True when a local archive and a cloud snapshot represent the same backup point. */
+function isSameBackupCopy(
+  archive: BackupManifest,
+  snapshot: R2SnapshotSummary,
+  ownProfileIds: readonly string[],
+): boolean {
+  if (archive.createdAt === snapshot.createdAt) return true;
+  const kind = backupKind(archive);
+  if (kind === 'uploaded' || kind === 'before-restore' || kind === 'before-switch') return false;
+  const sameOwnProfile = ownProfileIds.includes(snapshot.profileId) && archive.profileId === snapshot.profileId;
+  if (!sameOwnProfile) return false;
+  const delta = Math.abs(timestampRank(archive.createdAt) - timestampRank(snapshot.createdAt));
+  if (delta > SAME_COPY_WINDOW_MS) return false;
+  if (archive.contents && snapshot.contents) {
+    return archive.contents.chats === snapshot.contents.chats
+      && archive.contents.characters === snapshot.contents.characters;
+  }
+  return false;
+}
+
+function buildPlacesLabels(here: boolean, cloud: boolean, place: string, t: Translate): { readonly text: string; readonly aria: string } {
+  const cloudName = place || t('dataview.cloudCopy');
+  const text = here && cloud
+    ? t('dataview.placesBoth', { cloud: cloudName })
+    : cloud
+      ? t('dataview.placesOnlyCloud', { cloud: cloudName })
+      : t('dataview.placesOnlyHere');
+  return { text, aria: t('dataview.placesAria', { where: text }) };
+}
+
+function buildRowSub(options: {
+  readonly ownerName: string | null;
+  readonly chats: number | null;
+  readonly sizeBytes: number | null;
+  readonly fileCount: number | null;
+  readonly why: string | null;
+  readonly missingCount: number;
+  readonly locale: LocaleCode;
+  readonly t: Translate;
+}): string {
+  const { ownerName, chats, sizeBytes, fileCount, why, missingCount, locale, t } = options;
+  const nf = new Intl.NumberFormat(localeTagFor(locale));
+  const core: string[] = [];
+  if (chats !== null) core.push(formatChatsPart(chats, locale, t));
+  if (sizeBytes !== null) core.push(formatSize(sizeBytes, locale));
+  else if (chats === null && fileCount !== null) core.push(t('dataview.filesCount', { count: nf.format(fileCount) }));
+  const tail: string[] = [];
+  if (ownerName) tail.push(ownerName);
+  if (why) tail.push(why);
+  if (missingCount > 0) tail.push(t('dataview.missingShort', { count: missingCount }));
+  const main = core.join(', ');
+  if (tail.length === 0) return main;
+  return main ? `${main} · ${tail.join(' · ')}` : tail.join(' · ');
+}
+
+function makeSavedPoint(input: {
+  readonly key: string;
+  readonly createdAt: string;
+  readonly meta: string;
+  readonly source: RestoreSource;
+  readonly here: boolean;
+  readonly cloud: boolean;
+  readonly archive: BackupManifest | null;
+  readonly snapshot: R2SnapshotSummary | null;
+  readonly device: OtherDevice | null;
+  readonly contents: BackupContents | undefined;
+  readonly ownerName: string | null;
+  readonly sizeBytes: number | null;
+  readonly fileCount: number | null;
+  readonly place: string;
+  readonly locale: LocaleCode;
+  readonly t: Translate;
+  readonly now: number | undefined;
+}): SavedPoint {
+  const { key, createdAt, meta, source, here, cloud, archive, snapshot, device, contents, ownerName, sizeBytes, fileCount, place, locale, t, now } = input;
+  const { state, stateTone } = pointState(contents, t);
+  const customName = customArchiveName(archive);
+  const timeLabel = formatClock(createdAt, locale);
+  const why = archiveWhyText(archive, t);
+  const places = buildPlacesLabels(here, cloud, place, t);
+  return {
+    key,
+    createdAt,
+    when: formatPointTime(createdAt, locale, t, now),
+    meta,
+    state,
+    stateTone,
+    source,
+    here,
+    cloud,
+    archive,
+    snapshot,
+    device,
+    customName,
+    timeLabel,
+    dayKey: dayKeyFor(createdAt),
+    dayLabel: formatDayHeading(createdAt, locale, t, now),
+    rowTitle: customName ?? timeLabel,
+    rowSub: buildRowSub({ ownerName, chats: contents?.chats ?? null, sizeBytes, fileCount, why, missingCount: contents?.missing.count ?? 0, locale, t }),
+    why,
+    ownerName,
+    chats: contents?.chats ?? null,
+    characters: contents?.characters ?? null,
+    worlds: contents?.worlds ?? null,
+    extensions: contents?.extensions ?? null,
+    fileCount,
+    sizeBytes,
+    missingCount: contents?.missing.count ?? 0,
+    missingNames: contents?.missing.names ?? [],
+    placesText: places.text,
+    placesAria: places.aria,
+  };
+}
+
+/** Merge cloud snapshots, other devices' latest copies, and local archives into one unified list. */
 export function mergeSavedPoints(options: {
   readonly snapshots: readonly R2SnapshotSummary[];
   readonly archives: readonly BackupManifest[];
@@ -247,72 +441,146 @@ export function mergeSavedPoints(options: {
     (devices?.others ?? []).map((device) => [`${device.profileId}/${device.snapshotId}`, device]),
   );
   const includedDevices = new Set<string>();
+  const matchedArchives = new Set<string>();
   const points: SavedPoint[] = [];
 
   for (const snapshot of snapshots) {
     const mapKey = `${snapshot.profileId}/${snapshot.id}`;
-    const matchedDevice = deviceBySnapshot.get(mapKey);
+    const matchedDevice = deviceBySnapshot.get(mapKey) ?? null;
     if (matchedDevice) includedDevices.add(matchedDevice.id);
-    const owner = matchedDevice
+    const matchedArchive = archives.find((archive) => !matchedArchives.has(archive.id) && isSameBackupCopy(archive, snapshot, ownProfileIds)) ?? null;
+    if (matchedArchive) matchedArchives.add(matchedArchive.id);
+    const ownerName = matchedDevice
       ? machineName(matchedDevice.label)
       : ownProfileIds.includes(snapshot.profileId) ? null : otherDeviceName(snapshot.profileId, devices);
-    const contents = snapshot.contents ?? matchedDevice?.contents;
+    const contents = matchedArchive?.contents ?? snapshot.contents ?? matchedDevice?.contents;
+    const sizeBytes = matchedArchive?.sizeBytes ?? snapshot.dataBytes ?? null;
+    const fileCount = matchedArchive?.fileCount ?? snapshot.fileCount ?? matchedDevice?.fileCount ?? null;
     const detail = contents !== undefined
       ? formatChatsPart(contents.chats, locale, t)
-      : snapshot.dataBytes !== null
-      ? formatSize(snapshot.dataBytes, locale)
-      : snapshot.fileCount !== null
-      ? t('dataview.filesCount', { count: new Intl.NumberFormat(localeTagFor(locale)).format(snapshot.fileCount) })
-      : null;
-    const { state, stateTone } = pointState(contents, t);
-    points.push({
+      : sizeBytes !== null
+        ? formatSize(sizeBytes, locale)
+        : fileCount !== null
+          ? t('dataview.filesCount', { count: new Intl.NumberFormat(localeTagFor(locale)).format(fileCount) })
+          : null;
+    const source: RestoreSource = matchedDevice
+      ? { kind: 'device', device: matchedDevice }
+      : matchedArchive
+        ? { kind: 'archive', archive: matchedArchive }
+        : { kind: 'snapshot', snapshot };
+    points.push(makeSavedPoint({
       key: `cloud:${mapKey}`,
       createdAt: snapshot.createdAt,
-      when: formatPointTime(snapshot.createdAt, locale, t, now),
-      meta: joinMeta([owner ?? (place || t('dataview.cloudCopy')), detail]),
-      state,
-      stateTone,
-      source: matchedDevice ? { kind: 'device', device: matchedDevice } : { kind: 'snapshot', snapshot },
-    });
+      meta: joinMeta([ownerName ?? (place || t('dataview.cloudCopy')), detail]),
+      source,
+      here: matchedArchive !== null,
+      cloud: true,
+      archive: matchedArchive,
+      snapshot,
+      device: matchedDevice,
+      contents,
+      ownerName,
+      sizeBytes,
+      fileCount,
+      place,
+      locale,
+      t,
+      now,
+    }));
   }
 
   for (const device of devices?.others ?? []) {
     if (includedDevices.has(device.id)) continue;
+    const ownerName = machineName(device.label);
     const detail = device.contents !== undefined
       ? formatChatsPart(device.contents.chats, locale, t)
       : t('dataview.filesCount', { count: new Intl.NumberFormat(localeTagFor(locale)).format(device.fileCount) });
-    const { state, stateTone } = pointState(device.contents, t);
-    points.push({
+    points.push(makeSavedPoint({
       key: `device:${device.id}/${device.snapshotId}`,
       createdAt: device.at,
-      when: formatPointTime(device.at, locale, t, now),
-      meta: joinMeta([machineName(device.label), detail]),
-      state,
-      stateTone,
+      meta: joinMeta([ownerName, detail]),
       source: { kind: 'device', device },
-    });
+      here: false,
+      cloud: true,
+      archive: null,
+      snapshot: null,
+      device,
+      contents: device.contents,
+      ownerName,
+      sizeBytes: null,
+      fileCount: device.fileCount,
+      place,
+      locale,
+      t,
+      now,
+    }));
   }
 
   for (const archive of archives) {
+    if (matchedArchives.has(archive.id)) continue;
     const detail = archive.contents !== undefined
       ? formatChatsPart(archive.contents.chats, locale, t)
       : formatSize(archive.sizeBytes, locale);
-    const { state, stateTone } = pointState(archive.contents, t);
-    points.push({
+    points.push(makeSavedPoint({
       key: `local:${archive.id}`,
       createdAt: archive.createdAt,
-      when: formatPointTime(archive.createdAt, locale, t, now),
       meta: joinMeta([t('dataview.onThisDevice'), detail]),
-      state,
-      stateTone,
       source: { kind: 'archive', archive },
-    });
+      here: true,
+      cloud: false,
+      archive,
+      snapshot: null,
+      device: null,
+      contents: archive.contents,
+      ownerName: null,
+      sizeBytes: archive.sizeBytes,
+      fileCount: archive.fileCount,
+      place,
+      locale,
+      t,
+      now,
+    }));
   }
 
   return points.sort((left, right) => {
     const diff = timestampRank(right.createdAt) - timestampRank(left.createdAt);
     return diff !== 0 ? diff : left.key.localeCompare(right.key);
   });
+}
+
+export type CopyFilter = 'all' | 'here' | 'cloud';
+
+/** Filter the unified backup list by location and free-text query. */
+export function filterSavedPoints(
+  points: readonly SavedPoint[],
+  filter: CopyFilter,
+  query: string,
+): SavedPoint[] {
+  const needle = query.trim().toLowerCase();
+  return points.filter((point) => {
+    if (filter === 'here' && !point.here) return false;
+    if (filter === 'cloud' && !point.cloud) return false;
+    if (!needle) return true;
+    const haystack = `${point.rowTitle} ${point.dayLabel} ${point.when} ${point.why ?? ''} ${point.ownerName ?? ''}`.toLowerCase();
+    return haystack.includes(needle);
+  });
+}
+
+export interface DayGroup {
+  readonly dayKey: string;
+  readonly day: string;
+  readonly items: readonly SavedPoint[];
+}
+
+/** Group already-ordered backup rows under their local day heading. */
+export function groupPointsByDay(points: readonly SavedPoint[]): readonly DayGroup[] {
+  const groups: { readonly dayKey: string; readonly day: string; readonly items: SavedPoint[] }[] = [];
+  for (const point of points) {
+    const existing = groups.find((entry) => entry.dayKey === point.dayKey);
+    if (existing) existing.items.push(point);
+    else groups.push({ dayKey: point.dayKey, day: point.dayLabel, items: [point] });
+  }
+  return groups;
 }
 
 /** Sentence spoken after pressing "Back up now". */

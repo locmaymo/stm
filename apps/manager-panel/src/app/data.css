@@ -1,9 +1,18 @@
-/* Data screen layout and sheet helpers, built on mock.css and app.css tokens. */
+/* Data screen layout and sheet helpers, built on look.css and app.css tokens. */
 .stm .data-card-body { padding: 18px; display: flex; flex-direction: column; gap: 14px; }
+.stm .data-card-head { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.stm .data-card-meta { overflow-wrap: anywhere; }
+.stm .data-status-btn { align-self: flex-start; font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
 .stm .data-card-foot { border-top: 1px solid var(--border); }
 .stm .data-card-foot > .row { border-radius: 0 0 var(--round) var(--round); }
 
+.stm .data-top-single > .big-act { grid-column: 1 / -1; }
+@media (min-width: 860px) {
+  .stm .data-top-single > .big-act { grid-column: auto; grid-row: 1 / 3; }
+}
+
 .stm .data-meter-box { display: flex; flex-direction: column; gap: 6px; }
+.stm .data-usage-list { display: flex; flex-direction: column; gap: 10px; }
 .stm .data-work { display: flex; flex-direction: column; gap: 8px; }
 
 /* Disconnected store picker: Drive prominent, R2 and S3 smaller side by side. */
@@ -11,17 +20,15 @@
 .stm .data-pick-main:hover { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 11%, var(--card)); }
 .stm .data-pick-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-weight: 600; font-size: 16px; }
 .stm .data-pick-sub { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.stm .data-pick-tile { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border-radius: 16px; border: 1px solid var(--border); background: var(--muted); transition: border-color .15s; }
+.stm .data-pick-sub-one { grid-template-columns: 1fr; }
+.stm .data-pick-tile { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border-radius: 16px; border: 1px solid var(--border); background: var(--muted); transition: border-color .15s; min-width: 0; }
 .stm .data-pick-tile:hover { border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); }
 .stm .data-pick-tile .badge { margin-bottom: 4px; background: var(--card); }
 .stm .data-pick-tile b { font-size: 14px; }
 
-/* Undo notice action buttons wrap cleanly on narrow phone screens. */
-.stm .data-undo-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-
 /* Backup list, search, filter, and row trailing icons. */
 .stm .data-list { display: flex; flex-direction: column; gap: 14px; }
-.stm .data-section-head { display: flex; align-items: center; gap: 10px; min-height: 28px; padding: 0 4px; }
+.stm .data-section-head { position: relative; display: flex; align-items: center; gap: 10px; min-height: 28px; padding: 0 4px; }
 .stm .data-section-head h2 { font-size: 15px; color: var(--foreground); }
 .stm .data-tools { display: flex; flex-direction: column; gap: 10px; }
 .stm .data-search { position: relative; display: flex; align-items: center; }
@@ -29,18 +36,20 @@
 .stm .data-search input { width: 100%; height: 46px; padding: 0 42px 0 42px; border-radius: 14px; border: 1px solid var(--border); background: var(--card); }
 .stm .data-search-clear { position: absolute; right: 2px; width: 42px; height: 42px; display: grid; place-items: center; color: var(--muted-foreground); }
 .stm .data-end { display: inline-flex; align-items: center; gap: 8px; flex: none; }
-.stm .data-pin { color: var(--primary); }
 .stm .data-empty { padding: 24px 18px; display: flex; flex-direction: column; align-items: center; gap: 14px; text-align: center; }
 
-/* Sheet internals: stat tiles, conflict comparison, and labelled choice blocks. */
+/* Sheet internals: stat tiles, choice blocks, and advanced grid. */
 .stm .data-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .stm .data-stat { padding: 10px 12px; border-radius: 14px; background: var(--muted); display: flex; flex-direction: column; gap: 2px; }
 .stm .data-stat b { font-size: 16px; }
-.stm .data-compare { display: flex; flex-direction: column; gap: 10px; }
-.stm .data-side { padding: 14px; border-radius: 16px; border: 1px solid var(--border); background: var(--muted); display: flex; flex-direction: column; gap: 4px; }
 .stm .data-choice-block { display: flex; flex-direction: column; gap: 8px; }
-.stm .data-adv { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-radius: 14px; background: var(--muted); }
+.stm .data-adv { display: flex; flex-direction: column; gap: 12px; padding: 12px 14px; border-radius: 14px; background: var(--muted); }
 .stm .data-adv-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .stm .data-adv-val { text-align: right; font-weight: 500; overflow-wrap: anywhere; }
+.stm .data-exact-grid { display: grid; grid-template-columns: 1fr; gap: 10px; }
+@media (min-width: 480px) { .stm .data-exact-grid { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 420px) {
+  .stm .data-choice-block .choice button { padding: 0 6px; font-size: 12px; }
+  .stm .data-undo > .notice { flex-wrap: wrap; }
+}
 .stm .data-place-line { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 14px; background: var(--muted); }
-.stm .data-check-empty { width: 18px; height: 18px; flex: none; }
