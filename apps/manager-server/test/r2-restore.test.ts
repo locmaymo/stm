@@ -139,7 +139,7 @@ test('a recovery point whose chunks are gone fails instead of restoring a hole',
   // Someone emptied the bucket by hand. Half an archive presented as a whole
   // one is worse than no archive at all.
   for (const key of [...objects.keys()]) if (key.includes('/blobs/')) objects.delete(key);
-  await assert.rejects(() => fetchSnapshotToLibrary({ profile, r2, backups, snapshotId: snapshots[0]!.id }), /404|failed/u);
+  await assert.rejects(() => fetchSnapshotToLibrary({ profile, r2, backups, snapshotId: snapshots[0]!.id }), /not found/u);
   assert.equal((await backups.list(profile.id)).length, 0);
 });
 

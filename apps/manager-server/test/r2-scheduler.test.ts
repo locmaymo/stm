@@ -7,8 +7,8 @@ import { getPlatformPaths } from '../../../packages/platform/src/index.js';
 import { isLogEvent, type LogLine, type Profile } from '../../../packages/contracts/src/index.js';
 import { BackupStore } from '../../../packages/backup/src/index.js';
 import type { ProfileStore } from '../../../packages/profiles/src/index.js';
-import { R2Manager } from '../../../packages/r2/src/index.js';
-import { BackupScheduler, syncProfileToR2 } from '../src/r2-scheduler.js';
+import { R2Error, R2Manager } from '../../../packages/r2/src/index.js';
+import { BackupScheduler, errorCodeOf, syncProfileToR2 } from '../src/r2-scheduler.js';
 
 function scheduler(intervalMinutes: number, dataPath: string = tmpdir()) {
   const created: string[] = [];
@@ -584,4 +584,43 @@ test('scheduler polls other devices at most every 5 minutes, fast-pushes only wi
   clock += 60 * 1000;
   await instance.tick();
   assert.deepEqual(versionsPassed, ['1.13.4', '1.13.4', '1.13.4']);
+});
+
+test('scheduler records store error codes on tick failure and supports manual failure/recovery updates', async () => {
+  assert.equal(errorCodeOf(new R2Error('store_full', 'Storage is full')), 'store_full');
+  assert.equal(errorCodeOf(Object.assign(new Error('missing'), { code: 'ENOENT' })), undefined);
+
+  let clock = Date.parse('2026-09-28T10:00:00.000Z');
+  const backups = {
+    isOperationRunning: () => false,
+    pruneCreated: async () => 0,
+    fingerprint: async () => { throw new R2Error('store_refused', 'Storage refused access'); },
+    getSchedule: async () => ({ intervalMinutes: 0 }),
+    list: async () => [],
+  } as unknown as BackupStore;
+  const profiles = { getActive: async () => ({ id: 'p1', name: 'Main', dataPath: tmpdir() }) } as unknown as ProfileStore;
+  const r2 = {
+    getConfig: async () => ({ enabled: true, configured: true, schedule: { hotIntervalMinutes: 5 }, lastFingerprint: null }),
+  } as unknown as R2Manager;
+  const instance = new BackupScheduler({ backups, profiles, r2, logger: () => undefined, now: () => new Date(clock) });
+
+  await instance.tick();
+  assert.deepEqual(instance.health().failing, {
+    since: '2026-09-28T10:00:00.000Z',
+    reason: 'Storage refused access',
+    code: 'store_refused',
+  });
+
+  // Manual success clears the failure.
+  instance.recordSuccess();
+  assert.equal(instance.health().failing, null);
+
+  // Manual failure sets failing state with its error code.
+  clock += 30_000;
+  instance.recordFailure('Storage is full', 'store_full');
+  assert.deepEqual(instance.health().failing, {
+    since: '2026-09-28T10:00:30.000Z',
+    reason: 'Storage is full',
+    code: 'store_full',
+  });
 });

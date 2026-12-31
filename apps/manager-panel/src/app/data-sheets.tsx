@@ -24,7 +24,7 @@ export function ConnectSheet({
   readonly initial: ConnectInitial;
   readonly onClose: () => void;
 }) {
-  const { t, call, refresh } = useManager();
+  const { t, fail, call, refresh } = useManager();
   const { connect, waiting } = useConnect();
   const { say } = useTalk();
   const [actBusy, act] = useAct();
@@ -77,7 +77,7 @@ export function ConnectSheet({
       const checked = await call<{ check?: R2CheckResult }>('POST', '/api/v1/r2/check');
       if (checked.check?.failure) {
         if (!wasEnabled) await call('PUT', '/api/v1/r2', { enabled: false }).catch(() => undefined);
-        setError(checked.check.failure.message);
+        setError(fail.of(checked.check.failure.code, checked.check.failure.message, t('kit.failed')));
         return;
       }
       refresh('r2', 'health', 'snapshots');

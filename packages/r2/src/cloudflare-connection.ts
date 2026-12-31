@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   BackupWorker,
@@ -21,6 +21,7 @@ import {
   type WorkerSession,
 } from '../../cloudflare/src/index.js';
 import { logEvent, type CloudflareAccountProblem, type CloudflareConnectionState, type CloudflareConnectionStatus, type LogSink } from '../../contracts/src/index.js';
+import { readJsonState, removeJsonStateSidecars, writeJsonState } from '../../platform/src/index.js';
 import type { PlatformPaths } from '../../platform/src/index.js';
 import { RequestPacer, RestObjectStore } from './rest.js';
 import { R2Error, R2HttpError, type Billing, type ObjectRecord, type ObjectStore } from './store.js';
@@ -616,11 +617,8 @@ export class CloudflareConnection {
 
   private async load(): Promise<StoredConnection> {
     if (this.stored) return this.stored;
-    try {
-      const parsed: unknown = JSON.parse(await readFile(join(this.paths.state, CONNECTION_FILE), 'utf8'));
-      this.stored = parseStored(parsed);
-    } catch (error: unknown) {
-      if (!isRecord(error) || error.code !== 'ENOENT') throw error;
+    this.stored = await readJsonState(join(this.paths.state, CONNECTION_FILE), parseStored);
+    if (!this.stored) {
       const fresh: StoredConnection = {
         schemaVersion: SCHEMA_VERSION,
         installationKeyId: randomBytes(8).toString('hex'),
@@ -644,14 +642,9 @@ export class CloudflareConnection {
     const operation = async (): Promise<void> => {
       await mkdir(this.paths.state, { recursive: true });
       const target = join(this.paths.state, CONNECTION_FILE);
-      const temporary = `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
-      try {
-        await writeFile(temporary, `${JSON.stringify(next, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-        await rename(temporary, target);
-      } catch (error: unknown) {
-        await rm(temporary, { force: true }).catch(() => undefined);
-        throw error;
-      }
+      await writeJsonState(target, next);
+      // Signed out: no older copy may still hold the key.
+      if (next.refreshToken === null) await removeJsonStateSidecars(target);
       this.stored = next;
     };
     const run = this.writeQueue.then(operation, operation);

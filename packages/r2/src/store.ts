@@ -46,8 +46,8 @@ export class R2Error extends Error {
 
 export class R2HttpError extends R2Error {
   public readonly status: number;
-  public constructor(status: number, message: string) {
-    super('r2_request_failed', message);
+  public constructor(status: number, message: string, code = 'r2_request_failed') {
+    super(code, message);
     this.status = status;
   }
 }

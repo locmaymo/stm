@@ -1,17 +1,18 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { hostname, type as systemType } from 'node:os';
-import { mkdir, open, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { formatBytes, logEvent, logLineText, type BackupContents, type DevicesStatus, type LogSink, type ManagerSettingsRecord, type OtherDevice, type Profile, type R2CheckResult, type R2CloudflareUsage, type R2Config, type R2ConnectionMode, type R2EnvironmentField, type R2Object, type R2SnapshotSummary, type R2Transfer, type R2Usage, type R2UsageResponse, type R2UsageWarning, type TransferProgress } from '../../contracts/src/index.js';
 import { describeContents } from '../../backup/src/contents.js';
 import { parseS3Endpoint, R2_FREE_TIER, readR2Usage } from '../../cloudflare/src/index.js';
-import { ioConcurrency, runPooled } from '../../platform/src/index.js';
+import { ioConcurrency, readJsonState, removeJsonStateSidecars, runPooled, writeJsonState } from '../../platform/src/index.js';
 import type { PlatformPaths } from '../../platform/src/index.js';
 import type { CloudflareConnection, KnownBucket } from './cloudflare-connection.js';
 import { DRIVE_TARGET_LABEL, type GoogleConnection } from './google-connection.js';
 import { DRIVE_TRANSFERS } from './drive-store.js';
 import {
   contentKeyOf,
+  pictureFoldersDigest,
   settingsDigest,
   deviceCardKey,
   DeviceStateStore,
@@ -66,7 +67,7 @@ export { CloudflareConnection } from './cloudflare-connection.js';
 export type { KnownBucket } from './cloudflare-connection.js';
 export { GoogleConnection } from './google-connection.js';
 export type { GoogleAccount, GooglePurpose } from './google-connection.js';
-export { contentKeyOf, settingsDigest, mergeEdits, parseDeviceCard, relationOf, type DeviceCard, type DeviceVersion, type EditCounts } from './devices.js';
+export { contentKeyOf, settingsDigest, pictureFoldersDigest, mergeEdits, parseDeviceCard, relationOf, type DeviceCard, type DeviceVersion, type EditCounts } from './devices.js';
 export type { HashedFile, R2Snapshot } from './sync.js';
 
 const R2_STATE_FILE = 'r2-config.json';
@@ -452,7 +453,18 @@ export class R2Manager {
       ...(input.maxReadOperations !== undefined ? { maxReadOperations: integerInRange(input.maxReadOperations, 1000, 1_000_000_000, 'read ceiling') } : {}),
     };
     validateStoredConfig(next);
-    await this.save(next);
+    // Disconnected or rotated credentials must not linger in `.bak` or `.corrupt-*` files.
+    const clearingSecrets = (current.accessKeyId !== null && next.accessKeyId === null)
+      || (current.secretAccessKey !== null && next.secretAccessKey === null)
+      || input.accessKeyId === null
+      || input.secretAccessKey === null
+      || (input.enabled === false && next.accessKeyId === null && next.secretAccessKey === null);
+    const rotatingSecrets = current.accessKeyId !== next.accessKeyId || current.secretAccessKey !== next.secretAccessKey;
+    const noSecretsLeft = next.accessKeyId === null && next.secretAccessKey === null;
+    await this.save(next, {
+      purgeBackup: clearingSecrets && noSecretsLeft,
+      purgeSidecars: clearingSecrets || rotatingSecrets,
+    });
     return await this.toPublic(next);
   }
 
@@ -1830,16 +1842,23 @@ export class R2Manager {
     }
   }
 
-  /** The choices in the `settings.json` a recovery point names, from the disk where it is still the same file. */
+  /** What somebody chose in the files of a recovery point that SillyTavern also rewrites by itself. */
   private async settingsOf(files: readonly HashedFile[], sources: readonly { readonly file: HashedFile; readonly path: string }[] = []): Promise<string | null> {
-    const file = files.find((entry) => entry.name === 'settings.json');
+    const settings = settingsDigest(await this.wholeFile('settings.json', files, sources));
+    const folders = pictureFoldersDigest(await this.wholeFile('image-metadata.json', files, sources));
+    return folders === null ? settings : `${settings ?? ''}+${folders}`;
+  }
+
+  /** One file of a recovery point, from the disk where it is still the same file. */
+  private async wholeFile(name: string, files: readonly HashedFile[], sources: readonly { readonly file: HashedFile; readonly path: string }[]): Promise<Buffer | null> {
+    const file = files.find((entry) => entry.name === name);
     if (!file) return null;
     const path = sources.find((source) => source.file.name === file.name)?.path;
     const here = path ? await readFile(path).catch(() => null) : null;
     const same = here?.length === file.sizeBytes && file.chunks.every((chunk) => sha256(here.subarray(chunk.offset, chunk.offset + chunk.length)) === chunk.hash);
-    if (same) return settingsDigest(here);
+    if (same) return here;
     const stored = await Promise.all(file.chunks.map((chunk) => this.readBlob(chunk.hash, file.name))).catch(() => null);
-    return settingsDigest(stored ? Buffer.concat(stored) : null);
+    return stored ? Buffer.concat(stored) : null;
   }
 
   /** Wait for whatever is being sent or read, so nothing lands after an erase. */
@@ -2484,23 +2503,29 @@ export class R2Manager {
   private async load(): Promise<StoredR2Config> {
     if (this.configState) return this.configState;
     await mkdir(this.paths.state, { recursive: true });
-    try {
-      const parsed: unknown = JSON.parse(await readFile(join(this.paths.state, R2_STATE_FILE), 'utf8'));
-      this.legacyLocalInterval = isRecord(parsed) && typeof parsed.localIntervalMinutes === 'number' ? parsed.localIntervalMinutes : null;
-      const stored = this.withEnvironment(parseStoredConfig(parsed));
-      validateStoredConfig(stored);
-      this.configState = stored;
-    } catch (error: unknown) {
-      if (!isFileNotFound(error)) throw error;
-      // A complete connection in `.env` is somebody asking for R2 backups, so
-      // the first start takes it as switched on. The panel can still turn it off.
-      const seeded: StoredR2Config = {
-        ...this.withEnvironment(defaultStoredConfig(this.now())),
-        enabled: this.environmentFields().length === ENVIRONMENT_FIELDS.length,
-      };
-      validateStoredConfig(seeded);
-      await this.save(seeded);
+    const loaded = await readJsonState(
+      join(this.paths.state, R2_STATE_FILE),
+      (parsed) => {
+        const legacyLocalInterval = isRecord(parsed) && typeof parsed.localIntervalMinutes === 'number' ? parsed.localIntervalMinutes : null;
+        const stored = this.withEnvironment(parseStoredConfig(parsed));
+        validateStoredConfig(stored);
+        return { stored, legacyLocalInterval };
+      },
+      { now: this.now, logger: this.logger },
+    );
+    if (loaded !== null) {
+      this.legacyLocalInterval = loaded.legacyLocalInterval;
+      this.configState = loaded.stored;
+      return this.configState;
     }
+    // A complete connection in `.env` is somebody asking for R2 backups, so
+    // the first start takes it as switched on. The panel can still turn it off.
+    const seeded: StoredR2Config = {
+      ...this.withEnvironment(defaultStoredConfig(this.now())),
+      enabled: this.environmentFields().length === ENVIRONMENT_FIELDS.length,
+    };
+    validateStoredConfig(seeded);
+    await this.save(seeded);
     if (!this.configState) throw new Error('R2 configuration could not be loaded');
     return this.configState;
   }
@@ -2525,16 +2550,20 @@ export class R2Manager {
     return next as unknown as StoredR2Config;
   }
 
-  private async save(config: StoredR2Config): Promise<void> {
+  private async save(config: StoredR2Config, options: { readonly purgeBackup?: boolean; readonly purgeSidecars?: boolean } = {}): Promise<void> {
     const operation = async (): Promise<void> => {
       await mkdir(this.paths.state, { recursive: true });
       const target = join(this.paths.state, R2_STATE_FILE);
-      const temporary = `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
       // What `.env` supplies stays in `.env`: the file records nothing for it.
       const onDisk: Record<string, unknown> = { ...config };
       for (const field of this.environmentFields()) onDisk[field] = null;
-      await writeFile(temporary, `${JSON.stringify(onDisk, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-      await rename(temporary, target);
+      await writeJsonState(target, onDisk, {
+        mode: 0o600,
+        backup: !options.purgeBackup,
+      });
+      if (options.purgeBackup || options.purgeSidecars) {
+        await removeJsonStateSidecars(target, { includeBackup: options.purgeBackup === true });
+      }
       this.configState = config;
     };
     const previous = this.writeQueue;
@@ -2994,7 +3023,7 @@ function isUnreadableFsError(error: unknown): boolean {
 }
 
 function isStorageFullError(error: unknown): boolean {
-  return error instanceof R2Error && (error.code === 'r2_storage_ceiling' || error.code === 'google_drive_full');
+  return error instanceof R2Error && (error.code === 'r2_storage_ceiling' || error.code === 'store_full');
 }
 
 async function openForRead(path: string): Promise<Awaited<ReturnType<typeof open>> | 'gone' | 'unreadable'> {
@@ -3061,7 +3090,9 @@ function sameMissing(current: BackupContents['missing'], previous: BackupContent
  * such machines apart.
  */
 export function machineLabel(host: string, address: string | null, installId: string | null, system: string = systemType()): string {
-  const name = host.trim();
+  // A container host adds an ID of its own to the name, a new one at every
+  // start: `my-app-1234-0a1b2c3d4e-x7k2p` is `my-app`.
+  const name = host.trim().replace(/(?:-(?=[0-9a-f]*\d)[0-9a-f]{4,})*-[0-9a-f]{8,10}-[0-9a-z]{5}$/u, '');
   const meaningless = !name || /^localhost(\.localdomain)?$/iu.test(name) || /^[0-9a-f]{12}([0-9a-f]{52})?$/iu.test(name);
   if (!meaningless) return name.slice(0, 120);
   if (address) return address;

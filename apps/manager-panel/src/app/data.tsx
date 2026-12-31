@@ -375,7 +375,7 @@ export function DataScreen() {
             title={keptNoticeTitle}
             action={
               <span className="line" style={{ gap: 2 }}>
-                <Button size="small" disabled={keptBusy} onClick={undo}>
+                <Button size="small" disabled={keptBusy} onClick={() => undo(kept)}>
                   <Undo2 size={17} aria-hidden="true" />
                   {kept.undone ? t('dataview.useAgain') : t('kit.undo')}
                 </Button>

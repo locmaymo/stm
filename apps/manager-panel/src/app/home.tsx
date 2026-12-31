@@ -163,7 +163,7 @@ function useSwitch(status: ConsoleStatus | null): { readonly reachedStart: strin
     void call<Job>('GET', `/api/v1/jobs/${encodeURIComponent(tracked)}`).then((job) => {
       if (cancelled) return;
       if (isInstallWentBack(undefined, job)) setEnded({ id: job.id, message: stepText(job) });
-      else if (job.state === 'failed') say(fail.of(undefined, job.error, t('version.switchFailed')));
+      else if (job.state === 'failed') say(fail.of(job.errorCode, job.error, t('version.switchFailed')));
       else if (job.state === 'succeeded') refresh('installations', 'versions');
     }).catch(() => undefined);
     return () => { cancelled = true; };

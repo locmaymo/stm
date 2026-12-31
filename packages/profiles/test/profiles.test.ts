@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getPlatformPaths } from '../../platform/src/index.js';
-import { isWaitingProfile, ProfileStore, ProfileError } from '../src/index.js';
+import { buildProfilesFromDiscovered, isWaitingProfile, ProfileStore, ProfileError } from '../src/index.js';
 
 test('creates a data profile without moving runtime data and persists active selection', async () => {
   const root = await mkdtemp(join(tmpdir(), 'stm-profile-data-'));
@@ -259,4 +259,75 @@ test('rebinding an inactive data profile activates it on the target installation
   assert.equal(ensured.id, second.id);
   assert.equal(ensured.active, true);
   assert.equal(ensured.installationId, 'install-old');
+});
+
+test('a truncated profiles.json recovers from 0600 .bak without losing the profile', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'stm-profile-corrupt-bak-'));
+  const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
+  const store = new ProfileStore({ paths });
+  const profile = await store.create({ name: 'Main', installationId: 'install-1', runtimePath: join(root, 'runtime') }, true);
+  await mkdir(join(profile.dataPath, 'default-user', 'chats'), { recursive: true });
+  await writeFile(join(profile.dataPath, 'default-user', 'chats', 'keep.jsonl'), '{"msg":"hi"}\n', 'utf8');
+
+  const stateFile = join(paths.state, 'profiles.json');
+  const backupFile = `${stateFile}.bak`;
+  const raw = await readFile(stateFile, 'utf8');
+  if (process.platform !== 'win32') {
+    assert.equal((await stat(backupFile)).mode & 0o777, 0o600);
+  }
+  await writeFile(stateFile, raw.slice(0, Math.floor(raw.length / 2)), 'utf8');
+
+  const warnings: string[] = [];
+  const reopened = new ProfileStore({ paths, logger: (line) => warnings.push(typeof line === 'string' ? line : line.message) });
+  const active = await reopened.getActive();
+  assert.equal(active?.id, profile.id);
+  assert.equal(active?.name, 'Main');
+  assert.equal(await readFile(join(active!.dataPath, 'default-user', 'chats', 'keep.jsonl'), 'utf8'), '{"msg":"hi"}\n');
+  assert.ok(warnings.some((line) => line.includes('profiles.json')));
+});
+
+test('when profiles.json and .bak are both lost, existing user data on disk is rebuilt rather than abandoned', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'stm-profile-rebuild-disk-'));
+  const runtimePath = join(root, 'runtime');
+  const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
+  const store = new ProfileStore({ paths });
+  const original = await store.create({ name: 'Main', installationId: 'install-1', runtimePath }, true);
+  await mkdir(join(original.dataPath, 'default-user', 'chats'), { recursive: true });
+  await writeFile(join(original.dataPath, 'default-user', 'chats', 'precious.jsonl'), '{"saved":true}\n', 'utf8');
+
+  // Corrupt both primary and backup so no metadata file survives.
+  const stateFile = join(paths.state, 'profiles.json');
+  await writeFile(stateFile, '{"schemaVersion":1,"profiles":[', 'utf8');
+  await writeFile(`${stateFile}.bak`, '', 'utf8');
+
+  const reopened = new ProfileStore({ paths, logger: () => undefined });
+  const list = await reopened.list();
+  assert.equal(list.length, 1);
+  assert.equal(list[0]?.id, original.id);
+  assert.equal(list[0]?.dataPath, original.dataPath);
+  assert.equal(list[0]?.active, true);
+  // ensureWaiting and ensureDefault must reuse the rebuilt profile, never orphan it.
+  assert.equal(await reopened.ensureWaiting(), null);
+  const ensured = await reopened.ensureDefault({ installationId: 'install-1', runtimePath });
+  assert.equal(ensured.id, original.id);
+  assert.equal(ensured.dataPath, original.dataPath);
+  assert.equal(await readFile(join(ensured.dataPath, 'default-user', 'chats', 'precious.jsonl'), 'utf8'), '{"saved":true}\n');
+  assert.deepEqual(await readdir(paths.profileData), [original.id]);
+});
+
+test('buildProfilesFromDiscovered picks the directory with user data and newest activity first', () => {
+  const built = buildProfilesFromDiscovered(
+    [
+      { id: 'empty-new', dataPath: '/d/empty-new/data', configPath: '/d/empty-new/config.yaml', hasData: false, mtimeMs: 900, createdAt: '2026-01-02T00:00:00.000Z' },
+      { id: 'data-old', dataPath: '/d/data-old/data', configPath: '/d/data-old/config.yaml', hasData: true, mtimeMs: 100, createdAt: '2026-01-01T00:00:00.000Z' },
+      { id: 'data-new', dataPath: '/d/data-new/data', configPath: '/d/data-new/config.yaml', hasData: true, mtimeMs: 500, createdAt: '2026-01-01T12:00:00.000Z' },
+    ],
+    '/runtime',
+    '2026-01-03T00:00:00.000Z',
+  );
+  assert.deepEqual(built.map((item) => [item.id, item.name, item.active]), [
+    ['data-new', 'Default', true],
+    ['data-old', 'Profile 2', false],
+    ['empty-new', 'Profile 3', false],
+  ]);
 });

@@ -19,6 +19,8 @@ test('parseKeptData and parseKeptResponse accept valid payloads and treat errors
   assert.deepEqual(parseKeptData(valid), valid);
   assert.deepEqual(parseKeptResponse({ kept: valid }), valid);
   assert.deepEqual(parseKeptResponse({ kept: makeKept({ undone: true }) }), makeKept({ undone: true }));
+  assert.deepEqual(parseKeptResponse({ kept: makeKept({ changedSince: true }) }), makeKept({ changedSince: true }));
+  assert.deepEqual(parseKeptResponse({ kept: makeKept({ changedSince: false }) }), makeKept({ changedSince: false }));
 
   assert.equal(parseKeptResponse({ kept: null }), null);
   assert.equal(parseKeptResponse(null), null);

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { getPlatformPaths } from '../../platform/src/index.js';
-import { RuntimeError, RuntimeManager, extractZipSafely, gitFetchAttempts, npmInvocation, refusalLiftsAt } from '../src/index.js';
+import { RuntimeError, RuntimeManager, buildInstallationFromMarker, extractZipSafely, gitFetchAttempts, npmFailure, npmInvocation, pickActiveInstallation, refusalLiftsAt } from '../src/index.js';
 import { logLineText } from '../../contracts/src/index.js';
 
 const exec = promisify(execFile);
@@ -668,4 +668,116 @@ test('removing SillyTavern takes the runtime on the local disk and its packed co
   await runtime.removeInstallations();
   assert.equal(await stat(after.runtime).then(() => true, () => false), false);
   assert.deepEqual((await readdir(join(after.profiles, '.runtime-pack'))).filter((name) => name.startsWith('runtime-')), []);
+});
+
+test('a failed npm install says whether the disk or the connection was to blame', () => {
+  assert.equal(npmFailure(1, ['npm error code ENOSPC', 'npm error syscall write']).code, 'no_space');
+  assert.equal(npmFailure(null, ['tar: write failed: No space left on device']).code, 'no_space');
+  assert.equal(npmFailure(1, ['npm ERR! code ETIMEDOUT', 'npm ERR! errno ETIMEDOUT']).code, 'install_offline');
+  const other = npmFailure(1, ['npm error code ERESOLVE', 'npm error could not resolve']);
+  assert.equal(other.code, 'npm_failed');
+  assert.match(other.message, /ERESOLVE.*could not resolve/u);
+  assert.equal(npmFailure(null, []).message, 'npm install exited with code unknown');
+});
+
+test('truncated installations.json and active-installation.json recover from 0600 .bak', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'stm-runtime-corrupt-bak-'));
+  t.after(async () => { await rm(root, { recursive: true, force: true }); });
+  const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
+  const archive = zip([{ name: 'SillyTavern-abc/package.json', body: '{"name":"sillytavern","scripts":{"start":"node server.js"}}' }]);
+  const runtime = new RuntimeManager({
+    paths,
+    installDependencies: async () => undefined,
+    healthCheck: async () => undefined,
+    fetch: async (input) => input.toString().includes('/releases')
+      ? new Response(JSON.stringify([{ tag_name: '1.12.0', draft: false, prerelease: false }]), { status: 200 })
+      : new Response(new Uint8Array(archive), { status: 200, headers: { 'content-type': 'application/zip' } }),
+  });
+  const installed = await runtime.install('latest');
+  assert.equal(installed.status, 'ready');
+
+  const listFile = join(paths.state, 'installations.json');
+  const activeFile = join(paths.state, 'active-installation.json');
+  if (process.platform !== 'win32') {
+    assert.equal((await stat(`${listFile}.bak`)).mode & 0o777, 0o600);
+    assert.equal((await stat(`${activeFile}.bak`)).mode & 0o777, 0o600);
+  }
+  const listRaw = await readFile(listFile, 'utf8');
+  const activeRaw = await readFile(activeFile, 'utf8');
+  await writeFile(listFile, listRaw.slice(0, Math.floor(listRaw.length / 2)), 'utf8');
+  await writeFile(activeFile, activeRaw.slice(0, Math.floor(activeRaw.length / 2)), 'utf8');
+
+  const warnings: string[] = [];
+  const reopened = new RuntimeManager({ paths, logger: (line) => warnings.push(logLineText(line)) });
+  const list = await reopened.listInstallations();
+  const active = await reopened.getActiveInstallation();
+  assert.equal(list.length, 1);
+  assert.equal(list[0]?.id, installed.id);
+  assert.equal(active?.id, installed.id);
+  assert.ok(warnings.some((line) => line.includes('installations.json')));
+  assert.ok(warnings.some((line) => line.includes('active-installation.json')));
+});
+
+test('when installations.json and active-installation.json are completely lost, SillyTavern is rebuilt from its disk marker', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'stm-runtime-rebuild-marker-'));
+  t.after(async () => { await rm(root, { recursive: true, force: true }); });
+  const repository = await sourceRepository(root);
+  const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: join(root, 'manager') }, mountTable: null });
+  const runtime = new RuntimeManager({ paths, useGit: true, repositoryUrl: repository, installDependencies: async () => undefined, healthCheck: async () => undefined });
+  const installed = await runtime.install('1.0.0');
+
+  // Corrupt both primary and .bak for both files.
+  for (const name of ['installations.json', 'active-installation.json']) {
+    await writeFile(join(paths.state, name), '{"broken', 'utf8');
+    await writeFile(join(paths.state, `${name}.bak`), '', 'utf8');
+  }
+
+  const reopened = new RuntimeManager({ paths, useGit: true, repositoryUrl: repository, logger: () => undefined });
+  const list = await reopened.listInstallations();
+  const active = await reopened.getActiveInstallation();
+  assert.equal(list.length, 1);
+  assert.equal(list[0]?.id, installed.id);
+  assert.equal(list[0]?.resolvedRef, '1.0.0');
+  assert.equal(list[0]?.revision, installed.revision);
+  assert.equal(active?.id, installed.id);
+  assert.equal(active?.runtimePath, installed.runtimePath);
+
+  // Removing SillyTavern removes active-installation.json together with its .bak and .corrupt-* copies.
+  await reopened.removeInstallations();
+  const remaining = await readdir(paths.state);
+  assert.equal(remaining.some((name) => name.startsWith('active-installation.json')), false);
+});
+
+test('when state files are corrupt and no disk marker exists, RuntimeManager returns empty safely', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'stm-runtime-empty-corrupt-'));
+  t.after(async () => { await rm(root, { recursive: true, force: true }); });
+  const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
+  await mkdir(paths.state, { recursive: true });
+  await writeFile(join(paths.state, 'installations.json'), 'bad', 'utf8');
+  await writeFile(join(paths.state, 'active-installation.json'), 'bad', 'utf8');
+
+  const runtime = new RuntimeManager({ paths, logger: () => undefined });
+  assert.deepEqual(await runtime.listInstallations(), []);
+  assert.equal(await runtime.getActiveInstallation(), null);
+});
+
+test('pure marker recovery helpers validate markers and rank active installations', () => {
+  assert.equal(buildInstallationFromMarker(null, '/r', '/r/.stm-installation.json', '2026-01-01T00:00:00.000Z'), null);
+  assert.equal(buildInstallationFromMarker({ schemaVersion: 2, installationId: 'a', resolvedRef: '1.0.0' }, '/r', '/r/.stm-installation.json', '2026-01-01T00:00:00.000Z'), null);
+  const first = buildInstallationFromMarker(
+    { schemaVersion: 1, installationId: 'id-1', resolvedRef: 'staging', revision: 'abc123', installedAt: '2026-01-01T00:00:00.000Z' },
+    '/r-2',
+    '/r-2/.stm-installation.json',
+    '2026-01-01T00:00:00.000Z',
+  );
+  const second = buildInstallationFromMarker(
+    { schemaVersion: 1, installationId: 'id-2', resolvedRef: '1.12.0', installedAt: '2026-01-01T00:00:00.000Z' },
+    '/r',
+    '/r/.stm-installation.json',
+    '2026-01-01T00:00:00.000Z',
+  );
+  assert.ok(first && second);
+  assert.equal(first.channel, 'staging');
+  assert.equal(second.channel, 'release');
+  assert.equal(pickActiveInstallation([first, second], '/r')?.id, 'id-2');
 });

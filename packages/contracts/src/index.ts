@@ -523,7 +523,7 @@ export type BackupTroubleCode =
 export interface BackupHealth {
   readonly local: { readonly on: boolean; readonly lastAt: string | null };
   readonly cloud: { readonly on: boolean; readonly lastAt: string | null };
-  readonly trouble: { readonly code: BackupTroubleCode; readonly since: string | null; readonly detail: string | null } | null;
+  readonly trouble: { readonly code: BackupTroubleCode; readonly since: string | null; readonly detail: string | null; readonly errorCode?: string } | null;
 }
 
 /** What is in the profile in use, counted off the disk. */
@@ -547,6 +547,8 @@ export interface KeptData {
   readonly sizeBytes: number;
   /** True once an undo has put it here: it is then the restored data, not the data from before. */
   readonly undone: boolean;
+  /** True when a chat or group chat in the live profile changed after `keptAt`. */
+  readonly changedSince?: boolean;
 }
 
 export interface BackupManifest {
@@ -1173,6 +1175,8 @@ export interface Job {
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly error: string | null;
+  /** Machine-readable failure code when the manager or storage produced one. */
+  readonly errorCode?: string;
 }
 
 /** Values substituted into a translated log line or progress step. */

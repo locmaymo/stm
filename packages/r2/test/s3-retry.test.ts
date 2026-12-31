@@ -20,9 +20,9 @@ test('a store that is busy for a moment is asked again', async () => {
 
 test('a store that stays busy, or says no, is not asked for ever', async () => {
   const down = store([503, 503, 503, 503, 503]);
-  await assert.rejects(down.store.getObject('k'), /503/u);
+  await assert.rejects(down.store.getObject('k'), { code: 'store_busy' });
   assert.equal(down.asked(), 4);
   const refused = store([403]);
-  await assert.rejects(refused.store.getObject('k'), /403/u);
+  await assert.rejects(refused.store.getObject('k'), { code: 'store_refused' });
   assert.equal(refused.asked(), 1);
 });

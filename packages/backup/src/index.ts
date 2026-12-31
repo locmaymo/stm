@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createDeflateRaw, createInflateRaw, crc32, inflateRaw } from 'node:zlib';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { once } from 'node:events';
@@ -9,7 +9,7 @@ import { chmod, lstat, mkdir, open, readFile, readdir, rename, rm, rmdir, stat, 
 import type { FileHandle } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { BACKUP_KINDS, BACKUP_PURPOSES, backupKind, defaultBackupName, R2_CONNECTION_MODES, REMOTE_NAME_SLUG, type BackupContents, type BackupPurpose, type DataSummary, type R2ConnectionMode, logEvent, logLineText, type BackupFilePreview, type BackupKind, type BackupManifest, type BackupSource, type LogEvent, type KeptData, type LogSink, type Profile, type ProfileLayout, type RestoreLosses, type RestoreMode, type RestorePreview, type LocalBackupSchedule } from '../../contracts/src/index.js';
-import { createIoLimiter, ioConcurrency, runPooled } from '../../platform/src/index.js';
+import { createIoLimiter, ioConcurrency, readJsonState, runPooled, writeJsonState } from '../../platform/src/index.js';
 import type { PlatformPaths } from '../../platform/src/index.js';
 import { ACCOUNTS_HANDLE, describeContents, listServerPlugins, OTHER_USERS_PREFIX, parseBackupPlugins, parseOtherUserName } from './contents.js';
 import { CaseNameTracker, isCaseInsensitivePlatform, isConfigName, MAX_ARCHIVE_WRAPPER_DEPTH, normalizeSeparators, readArchiveShape, RECOGNIZED_DATA_NAMES } from './shape.js';
@@ -268,6 +268,8 @@ export class BackupStore {
   private readonly logger: LogSink;
   private manifests: BackupManifest[] | null = null;
   private scheduleState: LocalBackupSchedule | null = null;
+  /** True when backups.json was corrupt with no valid backup, so orphan sweep must spare intact ZIPs. */
+  private indexLost = false;
   private writeQueue: Promise<void> = Promise.resolve();
   private operationTail: Promise<void> = Promise.resolve();
   private cleanupTail: Promise<void> = Promise.resolve();
@@ -1276,6 +1278,8 @@ export class BackupStore {
   public async forget(): Promise<void> {
     await this.writeQueue;
     this.manifests = null;
+    this.scheduleState = null;
+    this.indexLost = false;
   }
 
   /** Wait for background deletions. Tests and shutdown need a quiet filesystem. */
@@ -1513,7 +1517,12 @@ export class BackupStore {
       throw error;
     }
     const known = new Set((await this.load()).map((manifest) => `${manifest.id}.zip`));
-    const orphans = names.filter((name) => (name.startsWith('.') && name.endsWith('.zip.tmp')) || (name.endsWith('.zip') && !known.has(name)));
+    // When backups.json was damaged and no spare copy survived, leave intact
+    // ZIP archives alone rather than wiping backups whose index was lost.
+    const orphans = names.filter((name) =>
+      (name.startsWith('.') && name.endsWith('.zip.tmp'))
+      || (!this.indexLost && name.endsWith('.zip') && !known.has(name)),
+    );
     if (orphans.length === 0) return 0;
     await runPooled(orphans, ioConcurrency(), async (name) => { await rm(join(this.paths.archives, name), { force: true }); });
     this.logger(logEvent('backup.removedOrphanArchives', `[backup] removed ${orphans.length} archive(s) an interrupted backup left behind`, { count: orphans.length }));
@@ -1563,14 +1572,32 @@ export class BackupStore {
   private async load(): Promise<BackupManifest[]> {
     if (this.manifests) return this.manifests;
     await mkdir(this.paths.state, { recursive: true });
-    try {
-      const parsed: unknown = JSON.parse(await readFile(join(this.paths.state, BACKUP_STATE_FILE), 'utf8'));
-      if (!isRecord(parsed) || parsed.schemaVersion !== BACKUP_SCHEMA_VERSION || !Array.isArray(parsed.backups)) throw new Error('Invalid backup state');
-      this.manifests = parsed.backups.map(parseManifest);
-      this.scheduleState = parseSchedule(parsed.schedule);
-    } catch (error: unknown) {
-      if (!isFileNotFound(error)) throw error;
+    let corrupt = false;
+    const loaded = await readJsonState(
+      join(this.paths.state, BACKUP_STATE_FILE),
+      (parsed) => {
+        if (!isRecord(parsed) || parsed.schemaVersion !== BACKUP_SCHEMA_VERSION || !Array.isArray(parsed.backups)) {
+          throw new Error('Invalid backup state');
+        }
+        return {
+          backups: parsed.backups.map(parseManifest),
+          schedule: parseSchedule(parsed.schedule),
+        };
+      },
+      {
+        now: this.now,
+        logger: this.logger,
+        onCorrupt: () => { corrupt = true; },
+      },
+    );
+    if (loaded !== null) {
+      this.manifests = loaded.backups;
+      this.scheduleState = loaded.schedule;
+      this.indexLost = false;
+    } else {
       this.manifests = [];
+      this.scheduleState = null;
+      this.indexLost = corrupt;
     }
     return this.manifests;
   }
@@ -1584,12 +1611,13 @@ export class BackupStore {
     const operation = async (): Promise<void> => {
       await mkdir(this.paths.state, { recursive: true });
       const target = join(this.paths.state, BACKUP_STATE_FILE);
-      const temporary = `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
       const list = backups ?? this.manifests ?? [];
       const payload: PersistedBackups = { schemaVersion: BACKUP_SCHEMA_VERSION, backups: list, ...(this.scheduleState ? { schedule: this.scheduleState } : {}) };
-      await writeFile(temporary, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-      await rename(temporary, target);
+      await writeJsonState(target, payload, {
+        mode: 0o600,
+      });
       this.manifests = list;
+      this.indexLost = false;
     };
     const previous = this.writeQueue;
     this.writeQueue = previous.then(operation, operation);

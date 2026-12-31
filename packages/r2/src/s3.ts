@@ -1,5 +1,5 @@
 import { createHash, createHmac } from 'node:crypto';
-import { R2HttpError, type Billing, type ObjectRecord, type ObjectStore } from './store.js';
+import { R2Error, R2HttpError, type Billing, type ObjectRecord, type ObjectStore } from './store.js';
 
 export interface R2Credentials {
   readonly endpoint: string;
@@ -65,7 +65,7 @@ export class S3ObjectStore implements ObjectStore {
         return await this.requestOnce(...call);
       } catch (error: unknown) {
         const wait = RETRY_WAITS_MS[attempt];
-        if (wait === undefined || !(error instanceof R2HttpError) || !(error.status === 429 || error.status >= 500)) throw error;
+        if (wait === undefined || !(error instanceof R2HttpError) || !(error.status === 429 || (error.status >= 500 && error.status !== 507))) throw error;
         await this.sleep(wait);
       }
     }
@@ -80,13 +80,50 @@ export class S3ObjectStore implements ObjectStore {
     headers.authorization = authorization;
     const init = { method, headers, ...(body === null ? {} : { body: body as BodyInit }), duplex: 'half' } as RequestInit & { duplex: 'half' };
     this.onRequest(billing);
-    const response = await this.fetchImpl(url, init);
+    let response: Response;
+    try {
+      response = await this.fetchImpl(url, init);
+    } catch {
+      throw new R2Error('store_offline', 'Could not reach the storage');
+    }
     if (!response.ok) {
-      const message = (await response.text()).slice(0, 500);
-      throw new R2HttpError(response.status, `R2 request failed (${response.status}): ${message || response.statusText}`);
+      const responseBody = await response.text().catch(() => '');
+      const { code, message } = classifyS3Error(response.status, responseBody);
+      throw new R2HttpError(response.status, message, code);
     }
     return response;
   }
+}
+
+/**
+ * Turn an S3 HTTP error and XML body into a short code and message without
+ * leaking raw XML or credentials into logs and UI alerts.
+ */
+export function classifyS3Error(status: number, body: string): { readonly code: string; readonly message: string } {
+  const rawCode = readXmlTag(body, 'Code');
+  const decoded = rawCode ? decodeXml(rawCode).trim() : '';
+  const xmlCode = /^[A-Za-z0-9._-]{1,80}$/u.test(decoded) ? decoded : '';
+
+  if (status === 507 || /^(?:QuotaExceeded|InsufficientStorage|StorageQuotaExceeded)$/iu.test(xmlCode) || /quota|insufficient.*storage|storage.*full/iu.test(xmlCode)) {
+    return { code: 'store_full', message: 'Storage is full' };
+  }
+  if (
+    status === 401
+    || status === 403
+    || /^(?:AccessDenied|AccountProblem|InvalidAccessKeyId|SignatureDoesNotMatch|InvalidToken|ExpiredToken|TokenRefreshRequired|InvalidSecurity|AuthFailure|Unauthorized|Forbidden)$/iu.test(xmlCode)
+  ) {
+    return { code: 'store_refused', message: 'Storage refused access' };
+  }
+  if (status === 404 && xmlCode === 'NoSuchBucket') {
+    return { code: 'store_missing', message: 'Storage bucket not found' };
+  }
+  if (status === 404) {
+    return { code: 'r2_request_failed', message: xmlCode ? `Storage object not found (${xmlCode})` : 'Storage object not found' };
+  }
+  if (status === 429 || status >= 500) {
+    return { code: 'store_busy', message: 'Storage is busy' };
+  }
+  return { code: 'r2_request_failed', message: xmlCode ? `Storage request failed (${status}, ${xmlCode})` : `Storage request failed (${status})` };
 }
 
 function signRequest(options: { method: string; url: URL; headers: Record<string, string>; payloadHash: string; accessKeyId: string; secretAccessKey: string; region: string; service: string }): { authorization: string } {

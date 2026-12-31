@@ -29,7 +29,7 @@ const PROFILE_ID_PATTERN = /^[A-Za-z0-9._-]{1,120}$/u;
 const SNAPSHOT_ID_PATTERN = /^[A-Za-z0-9._-]{1,200}$/u;
 
 /** Files SillyTavern rewrites just by starting up. `settings.json` counts through `settingsDigest` instead. */
-const IGNORED_ROOT_FILES = new Set(['settings.json', 'stats.json', 'content.log', 'config.yaml']);
+const IGNORED_ROOT_FILES = new Set(['settings.json', 'image-metadata.json', 'stats.json', 'content.log', 'config.yaml']);
 
 export type EditCounts = Readonly<Record<string, number>>;
 
@@ -193,6 +193,22 @@ export function settingsDigest(bytes: Buffer | null): string | null {
   walk(parsed, '', 0);
   if (chosen.length === 0) return null;
   return createHash('sha256').update(chosen.sort().join('\n')).digest('hex');
+}
+
+/**
+ * The background folders somebody made, from `image-metadata.json`.
+ *
+ * The rest of that file is what SillyTavern measured about each picture, new
+ * on every machine that opens it. Null when there are no folders.
+ */
+export function pictureFoldersDigest(bytes: Buffer | null): string | null {
+  if (!bytes) return null;
+  let parsed: unknown;
+  try { parsed = JSON.parse(bytes.toString('utf8')); } catch { return null; }
+  if (!isRecord(parsed)) return null;
+  const pictures = Object.fromEntries(Object.entries(isRecord(parsed.images) ? parsed.images : {})
+    .map(([name, about]) => [name, isRecord(about) ? about.folderIds : null]));
+  return settingsDigest(Buffer.from(JSON.stringify({ folders: parsed.folders, pictures }), 'utf8'));
 }
 
 /**

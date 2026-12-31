@@ -50,6 +50,9 @@ export function useBackupNow(): BackupNow {
           locale,
           t,
         }));
+      } catch (error: unknown) {
+        refresh('r2', 'health');
+        throw error;
       } finally { setProgress(null); }
     });
   }, [act, call, config, follow, locale, refresh, say, t]);

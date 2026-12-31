@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lstat, mkdtemp, mkdir, readFile, readdir, rename, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, mkdir, readFile, readdir, rename, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { getPlatformPaths } from '../../platform/src/index.js';
@@ -8,6 +8,7 @@ import type { LogLine, Profile } from '../../contracts/src/index.js';
 import { BackupError, BackupStore, ZipWriter } from '../src/index.js';
 import {
   exchangeKeptSwap,
+  hasChatsChangedSince,
   prepareSwap,
   readSwapJournal,
   settleKeptSwap,
@@ -1120,4 +1121,59 @@ test('saver mode and public layout bypass swap, and abort signal takes effect on
   await fxAbort.store.settle();
   assert.equal(await readFile(join(fxAbort.userRoot, 'settings.json'), 'utf8'), '{"v":1}');
   assert.equal(await exists(swapNextDir(fxAbort.profile)), false);
+});
+
+test('readKeptData reports changedSince only when a chat or group chat file was written after keptAt', async () => {
+  const fx = await createProfileFixture({
+    'settings.json': '{"v":1}',
+    'chats/Aria/old.jsonl': '{"mes":"old"}\n',
+  });
+  const archive = await createZipFromMap(fx.root, 'restored.zip', {
+    'settings.json': '{"v":2}',
+    'chats/Aria/restored.jsonl': '{"mes":"restored"}\n',
+    'group chats/tavern.jsonl': '{"mes":"group"}\n',
+  });
+
+  // Set clock well after the archive files will be written so initial mtimes precede keptAt.
+  const beforeTime = new Date('2026-06-01T11:00:00.000Z');
+  const restoreTime = new Date('2026-06-01T12:00:00.000Z');
+  const afterTime = new Date('2026-06-01T12:05:00.000Z');
+  fx.now = restoreTime;
+
+  await fx.store.restore(fx.profile, archive, {
+    mode: 'replace',
+    swap: async (exchange) => { await exchange(); },
+  });
+  await fx.store.settle();
+
+  // Backdate restored chat files to before keptAt so they represent untouched restored data.
+  await utimes(join(fx.userRoot, 'chats', 'Aria', 'restored.jsonl'), beforeTime, beforeTime);
+  await utimes(join(fx.userRoot, 'group chats', 'tavern.jsonl'), beforeTime, beforeTime);
+
+  assert.equal((await fx.store.kept(fx.profile))?.changedSince, false);
+
+  // Editing non-chat files does not flip changedSince.
+  await writeFile(join(fx.userRoot, 'settings.json'), '{"v":3}', 'utf8');
+  await utimes(join(fx.userRoot, 'settings.json'), afterTime, afterTime);
+  assert.equal((await fx.store.kept(fx.profile))?.changedSince, false);
+
+  // Writing a chat file after keptAt flips changedSince to true.
+  const newChat = join(fx.userRoot, 'chats', 'Aria', 'new.jsonl');
+  await writeFile(newChat, '{"mes":"hello"}\n', 'utf8');
+  await utimes(newChat, afterTime, afterTime);
+  assert.equal((await fx.store.kept(fx.profile))?.changedSince, true);
+
+  // Reset chat mtime and verify group chats trigger changedSince too.
+  await utimes(newChat, beforeTime, beforeTime);
+  assert.equal((await fx.store.kept(fx.profile))?.changedSince, false);
+  await utimes(join(fx.userRoot, 'group chats', 'tavern.jsonl'), afterTime, afterTime);
+  assert.equal((await fx.store.kept(fx.profile))?.changedSince, true);
+
+  // Multi-user chats under another user folder also trigger hasChatsChangedSince.
+  await utimes(join(fx.userRoot, 'group chats', 'tavern.jsonl'), beforeTime, beforeTime);
+  const aliceChat = join(fx.profile.dataPath, 'alice', 'chats', 'Bob', 'hi.jsonl');
+  await mkdir(dirname(aliceChat), { recursive: true });
+  await writeFile(aliceChat, '{"mes":"alice"}\n', 'utf8');
+  await utimes(aliceChat, afterTime, afterTime);
+  assert.equal(await hasChatsChangedSince(fx.profile.dataPath, restoreTime.getTime()), true);
 });

@@ -14,7 +14,7 @@ import { useTalk } from './kit.js';
 import { Refusal, useManager, useResource } from './manager.js';
 import {
   buildPreviewRequest, buildRestoreRequest, defaultMergeFor, formatSize, isRestorePreview,
-  restoreTitle, selectRestoreView, validateZipFile, type ResolvedRestoreSource,
+  restoreTitle, selectRestoreView, selectUndoConfirm, validateZipFile, type ResolvedRestoreSource,
 } from './restore-model.js';
 import { RestoreCompareSheet, RestoreProgressSheet, TermuxGuideSheet, type ProgressView } from './restore-sheets.js';
 import { apiErrorFromText, cancelStreamPreview, inspectStreamZip, StoppedError, streamZipChunks, uploadZipChunked } from './restore-upload.js';
@@ -33,8 +33,8 @@ export interface ReplacedSummary {
 export interface Restore {
   /** Open the sheet that compares it with what is here and puts it in place. */
   readonly open: (source: RestoreSource) => void;
-  /** Swap back to the data the last change set aside. */
-  readonly undo: () => void;
+  /** Swap back to the data the last change set aside, confirming when newer chats exist. */
+  readonly undo: (kept?: KeptData | null) => void;
   /** Ask for a ZIP and bring it in the same way. */
   readonly pickZip: () => void;
   /** Bring SillyTavern over from Termux; null where there is no Termux to read. */
@@ -108,7 +108,7 @@ function jobErrorMessage(error: unknown, stepText: (job: Job) => string, fallbac
 /** Every way of putting other data in place, from whichever screen asked. */
 export function RestoreHost({ children }: { children: ReactNode }) {
   const { t, fail, preferences, csrfToken, status, call, refresh, follow, stepText } = useManager();
-  const { say } = useTalk();
+  const { ask, say } = useTalk();
   const summaryResource = useResource('summary');
   const saverResource = useResource('saver');
   const locale = preferences.locale;
@@ -128,6 +128,7 @@ export function RestoreHost({ children }: { children: ReactNode }) {
   const resumeStoreRef = useRef(new Map<string, string>());
   // Synchronous guards so no double-click or race can start two restores at once.
   const runningRef = useRef(false);
+  const checkingUndoRef = useRef(false);
   const activeJobIdRef = useRef<string | null>(null);
   const uploadAbortRef = useRef<AbortController | null>(null);
   const previewSeqRef = useRef(0);
@@ -186,6 +187,36 @@ export function RestoreHost({ children }: { children: ReactNode }) {
     }
   }, [call, follow, refreshAfterRestore, say, stepText, t]);
 
+  const requestUndo = useCallback((known?: KeptData | null) => {
+    if (runningRef.current || checkingUndoRef.current) return;
+    const askOrRun = (kept: KeptData | null): void => {
+      const confirm = selectUndoConfirm(kept, t);
+      if (confirm) {
+        ask({
+          title: confirm.title,
+          text: confirm.body,
+          act: confirm.act,
+          onYes: () => { void runUndo(); },
+        });
+        return;
+      }
+      void runUndo();
+    };
+    if (known?.changedSince === true) {
+      askOrRun(known);
+      return;
+    }
+    checkingUndoRef.current = true;
+    void call<{ kept: KeptData | null }>('GET', '/api/v1/backups/kept')
+      .then((payload) => parseKeptResponse(payload))
+      .catch(() => known ?? null)
+      .then((fresh) => {
+        if (!mountedRef.current) return;
+        askOrRun(fresh);
+      })
+      .finally(() => { checkingUndoRef.current = false; });
+  }, [ask, call, runUndo, t]);
+
   const openReadySheet = useCallback((source: ResolvedRestoreSource, preview: RestorePreview, hereVersion: string | null = null) => {
     setMerge(defaultMergeFor(source));
     setAnyway(false);
@@ -217,7 +248,7 @@ export function RestoreHost({ children }: { children: ReactNode }) {
         if (finished.state === 'canceled') say(t('restoring.canceled'));
         else if (finished.state === 'succeeded') {
           const kept = parseKeptResponse(await call<{ kept: KeptData | null }>('GET', '/api/v1/backups/kept').catch(() => null));
-          say(t('restoring.done', { name: title }), kept ? { undo: () => void runUndo() } : undefined);
+          say(t('restoring.done', { name: title }), kept ? { undo: () => requestUndo(kept) } : undefined);
         }
       } catch (error: unknown) {
         say(jobErrorMessage(error, stepText, t('kit.failed'), t('restoring.rollbackFailed')));
@@ -227,7 +258,7 @@ export function RestoreHost({ children }: { children: ReactNode }) {
         if (mountedRef.current) { setState({ kind: 'idle' }); setSheetOpen(false); }
       }
     })();
-  }, [call, follow, refreshAfterRestore, runUndo, say, stepText, t]);
+  }, [call, follow, refreshAfterRestore, requestUndo, say, stepText, t]);
 
   /** Guard entry points against concurrent operations; re-open sheet if we own the active one. */
   const ensureIdleOrReopen = useCallback((): boolean => {
@@ -594,7 +625,7 @@ export function RestoreHost({ children }: { children: ReactNode }) {
       setLastReplaced(nextReplaced);
       writeLastReplaced(nextReplaced);
       refreshAfterRestore();
-      say(doneMessage, kept ? { undo: () => void runUndo() } : undefined);
+      say(doneMessage, kept ? { undo: () => requestUndo(kept) } : undefined);
     } catch (error: unknown) {
       if (source.kind === 'stream' && !jobId) void cancelStreamPreview(source.uploadId, csrfToken);
       refreshAfterRestore();
@@ -608,7 +639,7 @@ export function RestoreHost({ children }: { children: ReactNode }) {
       setSubmitting(false);
       if (mountedRef.current) { setState({ kind: 'idle' }); setSheetOpen(false); }
     }
-  }, [anyway, call, csrfToken, follow, locale, merge, readyView, refreshAfterRestore, runUndo, say, state, stepText, t, trim, uploadMessages]);
+  }, [anyway, call, csrfToken, follow, locale, merge, readyView, refreshAfterRestore, requestUndo, say, state, stepText, t, trim, uploadMessages]);
 
   const cancelRunning = useCallback(() => {
     setState((current) => {
@@ -649,8 +680,8 @@ export function RestoreHost({ children }: { children: ReactNode }) {
   }, [csrfToken, state]);
 
   const api = useMemo<Restore>(
-    () => ({ open, undo: () => void runUndo(), pickZip, pickTermux, lastReplaced }),
-    [lastReplaced, open, runUndo, pickZip, pickTermux],
+    () => ({ open, undo: requestUndo, pickZip, pickTermux, lastReplaced }),
+    [lastReplaced, open, requestUndo, pickZip, pickTermux],
   );
 
   return <RestoreContext.Provider value={api}>

@@ -106,3 +106,15 @@ test('a reset ends every console session, not only the one that asked', async ()
   assert.equal(sessions.get(theirs.token), null);
   assert.equal(sessions.size(), 0);
 });
+
+test('a reset removes state .bak and .corrupt-* files so disconnected secrets never survive on disk', async () => {
+  const paths = await createPaths();
+  await mkdir(paths.state, { recursive: true });
+  await writeFile(join(paths.state, 'r2-config.json'), '{"secretAccessKey":"s1"}', 'utf8');
+  await writeFile(join(paths.state, 'r2-config.json.bak'), '{"secretAccessKey":"s1"}', 'utf8');
+  await writeFile(join(paths.state, 'r2-config.json.corrupt-2026-10-01T00-00-00-000Z-abc123'), '{"secretAccessKey":"s1"}', 'utf8');
+
+  const report = await eraseManagerData(paths, () => undefined);
+  assert.deepEqual(report.failures, []);
+  assert.deepEqual(await readdir(paths.state), []);
+});

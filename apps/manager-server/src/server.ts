@@ -32,7 +32,7 @@ import { ProfileVault } from '../../../packages/profiles/src/vault.js';
 import { BackupError, BackupStore, MAX_ZIP_DIRECTORY_BYTES, type RestoreOptions } from '../../../packages/backup/src/index.js';
 import { CloudflareConnection, GoogleConnection, R2Error, R2Manager, type R2Snapshot, type R2UpdateInput } from '../../../packages/r2/src/index.js';
 import { CloudflareApiError, CloudflareOAuthError, CloudflareRateLimitError, DEFAULT_SCOPES, PROXY_WORKER_TARGETS, ProxyWorkerManager, type ProxyWorkerTarget } from '../../../packages/cloudflare/src/index.js';
-import { BackupScheduler, isRegenerable, syncProfileToR2 } from './r2-scheduler.js';
+import { BackupScheduler, errorCodeOf, isRegenerable, syncProfileToR2 } from './r2-scheduler.js';
 import { backupHealth } from './backup-health.js';
 import { DataSummaryCache } from './data-summary.js';
 import { fetchSnapshotToLibrary, filterDeviceFiles, findDeviceForSnapshot, isProfileEmpty, recoverProfileFromR2, restoreSnapshotInPlace } from './r2-restore.js';
@@ -547,10 +547,10 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
     tools: {
       backup: async (target) => {
         if (target === 'local') {
-          const started = await startLocalBackup({ profiles, backups, jobs }, { kind: 'scheduled' });
+          const started = await startLocalBackup({ profiles, backups, jobs, logger }, { kind: 'scheduled' });
           return 'error' in started ? started : 'unchanged' in started ? { unchanged: true } : { jobId: started.jobId };
         }
-        const started = await startCloudBackup({ profiles, backups, r2, jobs, metrics, sillyTavernVersion: () => currentSillyTavernVersion(runtime), saveSettings: () => saveManagerSettings({ store, backups, r2, runtime, tunnel, managerTunnel, gateway, logger }, { force: true }) });
+        const started = await startCloudBackup({ profiles, backups, r2, jobs, metrics, logger, sillyTavernVersion: () => currentSillyTavernVersion(runtime), saveSettings: () => saveManagerSettings({ store, backups, r2, runtime, tunnel, managerTunnel, gateway, logger }, { force: true }), onResult: recordCloudBackupResult });
         return 'error' in started ? started : { jobId: started.jobId };
       },
       job: (id) => jobs.get(id),
@@ -766,6 +766,10 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
       return offer.available ? offer.label : null;
     },
   });
+  const recordCloudBackupResult = (outcome: { readonly ok: true } | { readonly ok: false; readonly reason: string; readonly code?: string }): void => {
+    if (outcome.ok) scheduler.recordSuccess();
+    else scheduler.recordFailure(outcome.reason, outcome.code);
+  };
   /** Move any "for all users" extensions into the profile before sending. */
   const adoptNow = async (): Promise<void> => {
     if (backups.isOperationRunning()) return;
@@ -1289,6 +1293,7 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
       extras,
       diskSpace: options.diskSpace,
       readBackupHealth,
+      recordCloudBackupResult,
       dataSummary,
       decorateConfig,
       decorateSecurity,
@@ -1540,6 +1545,7 @@ async function handleRequest(options: {
   readonly extras: ExtrasHold;
   readonly diskSpace: ((path: string) => Promise<number | null>) | undefined;
   readonly readBackupHealth: () => Promise<BackupHealth>;
+  readonly recordCloudBackupResult: (outcome: { readonly ok: true } | { readonly ok: false; readonly reason: string; readonly code?: string }) => void;
   readonly dataSummary: DataSummaryCache;
   readonly decorateConfig: (document: Awaited<ReturnType<ConfigStore['read']>>) => Promise<Awaited<ReturnType<ConfigStore['read']>>>;
   readonly decorateSecurity: (state: AccessGatewayState, refresh?: boolean) => Promise<AccessGatewayState>;
@@ -1556,7 +1562,7 @@ async function handleRequest(options: {
   readonly onShutdownRequest: (() => void) | undefined;
   readonly onPushRequest: () => void;
 }): Promise<void> {
-  const { request, response, store, sessions, rateLimiter, recovery, handoffs, appToken, isManagerExposed, startedAt, publicOrigins, proxiedOrigin, ports, staticRoot, platform, logger, runtime, jobs, supervisor, tunnel, managerTunnel, earlyLink, gateway, profiles, backups, r2, cloudflare, google, metrics, activity, config, system, releases, online, notifications, push, proxy, publishProxies, budget, saver, extras, diskSpace: measureDisk, readBackupHealth, dataSummary, decorateConfig, decorateSecurity, refreshTailscale, shutdownToken, autoInstall, onShutdownRequest, onPushRequest } = options;
+  const { request, response, store, sessions, rateLimiter, recovery, handoffs, appToken, isManagerExposed, startedAt, publicOrigins, proxiedOrigin, ports, staticRoot, platform, logger, runtime, jobs, supervisor, tunnel, managerTunnel, earlyLink, gateway, profiles, backups, r2, cloudflare, google, metrics, activity, config, system, releases, online, notifications, push, proxy, publishProxies, budget, saver, extras, diskSpace: measureDisk, readBackupHealth, recordCloudBackupResult, dataSummary, decorateConfig, decorateSecurity, refreshTailscale, shutdownToken, autoInstall, onShutdownRequest, onPushRequest } = options;
   // Whether the browser's side of this connection is HTTPS, which is not the
   // same question as whether ours is: a hosted console is reached over HTTPS
   // that a proxy terminates before us, and only the proxy's own header says so.
@@ -1868,7 +1874,7 @@ async function handleRequest(options: {
     if (method !== 'GET' && !requireCsrf(context, session.csrfToken)) {
       return;
     }
-    await handleRuntimeRequest(context, session, appToken !== null, isManagerExposed, store, runtime, jobs, supervisor, tunnel, managerTunnel, gateway, profiles, backups, r2, cloudflare, metrics, activity, config, system, online, proxy, publishProxies, budget, logger, handoffs, saver, extras, sessions, notifications, push, google, readBackupHealth, dataSummary, decorateConfig, decorateSecurity, refreshTailscale, measureDisk);
+    await handleRuntimeRequest(context, session, appToken !== null, isManagerExposed, store, runtime, jobs, supervisor, tunnel, managerTunnel, gateway, profiles, backups, r2, cloudflare, metrics, activity, config, system, online, proxy, publishProxies, budget, logger, handoffs, saver, extras, sessions, notifications, push, google, readBackupHealth, recordCloudBackupResult, dataSummary, decorateConfig, decorateSecurity, refreshTailscale, measureDisk);
     return;
   }
 
@@ -1936,7 +1942,7 @@ interface StartRefusal { readonly error: { readonly status: number; readonly cod
  * offers through the access gateway, so the two cannot drift apart.
  */
 async function startLocalBackup(
-  deps: { readonly profiles: ProfileStore; readonly backups: BackupStore; readonly jobs: JobStore },
+  deps: { readonly profiles: ProfileStore; readonly backups: BackupStore; readonly jobs: JobStore; readonly logger?: LogSink },
   request: { readonly kind: 'scheduled' | 'manual'; readonly name?: string; readonly note?: string },
 ): Promise<StartRefusal | { readonly unchanged: true; readonly backup: BackupManifest } | { readonly jobId: string; readonly job: Job }> {
   const { profiles, backups, jobs } = deps;
@@ -1946,6 +1952,15 @@ async function startLocalBackup(
   // Refused here rather than in the job, so the panel gets a code it can
   // translate instead of a job that fails a moment after it started.
   if (backups.saving) return { error: { status: 409, code: 'saver_mode', message: 'Local backups are off while saver mode is on' } };
+  // Move settled "for all users" extensions into the profile before copying or
+  // fingerprinting, matching cloud backups so manual ZIPs do not miss them.
+  if (profile.layout === 'data' && !backups.isOperationRunning()) {
+    await adoptSharedExtensions({
+      runtimePath: profile.runtimePath,
+      userRoot: await backups.dataRoot(profile),
+      ...(deps.logger ? { logger: deps.logger } : {}),
+    }).catch(() => undefined);
+  }
   if (request.kind === 'scheduled') {
     const fingerprint = await backups.fingerprint(profile);
     const newest = (await backups.list(profile.id))
@@ -1961,7 +1976,10 @@ async function startLocalBackup(
     signal,
     onProgress: ({ completed, total }) => jobs.updateOperation(job.id, total > 0 ? (completed / total) * 90 : 50, logEvent('job.compressingFiles', `Compressing files (${completed}/${total})`, { completed, total })),
   }).then((manifest) => { jobs.updateOperation(job.id, 95, logEvent('job.savingLibrary', 'Saving backup library')); jobs.finishOperation(job.id, 'succeeded', null); return manifest; })
-    .catch((error: unknown) => jobs.finishOperation(job.id, 'failed', error instanceof Error ? error.message : 'Backup failed'));
+    .catch((error: unknown) => {
+      const code = errorCodeOf(error);
+      jobs.finishOperation(job.id, 'failed', error instanceof Error ? error.message : 'Backup failed', code ? { errorCode: code } : {});
+    });
   return { jobId: job.id, job };
 }
 
@@ -1992,8 +2010,10 @@ async function startCloudBackup(deps: {
   readonly r2: R2Manager;
   readonly jobs: JobStore;
   readonly metrics: MetricsStore;
+  readonly logger?: LogSink;
   readonly sillyTavernVersion: () => Promise<string | null>;
   readonly saveSettings: () => Promise<boolean>;
+  readonly onResult?: (outcome: { readonly ok: true } | { readonly ok: false; readonly reason: string; readonly code?: string }) => void;
 }): Promise<StartRefusal | { readonly jobId: string; readonly job: Job }> {
   const { profiles, backups, r2, jobs, metrics } = deps;
   const profile = await profiles.getActive();
@@ -2003,7 +2023,11 @@ async function startCloudBackup(deps: {
   const config = await r2.getConfig();
   if (!config.configured) return { error: { status: 409, code: 'r2_not_configured', message: 'Connect the cloud before backing up to it' } };
   if (profile.layout === 'data' && !backups.isOperationRunning()) {
-    await adoptSharedExtensions({ runtimePath: profile.runtimePath, userRoot: await backups.dataRoot(profile) }).catch(() => undefined);
+    await adoptSharedExtensions({
+      runtimePath: profile.runtimePath,
+      userRoot: await backups.dataRoot(profile),
+      ...(deps.logger ? { logger: deps.logger } : {}),
+    }).catch(() => undefined);
   }
   const { job, signal } = jobs.createOperation('r2Upload', logEvent('job.sendingToR2', 'Sending to R2'));
   const meter = new TransferMeter();
@@ -2028,8 +2052,16 @@ async function startCloudBackup(deps: {
       },
     });
   })()
-    .then(() => jobs.finishOperation(job.id, 'succeeded', null))
-    .catch((error: unknown) => jobs.finishOperation(job.id, 'failed', error instanceof Error ? error.message : 'The R2 backup failed'));
+    .then(() => {
+      deps.onResult?.({ ok: true });
+      jobs.finishOperation(job.id, 'succeeded', null);
+    })
+    .catch((error: unknown) => {
+      const reason = error instanceof Error ? error.message : 'The R2 backup failed';
+      const code = errorCodeOf(error);
+      if (!signal.aborted) deps.onResult?.({ ok: false, reason, ...(code ? { code } : {}) });
+      jobs.finishOperation(job.id, 'failed', reason, code ? { errorCode: code } : {});
+    });
   return { jobId: job.id, job };
 }
 
@@ -2214,7 +2246,7 @@ async function adoptRestoredPort(deps: PortAdoptionDeps, port: number): Promise<
   }
 }
 
-async function handleRuntimeRequest(context: RequestContext, session: AdminSession, isApp: boolean, isManagerExposed: () => boolean, store: StateStore, runtime: RuntimeManager, jobs: JobStore, supervisor: ProcessSupervisor, tunnel: TunnelManager, managerTunnel: TunnelManager, gateway: AccessGateway, profiles: ProfileStore, backups: BackupStore, r2: R2Manager, cloudflare: CloudflareConnection | null, metrics: MetricsStore, activity: ActivityMeter, config: ConfigStore, system: SystemStore, online: OnlineKeeper, proxy: ProxyWorkerManager | null, publishProxies: () => void, budget: WorkerBudget, logger: LogSink, handoffs: HandoffStore, saver: SaverMode, extras: ExtrasHold, sessions: SessionStore, notifications: NotificationCenter, push: WebPush, google: GoogleConnection | null, readBackupHealth: () => Promise<BackupHealth>, dataSummary: DataSummaryCache, decorateConfig: (document: Awaited<ReturnType<ConfigStore['read']>>) => Promise<Awaited<ReturnType<ConfigStore['read']>>>, decorateSecurity: (state: AccessGatewayState, refresh?: boolean) => Promise<AccessGatewayState>, refreshTailscale: (force?: boolean) => Promise<string | null>, measureDisk?: (path: string) => Promise<number | null>): Promise<void> {
+async function handleRuntimeRequest(context: RequestContext, session: AdminSession, isApp: boolean, isManagerExposed: () => boolean, store: StateStore, runtime: RuntimeManager, jobs: JobStore, supervisor: ProcessSupervisor, tunnel: TunnelManager, managerTunnel: TunnelManager, gateway: AccessGateway, profiles: ProfileStore, backups: BackupStore, r2: R2Manager, cloudflare: CloudflareConnection | null, metrics: MetricsStore, activity: ActivityMeter, config: ConfigStore, system: SystemStore, online: OnlineKeeper, proxy: ProxyWorkerManager | null, publishProxies: () => void, budget: WorkerBudget, logger: LogSink, handoffs: HandoffStore, saver: SaverMode, extras: ExtrasHold, sessions: SessionStore, notifications: NotificationCenter, push: WebPush, google: GoogleConnection | null, readBackupHealth: () => Promise<BackupHealth>, recordCloudBackupResult: (outcome: { readonly ok: true } | { readonly ok: false; readonly reason: string; readonly code?: string }) => void, dataSummary: DataSummaryCache, decorateConfig: (document: Awaited<ReturnType<ConfigStore['read']>>) => Promise<Awaited<ReturnType<ConfigStore['read']>>>, decorateSecurity: (state: AccessGatewayState, refresh?: boolean) => Promise<AccessGatewayState>, refreshTailscale: (force?: boolean) => Promise<string | null>, measureDisk?: (path: string) => Promise<number | null>): Promise<void> {
   const { pathname, ports, request, response, searchParams } = context;
   const method = request.method ?? 'GET';
   const adoptSillyTavernPort = (port: number): Promise<void> =>
@@ -2699,7 +2731,10 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
       // The archive it landed as, so the panel can offer to put it back rather
       // than leaving the reader to find it in the library themselves.
       .then(({ manifest }) => jobs.finishOperation(job.id, 'succeeded', null, { backupId: manifest.id }))
-      .catch((error: unknown) => jobs.finishOperation(job.id, 'failed', error instanceof Error ? error.message : 'The recovery point could not be fetched'));
+      .catch((error: unknown) => {
+        const code = errorCodeOf(error);
+        jobs.finishOperation(job.id, 'failed', error instanceof Error ? error.message : 'The recovery point could not be fetched', code ? { errorCode: code } : {});
+      });
     sendJson(response, 202, { jobId: job.id, job });
     return;
   }
@@ -2789,7 +2824,7 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
   // rather than the frequent subset, because someone asking for it by hand is
   // asking for a complete recovery point.
   if ((pathname === '/api/v1/r2/upload' || pathname === '/api/v1/r2/sync') && method === 'POST') {
-    const started = await startCloudBackup({ profiles, backups, r2, jobs, metrics, sillyTavernVersion: () => currentSillyTavernVersion(runtime), saveSettings: () => saveManagerSettings({ store, backups, r2, runtime, tunnel, managerTunnel, gateway, logger }, { force: true }) });
+    const started = await startCloudBackup({ profiles, backups, r2, jobs, metrics, logger, sillyTavernVersion: () => currentSillyTavernVersion(runtime), saveSettings: () => saveManagerSettings({ store, backups, r2, runtime, tunnel, managerTunnel, gateway, logger }, { force: true }), onResult: recordCloudBackupResult });
     if ('error' in started) { sendError(response, started.error.status, started.error.code, started.error.message); return; }
     sendJson(response, 202, started);
     return;
@@ -2977,7 +3012,7 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
     const name = isRecord(body) && typeof body.name === 'string' ? body.name : undefined;
     const note = isRecord(body) && typeof body.note === 'string' ? body.note : undefined;
     const kind = isRecord(body) && body.kind === 'scheduled' ? 'scheduled' : 'manual';
-    const started = await startLocalBackup({ profiles, backups, jobs }, { kind, ...(name ? { name } : {}), ...(note ? { note } : {}) });
+    const started = await startLocalBackup({ profiles, backups, jobs, logger }, { kind, ...(name ? { name } : {}), ...(note ? { note } : {}) });
     if ('error' in started) { sendError(response, started.error.status, started.error.code, started.error.message); return; }
     if ('unchanged' in started) { sendJson(response, 200, started); return; }
     sendJson(response, 202, started);
@@ -4055,9 +4090,13 @@ export class RestoreRollbackError extends Error {
 }
 
 /** How a restore or an undo that failed is reported on its job. */
-function restoreFailure(error: unknown): { readonly evenIfCanceled: boolean; readonly stepCode: string | undefined } {
+function restoreFailure(error: unknown): { readonly evenIfCanceled: boolean; readonly stepCode: string | undefined; readonly errorCode: string | undefined } {
   const mixed = error instanceof RestoreRollbackError;
-  return { evenIfCanceled: mixed, stepCode: mixed ? 'job.rollbackFailed' : error instanceof BackupError && error.code === 'profile_in_use' ? 'job.dataInUse' : undefined };
+  return {
+    evenIfCanceled: mixed,
+    stepCode: mixed ? 'job.rollbackFailed' : error instanceof BackupError && error.code === 'profile_in_use' ? 'job.dataInUse' : undefined,
+    errorCode: errorCodeOf(error),
+  };
 }
 
 /**
@@ -6321,14 +6360,24 @@ class JobStore {
    * `evenIfCanceled` keeps a failure that happened after a stop reported as one.
    * `backupId` names an archive the job produced, for a panel that has to act on it.
    */
-  public finishOperation(id: string, state: 'succeeded' | 'failed', error: string | null, options: { readonly evenIfCanceled?: boolean; readonly stepCode?: string | undefined; readonly backupId?: string | undefined } = {}): void {
+  public finishOperation(id: string, state: 'succeeded' | 'failed', error: string | null, options: { readonly evenIfCanceled?: boolean; readonly stepCode?: string | undefined; readonly backupId?: string | undefined; readonly errorCode?: string | undefined } = {}): void {
     const current = this.jobs.get(id);
     if (!current) return;
     const settled: JobState = state === 'failed' && this.wasCanceled(id) && !options.evenIfCanceled ? 'canceled' : state;
     const step = settled === 'succeeded' ? 'Completed' : settled === 'canceled' ? 'Stopped' : 'Failed';
     const stepCode = options.stepCode ?? (settled === 'succeeded' ? 'job.completed' : settled === 'canceled' ? 'job.stopped' : 'job.failed');
     this.controllers.delete(id);
-    this.jobs.set(id, { ...current, state: settled, progress: settled === 'succeeded' ? 100 : current.progress, step, stepCode, ...(options.backupId ? { resultBackupId: options.backupId } : {}), error: settled === 'canceled' ? null : error, updatedAt: new Date().toISOString() });
+    this.jobs.set(id, {
+      ...current,
+      state: settled,
+      progress: settled === 'succeeded' ? 100 : current.progress,
+      step,
+      stepCode,
+      ...(options.backupId ? { resultBackupId: options.backupId } : {}),
+      error: settled === 'canceled' ? null : error,
+      ...(settled === 'failed' && options.errorCode ? { errorCode: options.errorCode } : {}),
+      updatedAt: new Date().toISOString(),
+    });
     this.finished(id);
   }
 }

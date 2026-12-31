@@ -91,15 +91,16 @@ function pickTrouble(input: {
   readonly scheduler: SchedulerHealth;
   readonly cloudMissing: number;
   readonly newestLocal: BackupManifest | null;
-}): { readonly code: BackupTroubleCode; readonly since: string | null; readonly detail: string | null } | null {
+}): { readonly code: BackupTroubleCode; readonly since: string | null; readonly detail: string | null; readonly errorCode?: string } | null {
   if (input.reconnectProvider !== null) {
     return { code: 'reconnect_required', since: null, detail: input.reconnectProvider };
   }
-  if ((input.localOn || input.cloudOn) && input.scheduler.failing !== null) {
+  if ((input.localOn || input.cloudOn || input.cloudConfigured) && input.scheduler.failing !== null) {
     return {
       code: 'failing',
       since: input.scheduler.failing.since,
       detail: input.scheduler.failing.reason.trim() || null,
+      ...(input.scheduler.failing.code ? { errorCode: input.scheduler.failing.code } : {}),
     };
   }
   if (input.hasData && !input.localOn && !input.cloudOn) {

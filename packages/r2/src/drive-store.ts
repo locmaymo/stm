@@ -706,9 +706,8 @@ export class DriveObjectStore implements ObjectStore {
       const timer = setTimeout(() => stall.abort(), (this.stallBase + Math.ceil(sending / STALL_BYTES_PER_SECOND) * 1000) * 2 ** (attempt - 1));
       try {
         response = await this.fetchImpl(url, { ...init, signal: stall.signal, headers: { ...(init.headers as Record<string, string> | undefined), authorization: `Bearer ${token}` } });
-      } catch (error: unknown) {
-        const reason = stall.signal.aborted ? 'no answer in time' : error instanceof Error ? error.message : 'network error';
-        if (attempt >= MAX_ATTEMPTS) throw new R2Error('google_drive_unreachable', `Google Drive could not be reached: ${reason}`);
+      } catch {
+        if (attempt >= MAX_ATTEMPTS) throw new R2Error('store_offline', 'Could not reach Google Drive');
         await this.backOff(attempt, null);
         continue;
       } finally {
@@ -723,15 +722,13 @@ export class DriveObjectStore implements ObjectStore {
       }
       const text = await response.text().catch(() => '');
       const reason = driveReason(text);
-      const retriable = response.status === 429 || response.status >= 500 || (response.status === 403 && /rateLimitExceeded|userRateLimitExceeded/u.test(reason));
+      const retriable = response.status === 429 || (response.status >= 500 && response.status !== 507) || (response.status === 403 && /rateLimitExceeded|userRateLimitExceeded/u.test(reason));
       if (retriable && attempt < MAX_ATTEMPTS) {
         await this.backOff(attempt, response.headers.get('retry-after'));
         continue;
       }
-      if (response.status === 403 && /storageQuotaExceeded/u.test(reason)) {
-        throw new R2Error('google_drive_full', 'Google Drive is full. Free some space in the Google account, then back up again.');
-      }
-      throw new R2HttpError(response.status, `Google Drive answered ${response.status}${reason ? ` (${reason})` : ''}`);
+      const { code, message } = classifyDriveError(response.status, reason);
+      throw new R2HttpError(response.status, message, code);
     }
   }
 
@@ -784,8 +781,22 @@ function toDriveFile(value: unknown): DriveFile | null {
   };
 }
 
+/** Map a Google Drive HTTP error and JSON reason to a short store code and message. */
+export function classifyDriveError(status: number, reason: string): { readonly code: string; readonly message: string } {
+  if (status === 507 || /storageQuotaExceeded|quotaExceeded/u.test(reason)) {
+    return { code: 'store_full', message: 'Google Drive is full' };
+  }
+  if (status === 429 || (status >= 500 && status !== 507) || (status === 403 && /rateLimitExceeded|userRateLimitExceeded/u.test(reason))) {
+    return { code: 'store_busy', message: 'Google Drive is busy' };
+  }
+  if (status === 401 || status === 403) {
+    return { code: 'store_refused', message: 'Google Drive refused access' };
+  }
+  return { code: 'r2_request_failed', message: `Google Drive answered ${status}${reason ? ` (${reason})` : ''}` };
+}
+
 /** Drive's machine-readable reason for a refusal, from its JSON error body. */
-function driveReason(text: string): string {
+export function driveReason(text: string): string {
   try {
     const parsed = JSON.parse(text) as { error?: { errors?: Array<{ reason?: unknown }>; status?: unknown; message?: unknown } };
     const reasons = (parsed.error?.errors ?? []).map((entry) => (typeof entry.reason === 'string' ? entry.reason : '')).filter(Boolean);

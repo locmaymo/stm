@@ -184,7 +184,11 @@ export function selectCloudStatus(
     return { kind: 'incomplete', text, missing };
   }
   if (health?.trouble?.code === 'failing') {
-    const reason = health.trouble.detail ? fail.of(health.trouble.detail, null, '') : '';
+    const reason = health.trouble.errorCode
+      ? fail.of(health.trouble.errorCode, health.trouble.detail, '')
+      : health.trouble.detail
+        ? fail.of(health.trouble.detail, null, '')
+        : '';
     return {
       kind: 'failing',
       text: reason ? t('dataview.backupFailingReason', { reason }) : t('dataview.backupFailing'),

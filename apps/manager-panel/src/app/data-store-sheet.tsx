@@ -89,7 +89,7 @@ export function StoreSheet({
   readonly onEditS3: () => void;
   readonly onClose: () => void;
 }) {
-  const { t, preferences, call, refresh } = useManager();
+  const { t, fail, preferences, call, refresh } = useManager();
   const { ask, say } = useTalk();
   const { connect, waiting } = useConnect();
   const { open: openRestore } = useRestore();
@@ -392,7 +392,7 @@ export function StoreSheet({
 
     {checkResult ? (
       checkResult.failure
-        ? <p className="well well-bad tone-bad" role="alert">{checkResult.failure.message}</p>
+        ? <p className="well well-bad tone-bad" role="alert">{fail.of(checkResult.failure.code, checkResult.failure.message, t('kit.failed'))}</p>
         : <p className="well tone-ok" role="status">
           {t('dataview.checkOk', {
             size: formatSize(checkResult.totalBytes, locale),

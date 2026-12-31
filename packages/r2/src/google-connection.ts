@@ -1,9 +1,10 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { logEvent, type GoogleConnectionState, type GoogleConnectionStatus, type LogSink } from '../../contracts/src/index.js';
+import { readJsonState, removeJsonStateSidecars, writeJsonState } from '../../platform/src/index.js';
 import type { PlatformPaths } from '../../platform/src/index.js';
-import { DRIVE_API, DriveObjectStore } from './drive-store.js';
+import { classifyDriveError, DRIVE_API, DriveObjectStore, driveReason } from './drive-store.js';
 import {
   createGoogleAuthorization,
   exchangeGoogleCode,
@@ -15,7 +16,7 @@ import {
   type GoogleClientSettings,
   type PendingAuthorization,
 } from './google-oauth.js';
-import { R2Error, type ObjectStore } from './store.js';
+import { R2Error, R2HttpError, type ObjectStore } from './store.js';
 
 export type { GoogleConnectionState, GoogleConnectionStatus };
 
@@ -285,10 +286,21 @@ export class GoogleConnection {
   /** The account and its space; with `accessToken`, asked with that token rather than the connection's. */
   private async readAbout(accessToken?: string): Promise<{ account: GoogleAccount }> {
     const url = `${DRIVE_API}/about?fields=${encodeURIComponent('user(emailAddress,displayName,permissionId),storageQuota(limit,usage)')}`;
-    const response = accessToken
-      ? await this.fetchImpl(url, { method: 'GET', headers: { authorization: `Bearer ${accessToken}` } })
-      : await this.drive(url, { method: 'GET' });
-    if (!response.ok) throw new R2Error('google_drive_failed', `Google Drive answered ${response.status}`);
+    let response: Response;
+    if (accessToken) {
+      try {
+        response = await this.fetchImpl(url, { method: 'GET', headers: { authorization: `Bearer ${accessToken}` } });
+      } catch {
+        throw new R2Error('store_offline', 'Could not reach Google Drive');
+      }
+    } else {
+      response = await this.drive(url, { method: 'GET' });
+    }
+    if (!response.ok) {
+      const text = await response.text().catch(() => '');
+      const classified = classifyDriveError(response.status, driveReason(text));
+      throw new R2HttpError(response.status, classified.message, classified.code === 'r2_request_failed' ? 'google_drive_failed' : classified.code);
+    }
     const about = await response.json() as { user?: { emailAddress?: unknown; displayName?: unknown; permissionId?: unknown }; storageQuota?: { limit?: unknown; usage?: unknown } };
     const used = Number(about.storageQuota?.usage ?? Number.NaN);
     const limit = about.storageQuota?.limit === undefined ? null : Number(about.storageQuota.limit);
@@ -302,10 +314,17 @@ export class GoogleConnection {
   private async drive(url: string, init: RequestInit): Promise<Response> {
     for (let attempt = 0; ; attempt += 1) {
       const token = await this.token();
-      const response = await this.fetchImpl(url, { ...init, headers: { ...(init.headers as Record<string, string> | undefined), authorization: `Bearer ${token}` } });
+      let response: Response;
+      try {
+        response = await this.fetchImpl(url, { ...init, headers: { ...(init.headers as Record<string, string> | undefined), authorization: `Bearer ${token}` } });
+      } catch {
+        throw new R2Error('store_offline', 'Could not reach Google Drive');
+      }
       if (response.ok) return response;
       if (response.status === 401 && attempt === 0) { this.accessToken = null; continue; }
-      throw new R2Error('google_drive_failed', `Google Drive answered ${response.status}`);
+      const text = await response.text().catch(() => '');
+      const classified = classifyDriveError(response.status, driveReason(text));
+      throw new R2HttpError(response.status, classified.message, classified.code === 'r2_request_failed' ? 'google_drive_failed' : classified.code);
     }
   }
 
@@ -350,10 +369,8 @@ export class GoogleConnection {
 
   private async load(): Promise<StoredConnection> {
     if (this.stored) return this.stored;
-    try {
-      this.stored = parseStored(JSON.parse(await readFile(join(this.paths.state, CONNECTION_FILE), 'utf8')));
-    } catch (error: unknown) {
-      if (!isRecord(error) || error.code !== 'ENOENT') throw error;
+    this.stored = await readJsonState(join(this.paths.state, CONNECTION_FILE), parseStored);
+    if (!this.stored) {
       await this.save({
         schemaVersion: SCHEMA_VERSION,
         installationKeyId: randomBytes(8).toString('hex'),
@@ -374,14 +391,9 @@ export class GoogleConnection {
     const operation = async (): Promise<void> => {
       await mkdir(this.paths.state, { recursive: true });
       const target = join(this.paths.state, CONNECTION_FILE);
-      const temporary = `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
-      try {
-        await writeFile(temporary, `${JSON.stringify(next, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-        await rename(temporary, target);
-      } catch (error: unknown) {
-        await rm(temporary, { force: true }).catch(() => undefined);
-        throw error;
-      }
+      await writeJsonState(target, next);
+      // Signed out: no older copy may still hold the key.
+      if (next.refreshToken === null) await removeJsonStateSidecars(target);
       this.stored = next;
     };
     const run = this.writeQueue.then(operation, operation);

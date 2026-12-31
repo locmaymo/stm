@@ -3,6 +3,17 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, posix, resolve } from 'node:path';
 import type { PlatformKind, StorageAssurance, StorageMedium } from '../../contracts/src/index.js';
 
+export {
+  isJsonStateSidecarName,
+  quarantineFileName,
+  readJsonState,
+  removeJsonState,
+  removeJsonStateSidecars,
+  writeJsonState,
+  type ReadJsonStateOptions,
+  type WriteJsonStateOptions,
+} from './json-state.js';
+
 const DEFAULT_IO_CONCURRENCY = 8;
 const MAX_IO_CONCURRENCY = 64;
 

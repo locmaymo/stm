@@ -205,7 +205,7 @@ export function ManagerHost({ csrfToken, fromApp, preferences, changePreferences
         const job = await call<Job>('GET', `/api/v1/jobs/${encodeURIComponent(jobId)}`);
         misses = 0;
         onStep?.(job);
-        if (job.state === 'failed') throw new Refusal(fail.of(null, job.error, t('kit.failed')), 'job_failed', 200, job);
+        if (job.state === 'failed') throw new Refusal(fail.of(job.errorCode, job.error, t('kit.failed')), job.errorCode ?? 'job_failed', 200, job);
         if (job.state === 'succeeded' || job.state === 'canceled') { refresh(...wanted.current); void poll(); return job; }
       } catch (error: unknown) {
         // A line that drops is not work that failed: the manager carries on without us.

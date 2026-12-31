@@ -333,3 +333,42 @@ test('deleting a chunk from one pack does not hide the same chunk uploaded later
   assert.ok(keys.includes(chunkKey(1)), 're-uploaded chunk in pack P2 must appear in listing');
   assert.deepEqual(await desk.getObject(chunkKey(1)), body(1));
 });
+
+test('DriveObjectStore maps quota, auth refusal, busy after retries, and offline errors to store_* codes', async () => {
+  const fake = fakeGoogle();
+  const desk = await store(fake);
+
+  // 1. storageQuotaExceeded -> store_full without retrying.
+  fake.failNext(403, 1, 'storageQuotaExceeded');
+  await assert.rejects(
+    desk.putObject('sillytavern-manager/owner.json', Buffer.from('{}'), 'application/json'),
+    { code: 'store_full', status: 403 },
+  );
+
+  // 2. Non-quota 403 -> store_refused.
+  fake.failNext(403, 1, 'insufficientPermissions');
+  await assert.rejects(
+    desk.putObject('sillytavern-manager/owner.json', Buffer.from('{}'), 'application/json'),
+    { code: 'store_refused', status: 403 },
+  );
+
+  // 3. 503 past all retries -> store_busy.
+  fake.failNext(503, 10, 'backendError');
+  await assert.rejects(
+    desk.listObjects('sillytavern-manager/', 10),
+    { code: 'store_busy', status: 503 },
+  );
+
+  // 4. Network error past all retries -> store_offline.
+  const offline = new DriveObjectStore({
+    token: async () => 'tok',
+    invalidate: () => undefined,
+    ready: async () => undefined,
+    fetchImpl: async () => { throw new TypeError('network down'); },
+    sleep: async () => undefined,
+  });
+  await assert.rejects(
+    offline.listObjects('sillytavern-manager/', 10),
+    { code: 'store_offline' },
+  );
+});

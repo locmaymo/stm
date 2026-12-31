@@ -8,6 +8,7 @@ import {
   type BackupFilePreview,
   type BackupManifest,
   type DataSummary,
+  type KeptData,
   type ManagerSettingsOffer,
   type OtherDevice,
   type R2SnapshotSummary,
@@ -381,6 +382,24 @@ export function isRestorePreview(value: unknown): value is RestorePreview {
     && value !== null
     && 'files' in value
     && Array.isArray((value as RestorePreview).files);
+}
+
+/** Confirmation sheet copy shown when chats were written after a restore. */
+export interface UndoConfirmView {
+  readonly title: string;
+  readonly body: string;
+  readonly act: string;
+}
+
+/** Return confirmation copy when undoing would set aside newer chats, or null to undo immediately. */
+export function selectUndoConfirm(kept: KeptData | null, t: Translate): UndoConfirmView | null {
+  if (!kept?.changedSince) return null;
+  const returnButton = kept.undone ? t('kit.undo') : t('dataview.useAgain');
+  return {
+    title: t('restoring.undoConfirmTitle'),
+    body: t('restoring.undoConfirmBody', { button: returnButton }),
+    act: kept.undone ? t('dataview.useAgain') : t('kit.undo'),
+  };
 }
 
 /** Re-export for convenience where a caller inspects snapshot metadata. */

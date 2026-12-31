@@ -519,7 +519,9 @@
     "termuxMissing": "Máy này chưa cài Termux.",
     "lossChatsAndChars": "Thay thế sẽ mất {chats} chat và {characters} nhân vật mới hơn bản này.",
     "lossChatsOnly": "Thay thế sẽ mất {chats} chat mới hơn bản này.",
-    "lossCharsOnly": "Thay thế sẽ mất {characters} nhân vật mới hơn bản này."
+    "lossCharsOnly": "Thay thế sẽ mất {characters} nhân vật mới hơn bản này.",
+    "undoConfirmTitle": "Hoàn tác và cất chat mới?",
+    "undoConfirmBody": "Chat viết sau lúc đó sẽ được cất đi. Bấm “{button}” để lấy lại."
   },
   "access": {
     "title": "Dùng trên máy khác",
@@ -1037,6 +1039,8 @@
     "job_not_running": "Việc đó không còn chạy nữa.",
     "reset_busy": "Vẫn còn việc đang chạy. Dừng nó đã rồi hãy xoá sạch.",
     "notice_revision_stale": "Đây không còn là bản đang có hiệu lực. Hãy tải lại bảng điều khiển và đọc bản hiện tại.",
+    "no_space": "Không đủ chỗ trống. Hãy xoá bớt tệp rồi thử lại.",
+    "install_offline": "Đang tải thì mất kết nối. Kiểm tra mạng rồi thử lại.",
     "npm_failed": "Cài các gói phụ thuộc thất bại.",
     "operation_canceled": "Đã dừng.",
     "origin_rejected": "Yêu cầu đó không đến từ trình quản lý này, nên đã bị từ chối.",
@@ -1084,7 +1088,12 @@
     "upload_chunk_too_large": "Lần tải lên này gửi quá nhiều một lúc.",
     "upload_incomplete": "Tệp tải lên chưa về đủ. Hãy gửi lại.",
     "upload_not_found": "Bản tải lên này không còn trên trình quản lý. Hãy gửi lại.",
-    "upload_too_large": "Tệp tải lên quá lớn."
+    "upload_too_large": "Tệp tải lên quá lớn.",
+    "store_full": "Kho lưu trữ đã đầy. Xoá bớt rồi sao lưu lại.",
+    "store_refused": "Kho lưu trữ từ chối truy cập. Hãy nối lại.",
+    "store_missing": "Bucket này không còn nữa.",
+    "store_busy": "Kho lưu trữ đang bận. STM sẽ thử lại.",
+    "store_offline": "Không kết nối được kho lưu trữ. Kiểm tra mạng."
   },
   "logs": {
     "panel": {

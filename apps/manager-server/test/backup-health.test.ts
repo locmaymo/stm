@@ -288,3 +288,23 @@ test('incomplete uses max(local, cloud) missing files while local.lastAt points 
   assert.equal(fixed.local.lastAt, '2026-09-28T10:00:00.000Z');
   assert.equal(fixed.trouble, null);
 });
+
+test('failing carries scheduler errorCode and warns for manual cloud failures even when auto-backup is off', async () => {
+  const result = await backupHealth(deps({
+    saving: () => true,
+    cloud: async () => makeR2Config({
+      mode: 'keys',
+      enabled: false,
+      configured: true,
+    }),
+    scheduler: () => ({
+      failing: { since: '2026-09-28T10:00:00.000Z', reason: 'Storage is full', code: 'store_full' },
+    }),
+  }));
+  assert.deepEqual(result.trouble, {
+    code: 'failing',
+    since: '2026-09-28T10:00:00.000Z',
+    detail: 'Storage is full',
+    errorCode: 'store_full',
+  });
+});

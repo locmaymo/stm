@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getPlatformPaths } from '../../platform/src/index.js';
@@ -74,6 +74,22 @@ test('connecting keeps the grant on disk and finds the account, without making a
   const stored = JSON.parse(await readFile(join(desk.root, 'state', 'google-connection.json'), 'utf8')) as { refreshToken: string; scope: string };
   assert.match(stored.refreshToken, /^1-test-/u);
   assert.equal(stored.scope, 'https://www.googleapis.com/auth/drive.appdata');
+});
+
+test('a connection file cut in half by a power cut keeps the sign-in, and signing out leaves no key behind', async () => {
+  const fake = fakeGoogle({ email: 'reader@example.com' });
+  const desk = await machine(fake, 'desk');
+  await signIn(fake, desk.google);
+  const state = join(desk.root, 'state');
+  const file = join(state, 'google-connection.json');
+  const whole = await readFile(file, 'utf8');
+  await writeFile(file, whole.slice(0, whole.length / 2));
+  const again = new GoogleConnection({ paths: getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: desk.root } }), client: CLIENT, fetchImpl: fake.fetchImpl });
+  assert.equal((await again.status()).state, 'connected');
+  await again.disconnect();
+  for (const name of await readdir(state)) {
+    if (name.startsWith('google-connection.json')) assert.doesNotMatch(await readFile(join(state, name), 'utf8'), /1-test-/u);
+  }
 });
 
 test('a grant without Drive access ticked is refused without revoking the account grant', async () => {

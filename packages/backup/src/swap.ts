@@ -208,13 +208,63 @@ export async function readKeptData(ctx: SwapContext): Promise<KeptData | null> {
       return null;
     }
   }
+  const changedSince = await hasChatsChangedSince(resolve(ctx.profile.dataPath), Date.parse(journal.keptAt));
   return {
     profileId: ctx.profile.id,
     keptAt: journal.keptAt,
     fileCount,
     sizeBytes,
     undone: journal.undone,
+    changedSince,
   };
+}
+
+/**
+ * Whether any chat or group chat file in the active profile data has been
+ * written after `sinceMs`, across both single-user and multi-user layouts.
+ */
+export async function hasChatsChangedSince(dataPath: string, sinceMs: number): Promise<boolean> {
+  if (!Number.isFinite(sinceMs)) return false;
+  if (await userChatsChangedSince(dataPath, sinceMs)) return true;
+  const entries = await readDirDirents(dataPath);
+  for (const entry of entries) {
+    if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+    if (entry.name.startsWith('_') || entry.name.startsWith('.')) continue;
+    if (entry.name === 'chats' || entry.name === 'group chats') continue;
+    if (await userChatsChangedSince(join(dataPath, entry.name), sinceMs)) return true;
+  }
+  return false;
+}
+
+async function userChatsChangedSince(userDir: string, sinceMs: number): Promise<boolean> {
+  const chatsDir = join(userDir, 'chats');
+  for (const entry of await readDirDirents(chatsDir)) {
+    if (entry.isSymbolicLink()) continue;
+    const full = join(chatsDir, entry.name);
+    if (entry.isDirectory()) {
+      for (const child of await readDirDirents(full)) {
+        if (child.isSymbolicLink() || !child.isFile() || !child.name.toLowerCase().endsWith('.jsonl')) continue;
+        if (await mtimeAfter(join(full, child.name), sinceMs)) return true;
+      }
+      continue;
+    }
+    if (entry.isFile() && entry.name.toLowerCase().endsWith('.jsonl') && await mtimeAfter(full, sinceMs)) return true;
+  }
+  const groupChatsDir = join(userDir, 'group chats');
+  for (const entry of await readDirDirents(groupChatsDir)) {
+    if (entry.isSymbolicLink() || !entry.isFile() || !entry.name.toLowerCase().endsWith('.jsonl')) continue;
+    if (await mtimeAfter(join(groupChatsDir, entry.name), sinceMs)) return true;
+  }
+  return false;
+}
+
+async function mtimeAfter(filePath: string, sinceMs: number): Promise<boolean> {
+  try {
+    const details = await lstat(filePath);
+    return details.isFile() && Math.floor(details.mtimeMs) > sinceMs;
+  } catch {
+    return false;
+  }
 }
 
 /** Exchange the kept data in `.stm-kept/` with what is currently live. */

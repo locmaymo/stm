@@ -8,6 +8,7 @@ import { getPlatformPaths } from '../../platform/src/index.js';
 import type { Profile } from '../../contracts/src/index.js';
 import {
   contentKeyOf,
+  pictureFoldersDigest,
   settingsDigest,
   parseDeviceCard,
   R2Manager,
@@ -962,4 +963,18 @@ test('undoing what was taken gives back what this machine stood for, so its smal
   await pc.manager.swappedAside('kept-2', 'kept-3');
   await pc.manager.syncProfile({ profile: pc.profile, sources: both, fingerprint: 'pc-4' });
   assert.equal((await phone.manager.devices({ atMostEvery: 0 }))?.ahead?.relation, 'newer');
+});
+
+test('measuring pictures again is no change, a background folder is', () => {
+  const of = (value: unknown): string | null => pictureFoldersDigest(Buffer.from(JSON.stringify(value), 'utf8'));
+  const picture = (mtime: number, folderIds: string[] = []) => ({ hash: 'a', aspectRatio: 1, addedTimestamp: mtime, mtime, folderIds });
+  assert.equal(of({ version: 1, images: { 'a.jpg': picture(1) }, folders: [] }), null);
+  assert.equal(of({ version: 1, images: { 'a.jpg': picture(2), 'b.jpg': picture(3) } }), null);
+  const folders = [{ id: 'f1', name: 'Night' }];
+  const kept = of({ images: { 'a.jpg': picture(1, ['f1']) }, folders });
+  assert.notEqual(kept, null);
+  assert.equal(kept, of({ images: { 'a.jpg': picture(9, ['f1']) }, folders }));
+  assert.notEqual(kept, of({ images: { 'a.jpg': picture(1) }, folders }));
+  const file = (hash: string) => ({ name: 'image-metadata.json', sizeBytes: 1, mtimeMs: 1, chunks: [{ hash, offset: 0, length: 1 }] });
+  assert.equal(contentKeyOf([file('one')]), contentKeyOf([file('two')]));
 });

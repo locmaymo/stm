@@ -19,6 +19,7 @@ export function parseKeptData(value: unknown): KeptData | null {
     fileCount: value.fileCount,
     sizeBytes: value.sizeBytes,
     undone: value.undone,
+    ...(typeof value.changedSince === 'boolean' ? { changedSince: value.changedSince } : {}),
   };
 }
 

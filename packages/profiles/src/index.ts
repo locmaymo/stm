@@ -1,10 +1,10 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { chmod, copyFile, lstat, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { copyFile, lstat, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { logEvent, logLineText, type LogSink, type Profile, type ProfileLayout } from '../../contracts/src/index.js';
-import { createIoLimiter, ioConcurrency, runPooled } from '../../platform/src/index.js';
+import { createIoLimiter, ioConcurrency, readJsonState, runPooled, writeJsonState } from '../../platform/src/index.js';
 import type { IoLimiter, PlatformPaths } from '../../platform/src/index.js';
 
 const PROFILE_STATE_FILE = 'profiles.json';
@@ -115,7 +115,13 @@ export class ProfileStore {
    * disk yet, and nothing here makes the default profile or moves one.
    */
   public async peek(): Promise<Profile[]> {
-    return (this.profiles ?? await this.readRecords()).map((profile) => ({ ...profile }));
+    if (this.profiles) return this.profiles.map((profile) => ({ ...profile }));
+    const records = await this.readRecords();
+    if (records !== null) return records.map((profile) => ({ ...profile }));
+    if (!this.fillingNow) {
+      return (await this.discoverProfilesFromDisk()).map((profile) => ({ ...profile }));
+    }
+    return [];
   }
 
   /** Empty the working copy and its copy in the data directory, for a reset. */
@@ -478,39 +484,145 @@ export class ProfileStore {
     if (this.profiles) return this.profiles;
     await mkdir(this.paths.state, { recursive: true });
     const records = await this.readRecords();
-    this.profiles ??= records;
+    if (records !== null) {
+      this.profiles ??= records;
+      return this.profiles;
+    }
+    // Never create a fresh empty profile while user data directories still sit
+    // on disk: rebuild records pointing straight at the existing data roots.
+    const discovered = await this.discoverProfilesFromDisk();
+    if (!this.profiles) {
+      this.profiles = discovered;
+      if (discovered.length > 0) {
+        this.logger(`[profiles] ${PROFILE_STATE_FILE} was missing or unreadable; rebuilt ${discovered.length} profile(s) from disk`);
+        await this.save(discovered).catch(() => undefined);
+      }
+    }
     return this.profiles;
   }
 
-  /** The profile records on disk, as this machine reaches their paths. */
-  private async readRecords(): Promise<Profile[]> {
-    try {
-      const parsed: unknown = JSON.parse(await readFile(join(this.paths.state, PROFILE_STATE_FILE), 'utf8'));
-      if (!isRecord(parsed) || parsed.schemaVersion !== PROFILE_SCHEMA_VERSION || !Array.isArray(parsed.profiles)) throw new Error('Invalid profile state');
-      return parsed.profiles.map((profile) => {
-        const parsedProfile = parseProfile(profile);
-        return { ...parsedProfile, dataPath: this.toWorking(parsedProfile.dataPath), configPath: this.toWorking(parsedProfile.configPath) };
-      });
-    } catch (error: unknown) {
-      if (!isFileNotFound(error)) throw error;
-      return [];
-    }
+  /** The profile records on disk, as this machine reaches their paths, or null if absent/unreadable. */
+  private async readRecords(): Promise<Profile[] | null> {
+    return await readJsonState(
+      join(this.paths.state, PROFILE_STATE_FILE),
+      (parsed) => {
+        if (!isRecord(parsed) || parsed.schemaVersion !== PROFILE_SCHEMA_VERSION || !Array.isArray(parsed.profiles)) {
+          throw new Error('Invalid profile state');
+        }
+        return parsed.profiles.map((profile) => {
+          const parsedProfile = parseProfile(profile);
+          return { ...parsedProfile, dataPath: this.toWorking(parsedProfile.dataPath), configPath: this.toWorking(parsedProfile.configPath) };
+        });
+      },
+      { now: this.now, logger: this.logger },
+    );
+  }
+
+  /** Rebuild profile records from surviving `<profileId>/data` directories on disk. */
+  private async discoverProfilesFromDisk(): Promise<Profile[]> {
+    const candidates: DiscoveredProfileCandidate[] = [];
+    const seen = new Set<string>();
+    const scanRoot = async (root: string, skipNames: ReadonlySet<string>): Promise<void> => {
+      let entries;
+      try {
+        entries = await readdir(root, { withFileTypes: true });
+      } catch (error: unknown) {
+        if (isFileNotFound(error)) return;
+        throw error;
+      }
+      for (const entry of entries) {
+        if (!entry.isDirectory() || entry.name.startsWith('.') || skipNames.has(entry.name) || seen.has(entry.name)) continue;
+        const profileRoot = join(root, entry.name);
+        const dataPath = join(profileRoot, 'data');
+        const dataStat = await stat(dataPath).catch(() => null);
+        if (!dataStat?.isDirectory()) continue;
+        seen.add(entry.name);
+        const configPath = join(profileRoot, 'config.yaml');
+        const configStat = await stat(configPath).catch(() => null);
+        const defaultUserPath = join(dataPath, DEFAULT_USER_HANDLE);
+        const defaultUserStat = await stat(defaultUserPath).catch(() => null);
+        const hasData = await hasProfileData(dataPath, defaultUserStat?.isDirectory() ? defaultUserPath : null);
+        const mtimeMs = Math.max(
+          dataStat.mtimeMs,
+          configStat?.mtimeMs ?? 0,
+          defaultUserStat?.mtimeMs ?? 0,
+        );
+        const createdMs = Number.isFinite(dataStat.birthtimeMs) && dataStat.birthtimeMs > 0 ? dataStat.birthtimeMs : dataStat.mtimeMs;
+        candidates.push({
+          id: entry.name,
+          dataPath: resolve(dataPath),
+          configPath: resolve(configPath),
+          hasData,
+          mtimeMs,
+          createdAt: new Date(createdMs).toISOString(),
+        });
+      }
+    };
+    await scanRoot(this.paths.profileData, new Set());
+    await scanRoot(this.paths.profiles, new Set(['runtime', 'runtime-2']));
+    return buildProfilesFromDiscovered(candidates, resolve(this.paths.runtime), this.now().toISOString());
   }
 
   private async save(profiles: Profile[]): Promise<void> {
     const operation = async (): Promise<void> => {
       await mkdir(this.paths.state, { recursive: true });
       const target = join(this.paths.state, PROFILE_STATE_FILE);
-      const temporary = `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
       const recorded = profiles.map((profile) => ({ ...profile, dataPath: this.toRecorded(profile.dataPath), configPath: this.toRecorded(profile.configPath) }));
       const payload: PersistedProfiles = { schemaVersion: PROFILE_SCHEMA_VERSION, profiles: recorded };
-      await writeFile(temporary, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-      await rename(temporary, target);
+      await writeJsonState(target, payload, {
+        mode: 0o600,
+      });
       this.profiles = profiles;
     };
     const previous = this.writeQueue;
     this.writeQueue = previous.then(operation, operation);
     await this.writeQueue;
+  }
+}
+
+interface DiscoveredProfileCandidate {
+  readonly id: string;
+  readonly dataPath: string;
+  readonly configPath: string;
+  readonly hasData: boolean;
+  readonly mtimeMs: number;
+  readonly createdAt: string;
+}
+
+/** Order discovered profile directories so the one with user data and newest activity becomes active. */
+export function buildProfilesFromDiscovered(
+  candidates: readonly DiscoveredProfileCandidate[],
+  runtimePath: string,
+  nowIso: string,
+): Profile[] {
+  const ordered = [...candidates].sort((left, right) => {
+    if (left.hasData !== right.hasData) return left.hasData ? -1 : 1;
+    if (left.mtimeMs !== right.mtimeMs) return right.mtimeMs - left.mtimeMs;
+    return left.id.localeCompare(right.id);
+  });
+  return ordered.map((candidate, index) => ({
+    id: candidate.id,
+    name: index === 0 ? 'Default' : `Profile ${index + 1}`,
+    installationId: WAITING_INSTALLATION,
+    runtimePath,
+    configPath: candidate.configPath,
+    dataPath: candidate.dataPath,
+    layout: 'data',
+    legacyLayout: null,
+    active: index === 0,
+    createdAt: candidate.createdAt,
+    updatedAt: nowIso,
+    activatedAt: index === 0 ? nowIso : null,
+  }));
+}
+
+async function hasProfileData(dataPath: string, defaultUserPath: string | null): Promise<boolean> {
+  const probe = defaultUserPath ?? dataPath;
+  try {
+    const children = await readdir(probe);
+    return children.some((name) => !name.startsWith('.stm-'));
+  } catch {
+    return false;
   }
 }
 

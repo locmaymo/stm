@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, writeFile, readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile, readFile, readdir, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getPlatformPaths } from '../../platform/src/index.js';
@@ -785,6 +785,66 @@ test('a machine whose hostname says nothing is named by the address it was opene
   assert.equal(machineLabel('localhost', 'studio.hosted.example', id, 'Linux'), 'studio.hosted.example');
   assert.equal(machineLabel('3f9db6361a13', 'studio.hosted.example', id, 'Linux'), 'studio.hosted.example');
   assert.equal(machineLabel('localhost', null, id, 'Linux'), 'Linux-12345678');
+  // A container host's own ID, new at every start, is no part of the name.
+  assert.equal(machineLabel('my-app-1234-ab12-0a1b2c3d4e-x7k2p', null, id, 'Linux'), 'my-app');
+  assert.equal(machineLabel('DESKTOP-EXAMPLE', null, id, 'Windows_NT'), 'DESKTOP-EXAMPLE');
+  assert.equal(machineLabel('living-room-computer', null, id, 'Linux'), 'living-room-computer');
   assert.equal(machineLabel('', null, id, 'Windows_NT'), 'Windows-12345678');
   assert.equal(machineLabel('', null, null, 'Linux'), 'this machine');
+});
+
+test('a truncated r2-config.json recovers credentials from 0600 .bak without throwing', async () => {
+  const { root } = await createManager();
+  const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
+  const stateFile = join(paths.state, 'r2-config.json');
+  const backupFile = `${stateFile}.bak`;
+  const raw = await readFile(stateFile, 'utf8');
+  if (process.platform !== 'win32') {
+    assert.equal((await stat(backupFile)).mode & 0o777, 0o600);
+  }
+  await writeFile(stateFile, raw.slice(0, Math.floor(raw.length / 2)), 'utf8');
+
+  const warnings: string[] = [];
+  const reopened = new R2Manager({ paths, env: { STM_DATA_DIR: root }, logger: (line) => warnings.push(typeof line === 'string' ? line : line.message) });
+  const config = await reopened.getConfig();
+  assert.equal(config.configured, true);
+  assert.equal(config.bucket, CREDENTIALS.bucket);
+  assert.equal(config.accessKeyIdMasked, 'ac********34');
+  assert.ok(warnings.some((line) => line.includes('r2-config.json')));
+});
+
+test('when both r2-config.json and .bak are corrupt, R2Manager falls back safely without throwing', async () => {
+  const { root } = await createManager();
+  const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
+  const stateFile = join(paths.state, 'r2-config.json');
+  await writeFile(stateFile, '{"schemaVersion":2', 'utf8');
+  await writeFile(`${stateFile}.bak`, 'broken', 'utf8');
+
+  const reopened = new R2Manager({ paths, env: { STM_DATA_DIR: root }, logger: () => undefined });
+  const config = await reopened.getConfig();
+  assert.equal(config.configured, false);
+  assert.equal(config.enabled, false);
+  const stateFiles = await readdir(paths.state);
+  assert.ok(stateFiles.some((name) => name.startsWith('r2-config.json.corrupt-')));
+});
+
+test('disconnecting S3 keys removes .bak and .corrupt-* so no secrets remain on disk', async () => {
+  const { manager, root } = await createManager();
+  const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
+  const stateFile = join(paths.state, 'r2-config.json');
+  // Simulate an earlier corrupt quarantine copy that still carried the keys.
+  await writeFile(`${stateFile}.corrupt-2026-10-01T00-00-00-000Z-abc123`, JSON.stringify(CREDENTIALS), 'utf8');
+  await writeFile(`${stateFile}.bak.corrupt-2026-10-01T00-00-00-000Z-def456`, JSON.stringify(CREDENTIALS), 'utf8');
+
+  await manager.update({ enabled: false, endpoint: null, bucket: null, accessKeyId: null, secretAccessKey: null });
+
+  const stateFiles = await readdir(paths.state);
+  assert.equal(stateFiles.includes('r2-config.json.bak'), false, '.bak must be removed on disconnect');
+  assert.equal(stateFiles.some((name) => name.startsWith('r2-config.json.corrupt-')), false, '.corrupt-* must be removed on disconnect');
+  assert.equal(stateFiles.some((name) => name.startsWith('r2-config.json.bak.corrupt-')), false, '.bak.corrupt-* must be removed on disconnect');
+  for (const name of stateFiles) {
+    const content = await readFile(join(paths.state, name), 'utf8');
+    assert.equal(content.includes(CREDENTIALS.accessKeyId), false, `${name} must not contain accessKeyId`);
+    assert.equal(content.includes(CREDENTIALS.secretAccessKey), false, `${name} must not contain secretAccessKey`);
+  }
 });

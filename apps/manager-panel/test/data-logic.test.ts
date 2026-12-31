@@ -257,6 +257,18 @@ test('selectCloudStatus picks expired, incomplete with file list, failing, off, 
   const failing = selectCloudStatus(makeConfig(), failingHealth, [], [], { t: vi, fail: viFail, locale: 'vi', now });
   assert.equal(failing.kind, 'failing');
 
+  const translatedHealth: BackupHealth = {
+    local: { on: false, lastAt: null },
+    cloud: { on: true, lastAt: null },
+    trouble: { code: 'failing', since: '2026-12-30T11:55:00.000Z', detail: 'Storage is full', errorCode: 'store_full' },
+  };
+  const translatedVi = selectCloudStatus(makeConfig(), translatedHealth, [], [], { t: vi, fail: viFail, locale: 'vi', now });
+  assert.equal(translatedVi.kind, 'failing');
+  assert.equal(translatedVi.text, 'Sao lưu đang lỗi · Kho lưu trữ đã đầy. Xoá bớt rồi sao lưu lại.');
+  const translatedEn = selectCloudStatus(makeConfig(), translatedHealth, [], [], { t: en, fail: failures('en'), locale: 'en', now });
+  assert.equal(translatedEn.kind, 'failing');
+  assert.equal(translatedEn.text, 'Backups are failing · Your cloud storage is full. Free up space, then back up again.');
+
   const off = selectCloudStatus(makeConfig({ enabled: false }), null, [], [], { t: vi, fail: viFail, locale: 'vi', now });
   assert.equal(off.kind, 'off');
 

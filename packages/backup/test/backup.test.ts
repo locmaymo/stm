@@ -797,3 +797,44 @@ test('a replace leaves SillyTavern’s own copies and vector index alone when th
   await store.restore(fixture.profile, having, { mode: 'replace' });
   assert.deepEqual(await readdir(copies), ['chat_ann.jsonl']);
 });
+
+test('a truncated backups.json recovers from 0600 .bak without throwing', async () => {
+  const fixture = await createFixture();
+  const store = new BackupStore({ paths: fixture.paths });
+  const created = await store.create(fixture.profile, { name: 'important-backup' });
+
+  const stateFile = join(fixture.paths.state, 'backups.json');
+  const backupFile = `${stateFile}.bak`;
+  const raw = await readFile(stateFile, 'utf8');
+  if (process.platform !== 'win32') {
+    assert.equal((await stat(backupFile)).mode & 0o777, 0o600);
+  }
+  await writeFile(stateFile, raw.slice(0, Math.floor(raw.length / 2)), 'utf8');
+
+  const warnings: string[] = [];
+  const reopened = new BackupStore({ paths: fixture.paths, logger: (line) => warnings.push(typeof line === 'string' ? line : line.message) });
+  const list = await reopened.list(fixture.profile.id);
+  assert.equal(list.length, 1);
+  assert.equal(list[0]?.id, created.id);
+  assert.ok(await reopened.getArchivePath(created.id));
+  assert.ok(warnings.some((line) => line.includes('backups.json')));
+});
+
+test('when both backups.json and .bak are corrupt, list returns empty safely and orphan sweep spares intact ZIPs', async () => {
+  const fixture = await createFixture();
+  const store = new BackupStore({ paths: fixture.paths });
+  const created = await store.create(fixture.profile);
+  await writeFile(join(fixture.paths.archives, '.half-written.zip.tmp'), 'partial', 'utf8');
+
+  const stateFile = join(fixture.paths.state, 'backups.json');
+  await writeFile(stateFile, '{"schemaVersion":1,"backups":[', 'utf8');
+  await writeFile(`${stateFile}.bak`, '', 'utf8');
+
+  const reopened = new BackupStore({ paths: fixture.paths, logger: () => undefined });
+  assert.deepEqual(await reopened.list(), []);
+  // Only the partial .zip.tmp is swept; the intact ZIP archive stays on disk.
+  assert.equal(await reopened.sweepOrphanArchives(), 1);
+  assert.deepEqual(await readdir(fixture.paths.archives), [`${created.id}.zip`]);
+  const stateFiles = await readdir(fixture.paths.state);
+  assert.ok(stateFiles.some((name) => name.startsWith('backups.json.corrupt-')));
+});

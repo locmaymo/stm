@@ -519,7 +519,9 @@
     "termuxMissing": "Termux is not installed on this phone.",
     "lossChatsAndChars": "Replacing removes {chats} newer chats and {characters} newer characters.",
     "lossChatsOnly": "Replacing removes {chats} newer chats.",
-    "lossCharsOnly": "Replacing removes {characters} newer characters."
+    "lossCharsOnly": "Replacing removes {characters} newer characters.",
+    "undoConfirmTitle": "Undo and set aside new chats?",
+    "undoConfirmBody": "Chats written since then are set aside. You can bring them back with “{button}”."
   },
   "access": {
     "title": "Use on another device",
@@ -1037,6 +1039,8 @@
     "job_not_running": "That job is no longer running.",
     "reset_busy": "Something is still running. Stop it, then erase everything.",
     "notice_revision_stale": "That is no longer the revision in force. Reload the console and read the current one.",
+    "no_space": "Not enough free space. Free up some space and try again.",
+    "install_offline": "The download was cut off. Check the connection and try again.",
     "npm_failed": "Installing the dependencies failed.",
     "operation_canceled": "Stopped.",
     "origin_rejected": "That request did not come from this manager, so it was refused.",
@@ -1084,7 +1088,12 @@
     "upload_chunk_too_large": "That upload sent too much at once.",
     "upload_incomplete": "The upload did not arrive in full. Send it again.",
     "upload_not_found": "That upload is no longer on the manager. Send it again.",
-    "upload_too_large": "That upload is too large."
+    "upload_too_large": "That upload is too large.",
+    "store_full": "Your cloud storage is full. Free up space, then back up again.",
+    "store_refused": "The storage refused access. Connect it again.",
+    "store_missing": "That storage bucket no longer exists.",
+    "store_busy": "The storage is busy. STM will try again.",
+    "store_offline": "Could not reach the storage. Check the connection."
   },
   "logs": {
     "panel": {

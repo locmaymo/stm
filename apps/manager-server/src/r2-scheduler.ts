@@ -94,7 +94,17 @@ const HANDOVER_RECHECK_MS = 2 * 60 * 1000;
 
 /** Live state reported by the scheduler so health does not guess from logs. */
 export interface SchedulerHealth {
-  readonly failing: { readonly since: string; readonly reason: string } | null;
+  readonly failing: { readonly since: string; readonly reason: string; readonly code?: string } | null;
+}
+
+/**
+ * Extract a manager/storage error code (lowercase snake_case) from an error,
+ * ignoring Node/OS errno codes like `ENOENT` or `EBUSY`.
+ */
+export function errorCodeOf(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return undefined;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === 'string' && /^[a-z][a-z0-9_]{1,63}$/u.test(code) ? code : undefined;
 }
 
 /** Small, bounded scheduler. It only runs after the manager is ready and never blocks requests. */
@@ -115,7 +125,7 @@ export class BackupScheduler {
    * repeated identical reasons are logged once while health reports how long
    * backups have been failing.
    */
-  private failingState: { readonly since: string; readonly reason: string } | null = null;
+  private failingState: { readonly since: string; readonly reason: string; readonly code?: string } | null = null;
   /** Standing handover wait, kept separate from failures so neither masks the other. */
   /** When the frequent tier last went up, so its clock survives a tick that did nothing. */
   private lastHotUploadAt: number | null = null;
@@ -217,6 +227,21 @@ export class BackupScheduler {
     };
   }
 
+  /** Record a manual backup failure so `/backups/health` warns immediately too. */
+  public recordFailure(reason: string, code?: string): void {
+    const previous = this.failingState;
+    this.failingState = {
+      since: previous?.since ?? this.now().toISOString(),
+      reason,
+      ...(code ? { code } : {}),
+    };
+  }
+
+  /** Clear any standing failure once a manual backup succeeds. */
+  public recordSuccess(): void {
+    this.clearFailure();
+  }
+
   private clearFailure(): void {
     if (!this.failingState) return;
     this.failingState = null;
@@ -281,8 +306,9 @@ export class BackupScheduler {
       this.clearFailure();
     } catch (error: unknown) {
       const reason = error instanceof Error ? error.message : 'unknown error';
+      const code = errorCodeOf(error);
       const previous = this.failingState;
-      this.failingState = { since: previous?.since ?? this.now().toISOString(), reason };
+      this.failingState = { since: previous?.since ?? this.now().toISOString(), reason, ...(code ? { code } : {}) };
       if (reason !== previous?.reason) {
         this.logger(logEvent('backup.scheduleSkipped', `[backup] scheduled backup skipped: ${reason}`, { reason }));
       }

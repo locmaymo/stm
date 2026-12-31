@@ -19,7 +19,7 @@ import {
   type VersionOption,
   type VersionSelector,
 } from '../../contracts/src/index.js';
-import { RUNTIME_PACK_DIR, type PlatformPaths } from '../../platform/src/index.js';
+import { readJsonState, removeJsonState, RUNTIME_PACK_DIR, writeJsonState, type PlatformPaths } from '../../platform/src/index.js';
 import { removeTreeGently } from '../../platform/src/remove.js';
 import { readRuntimePack, removeRuntimePack, unpackRuntime, writeRuntimePack } from './pack.js';
 
@@ -297,14 +297,30 @@ export class RuntimeManager {
   }
 
   public async getActiveInstallation(): Promise<Installation | null> {
-    try {
-      const raw = await readFile(join(this.paths.state, ACTIVE_FILE), 'utf8');
-      const id = JSON.parse(raw) as unknown;
-      return typeof id === 'string' ? this.getInstallation(id) : null;
-    } catch (error: unknown) {
-      if (isFileNotFound(error)) return null;
-      throw error;
+    const id = await readJsonState(
+      join(this.paths.state, ACTIVE_FILE),
+      (raw) => {
+        if (typeof raw !== 'string' || raw.length === 0) throw new Error('Invalid active installation state');
+        return raw;
+      },
+      { now: this.now, logger: this.logger },
+    );
+    if (id !== null) {
+      const found = await this.getInstallation(id);
+      if (found) return found;
     }
+    const installations = await this.loadInstallations();
+    const readyOnDisk: Installation[] = [];
+    for (const installation of installations) {
+      if (installation.status === 'ready' && await pathExists(installation.markerPath)) {
+        readyOnDisk.push(installation);
+      }
+    }
+    const picked = pickActiveInstallation(readyOnDisk, this.paths.runtime);
+    if (!picked) return null;
+    this.logger(`[installer] ${ACTIVE_FILE} was missing or unreadable; selected ready installation ${picked.id} (${picked.resolvedRef})`);
+    await this.writeActiveInstallation(picked.id).catch(() => undefined);
+    return { ...picked };
   }
 
   /**
@@ -640,7 +656,7 @@ export class RuntimeManager {
     }
     if (this.packDirectory) await removeRuntimePack(this.packDirectory);
     await this.writeInstallations([]);
-    await rm(join(this.paths.state, ACTIVE_FILE), { force: true });
+    await removeJsonState(join(this.paths.state, ACTIVE_FILE));
     this.versionsCache = null;
     this.logger(logEvent('installer.removed', '[installer] SillyTavern was removed; profiles were left alone'));
   }
@@ -908,7 +924,7 @@ export class RuntimeManager {
         await removeDirectory(root).catch(() => undefined);
         this.logger(logEvent('installer.canceledCleanup', `[installer:${id}] the stopped installation was removed`, { id }));
       }
-      await rm(join(this.paths.state, ACTIVE_FILE), { force: true });
+      await removeJsonState(join(this.paths.state, ACTIVE_FILE));
     } else if (previous && checkoutChanged) {
       try { await this.activateInstallation(previous.id); this.logger(logEvent('installer.previousRestored', '[installer] previous runtime restored')); }
       catch (error: unknown) { const reason = error instanceof Error ? error.message : 'unknown error'; this.logger(logEvent('installer.rollbackFailed', `[installer] rollback failed: ${reason}`, { reason })); }
@@ -1087,18 +1103,85 @@ export class RuntimeManager {
 
   private async loadInstallations(): Promise<Installation[]> {
     if (this.installations) return this.installations;
-    try {
-      const parsed: unknown = JSON.parse(await readFile(join(this.paths.state, INSTALLATIONS_FILE), 'utf8'));
-      if (!isRecord(parsed) || parsed.schemaVersion !== 1 || !Array.isArray(parsed.installations)) throw new Error('Invalid installation state');
-      this.installations = (parsed.installations as Installation[]).map((installation) =>
-        installation.status === 'ready' || installation.status === 'failed' ? installation : {
-          ...installation, status: 'failed', step: 'Installation interrupted', error: 'The manager stopped before the installation completed', updatedAt: this.now().toISOString(),
+    const loaded = await readJsonState(
+      join(this.paths.state, INSTALLATIONS_FILE),
+      (parsed) => {
+        if (!isRecord(parsed) || parsed.schemaVersion !== 1 || !Array.isArray(parsed.installations)) {
+          throw new Error('Invalid installation state');
+        }
+        return parsed.installations.map((item) => {
+          if (!isStoredInstallation(item)) throw new Error('Invalid installation record');
+          return item.status === 'ready' || item.status === 'failed'
+            ? item
+            : {
+              ...item,
+              status: 'failed' as const,
+              step: 'Installation interrupted',
+              error: 'The manager stopped before the installation completed',
+              updatedAt: this.now().toISOString(),
+            };
         });
-    } catch (error: unknown) {
-      if (!isFileNotFound(error)) throw error;
-      this.installations = [];
+      },
+      { now: this.now, logger: this.logger },
+    );
+    if (loaded !== null) {
+      this.installations = loaded;
+      return this.installations;
+    }
+    // Rebuild from `.stm-installation.json` markers on disk when the index is gone.
+    const discovered = await this.discoverInstallationsFromDisk();
+    this.installations = discovered;
+    if (discovered.length > 0) {
+      this.logger(`[installer] ${INSTALLATIONS_FILE} was missing or unreadable; rebuilt ${discovered.length} installation(s) from disk markers`);
+      await this.persistInstallations(discovered).catch(() => undefined);
     }
     return this.installations;
+  }
+
+  /** Scan managed runtime locations for `.stm-installation.json` markers. */
+  private async discoverInstallationsFromDisk(): Promise<Installation[]> {
+    const candidates: string[] = [];
+    const addCandidate = (dir: string): void => {
+      const resolved = resolve(dir);
+      if (!candidates.some((existing) => samePath(existing, resolved))) candidates.push(resolved);
+    };
+    for (const slot of this.runtimeSlots()) addCandidate(slot);
+    addCandidate(join(this.paths.profiles, 'runtime'));
+    addCandidate(join(this.paths.profiles, 'runtime-2'));
+    try {
+      const entries = await readdir(this.paths.profiles, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name === 'runtime' || entry.name === 'runtime-2') continue;
+        addCandidate(join(this.paths.profiles, entry.name, 'runtime'));
+      }
+    } catch (error: unknown) {
+      if (!isFileNotFound(error)) throw error;
+    }
+
+    const byId = new Map<string, Installation>();
+    for (const runtimePath of candidates) {
+      const markerPath = join(runtimePath, MARKER_FILE);
+      let raw: string;
+      try {
+        raw = await readFile(markerPath, 'utf8');
+      } catch {
+        continue;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        continue;
+      }
+      const mtime = await stat(markerPath).then((details) => details.mtime.toISOString(), () => this.now().toISOString());
+      const built = buildInstallationFromMarker(parsed, runtimePath, markerPath, mtime);
+      if (!built) continue;
+      const existing = byId.get(built.id);
+      if (!existing || built.updatedAt > existing.updatedAt || samePath(built.runtimePath, this.paths.runtime)) {
+        byId.set(built.id, built);
+      }
+    }
+    return [...byId.values()].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id));
   }
 
   private async upsert(installation: Installation): Promise<void> {
@@ -1126,18 +1209,16 @@ export class RuntimeManager {
 
   private async persistInstallations(installations: Installation[]): Promise<void> {
     await mkdir(this.paths.state, { recursive: true });
-    const target = join(this.paths.state, INSTALLATIONS_FILE);
-    const temporary = `${target}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-    await writeFile(temporary, `${JSON.stringify({ schemaVersion: 1, installations }, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-    await rename(temporary, target);
+    await writeJsonState(join(this.paths.state, INSTALLATIONS_FILE), { schemaVersion: 1, installations }, {
+      mode: 0o600,
+    });
   }
 
   private async writeActiveInstallation(id: string): Promise<void> {
     await mkdir(this.paths.state, { recursive: true });
-    const target = join(this.paths.state, ACTIVE_FILE);
-    const temporary = `${target}.${randomBytes(4).toString('hex')}.tmp`;
-    await writeFile(temporary, `${JSON.stringify(id)}\n`, { encoding: 'utf8', mode: 0o600 });
-    await rename(temporary, target);
+    await writeJsonState(join(this.paths.state, ACTIVE_FILE), id, {
+      mode: 0o600,
+    });
   }
 }
 
@@ -1397,6 +1478,24 @@ export function npmInvocation(npmCommand: string, args: readonly string[], env: 
   return { command: npmCommand, args: [...args], shell: platform === 'win32' };
 }
 
+/** What npm answers with when the network, and not the package, is at fault. */
+const NPM_NETWORK_CODES = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'ENETUNREACH', 'EHOSTUNREACH', 'ERR_SOCKET_TIMEOUT', 'EIDLETIMEOUT', 'EPIPE']);
+
+/**
+ * Why npm gave up, read from what it printed.
+ *
+ * A full disk and a dropped connection are the two a person can do something
+ * about, so each has a code of its own; the rest keep npm's own words.
+ */
+export function npmFailure(exitCode: number | null, lines: readonly string[]): RuntimeError {
+  const said = lines.map((line) => /^npm (?:ERR!|error) (.+)$/u.exec(line.trim())?.[1]?.trim()).filter((line): line is string => Boolean(line));
+  const code = said.map((line) => /^code (\S+)$/u.exec(line)?.[1]).find(Boolean);
+  if (code === 'ENOSPC' || lines.some((line) => /\bENOSPC\b|no space left on device/iu.test(line))) return new RuntimeError('no_space', 'No space left on device');
+  if (code && NPM_NETWORK_CODES.has(code)) return new RuntimeError('install_offline', 'npm lost its connection (' + code + ')');
+  const reason = said.find((line) => !/^(?:code|errno|syscall|path|dest) /u.test(line));
+  return new RuntimeError('npm_failed', 'npm install exited with code ' + (exitCode ?? 'unknown') + (code ? ' (' + code + ')' : '') + (reason ? ': ' + reason : ''));
+}
+
 async function spawnNpmInstall(runtimePath: string, npmCommand: string, cacheDirectory: string, onLine: (line: string) => void, signal?: AbortSignal): Promise<void> {
   throwIfCanceled(signal);
   await new Promise<void>((resolvePromise, reject) => {
@@ -1418,11 +1517,18 @@ async function spawnNpmInstall(runtimePath: string, npmCommand: string, cacheDir
     signal?.addEventListener('abort', onAbort, { once: true });
     if (signal?.aborted) onAbort();
     const cleanup = () => { signal?.removeEventListener('abort', onAbort); };
+    const recent: string[] = [];
+    const say = (line: string) => {
+      const plain = line.replace(/\u001b\[[0-?]*[ -\/]*[@-~]/gu, '');
+      recent.push(plain);
+      if (recent.length > 200) recent.shift();
+      onLine(plain);
+    };
     const consume = (stream: NodeJS.ReadableStream) => {
       let pending = '';
       stream.setEncoding('utf8');
-      stream.on('data', (chunk: string) => { pending += chunk; const lines = pending.split(/\r?\n/u); pending = lines.pop() ?? ''; for (const line of lines) if (line.trim()) onLine(line.replace(/\u001b\[[0-?]*[ -\/]*[@-~]/gu, '')); });
-      stream.on('end', () => { if (pending.trim()) onLine(pending.replace(/\u001b\[[0-?]*[ -\/]*[@-~]/gu, '')); });
+      stream.on('data', (chunk: string) => { pending += chunk; const lines = pending.split(/\r?\n/u); pending = lines.pop() ?? ''; for (const line of lines) if (line.trim()) say(line); });
+      stream.on('end', () => { if (pending.trim()) say(pending); });
     };
     consume(child.stdout); consume(child.stderr);
     child.once('error', (error) => { cleanup(); reject(signal?.aborted ? canceled() : new RuntimeError('npm_failed', `Could not start npm: ${error.message}`)); });
@@ -1431,7 +1537,7 @@ async function spawnNpmInstall(runtimePath: string, npmCommand: string, cacheDir
       const finish = () => {
         if (signal?.aborted) reject(canceled());
         else if (code === 0) resolvePromise();
-        else reject(new RuntimeError('npm_failed', `npm install exited with code ${code ?? 'unknown'}`));
+        else reject(npmFailure(code, recent));
       };
       if (killing) void killing.finally(finish); else finish();
     });
@@ -1781,6 +1887,67 @@ function seconds(started: number): string {
 
 function formatMegabytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(0)} MB`;
+}
+
+function isStoredInstallation(value: unknown): value is Installation {
+  return isRecord(value)
+    && typeof value.id === 'string' && value.id.length > 0
+    && typeof value.selector === 'string'
+    && typeof value.resolvedRef === 'string' && value.resolvedRef.length > 0
+    && typeof value.runtimePath === 'string' && value.runtimePath.length > 0
+    && typeof value.markerPath === 'string' && value.markerPath.length > 0
+    && typeof value.status === 'string';
+}
+
+/** Build a ready Installation record from a parsed `.stm-installation.json` marker. */
+export function buildInstallationFromMarker(
+  marker: unknown,
+  runtimePath: string,
+  markerPath: string,
+  fallbackTimestamp: string,
+): Installation | null {
+  if (!isRecord(marker) || marker.schemaVersion !== 1) return null;
+  if (typeof marker.installationId !== 'string' || marker.installationId.length === 0) return null;
+  if (typeof marker.resolvedRef !== 'string' || marker.resolvedRef.length === 0) return null;
+  const installedAt = typeof marker.installedAt === 'string' && !Number.isNaN(Date.parse(marker.installedAt))
+    ? marker.installedAt
+    : fallbackTimestamp;
+  const revision = typeof marker.revision === 'string' && marker.revision.length > 0 ? marker.revision : undefined;
+  return {
+    id: marker.installationId,
+    selector: marker.resolvedRef,
+    resolvedRef: marker.resolvedRef,
+    ...(revision ? { revision } : {}),
+    channel: marker.resolvedRef === 'staging' ? 'staging' : 'release',
+    runtimePath: resolve(runtimePath),
+    markerPath: resolve(markerPath),
+    status: 'ready',
+    progress: 100,
+    step: 'Installation ready',
+    stepCode: 'install.ready',
+    error: null,
+    createdAt: installedAt,
+    updatedAt: installedAt,
+    activatedAt: installedAt,
+  };
+}
+
+/** Choose the best ready installation when `active-installation.json` is lost. */
+export function pickActiveInstallation(
+  readyInstallations: readonly Installation[],
+  preferredRuntimePath: string,
+): Installation | null {
+  if (readyInstallations.length === 0) return null;
+  const ordered = [...readyInstallations].sort((left, right) => {
+    const leftPreferred = samePath(left.runtimePath, preferredRuntimePath);
+    const rightPreferred = samePath(right.runtimePath, preferredRuntimePath);
+    if (leftPreferred !== rightPreferred) return leftPreferred ? -1 : 1;
+    const leftTime = left.activatedAt ?? left.updatedAt;
+    const rightTime = right.activatedAt ?? right.updatedAt;
+    if (leftTime !== rightTime) return rightTime.localeCompare(leftTime);
+    return left.id.localeCompare(right.id);
+  });
+  return ordered[0] ?? null;
 }
 
 export async function assertInstallationMarker(installation: Installation): Promise<void> {
