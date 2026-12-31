@@ -45,7 +45,8 @@ export function CopySheet({
     : point.customName ?? point.when;
   const relative = formatRelativeTime(point.createdAt, locale);
   const timeDetail = point.customName ? `${point.when}, ${relative}` : relative;
-  const sizeText = point.sizeBytes !== null ? formatSize(point.sizeBytes, locale) : null;
+  const dataSizeText = point.dataBytes !== null ? formatSize(point.dataBytes, locale) : null;
+  const zipSizeText = point.zipBytes !== null ? formatSize(point.zipBytes, locale) : null;
   const canDownloadZip = point.archive !== null || (point.snapshot !== null && !saving);
 
   const saveName = () => {
@@ -206,7 +207,7 @@ export function CopySheet({
           <Places here={point.here} cloud={point.cloud} store={storeMode} words={point.placesAria} />
           <span className="sm grow">
             {t('dataview.savedInLabel')} <b>{point.placesText}</b>
-            {sizeText ? <> · <span className="nums">{sizeText}</span></> : null}
+            {dataSizeText ? <> · <span className="nums">{t('dataview.copyDataSize', { size: dataSizeText })}</span></> : null}
           </span>
         </div>
       </div>
@@ -247,7 +248,7 @@ export function CopySheet({
             <Line
               icon={Download}
               title={t('dataview.copyDownloadZip')}
-              {...(sizeText ? { value: sizeText } : {})}
+              {...(zipSizeText ? { value: zipSizeText } : {})}
               disabled={busy || zipState === 'fetching'}
               onPress={downloadZip}
             />

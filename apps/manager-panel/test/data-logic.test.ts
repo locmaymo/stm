@@ -451,6 +451,70 @@ test('mergeSavedPoints combines matching local and cloud copies into one row and
   assert.equal(filterSavedPoints(points, 'all', 'old-phone').length, 1);
 });
 
+test('mergeSavedPoints omits sizes from list subtitles and keeps raw dataBytes distinct from local zipBytes', () => {
+  const now = new Date(2026, 11, 30, 15, 0, 0).getTime();
+  const tMerged = new Date(2026, 11, 30, 14, 0, 0).toISOString();
+  const tCloud = new Date(2026, 11, 30, 13, 0, 0).toISOString();
+  const tLocal = new Date(2026, 11, 30, 12, 0, 0).toISOString();
+  const tLegacy = new Date(2026, 11, 30, 11, 0, 0).toISOString();
+
+  const phone: OtherDevice = {
+    id: 'dev-v50',
+    label: 'V50 ThinQ',
+    at: tCloud,
+    profileId: 'prof-v50',
+    snapshotId: 'snap-v50',
+    sillyTavernVersion: '1.14.0',
+    fileCount: 400,
+    contents: makeContents({ chats: 620 }),
+    relation: 'same',
+  };
+  const devices: DevicesStatus = {
+    thisDevice: { id: 'dev-pc', label: 'PC' },
+    others: [phone],
+    ahead: null,
+    checkedAt: tCloud,
+  };
+
+  const points = mergeSavedPoints({
+    snapshots: [
+      makeSnapshot({ id: 'snap-merged', profileId: 'prof-1', createdAt: tMerged, dataBytes: 1_600_000_000, contents: makeContents({ chats: 620 }) }),
+      makeSnapshot({ id: 'snap-v50', profileId: 'prof-v50', createdAt: tCloud, dataBytes: 1_600_000_000, contents: makeContents({ chats: 620 }) }),
+      makeSnapshot({ id: 'snap-legacy', profileId: 'prof-1', createdAt: tLegacy, dataBytes: 1_200_000_000, fileCount: 300, contents: undefined as unknown as BackupContents }),
+    ],
+    archives: [
+      makeArchive({ id: 'arc-merged', profileId: 'prof-1', createdAt: tMerged, sizeBytes: 673_900_000, kind: 'scheduled', autoNamed: true, contents: makeContents({ chats: 620 }) }),
+      makeArchive({ id: 'arc-local', profileId: 'prof-1', createdAt: tLocal, sizeBytes: 673_900_000, kind: 'scheduled', autoNamed: true, contents: makeContents({ chats: 615 }) }),
+    ],
+    devices,
+    ownProfileIds: ['prof-1'],
+    place: 'Google Drive',
+    locale: 'vi',
+    t: vi,
+    now,
+  });
+
+  const merged = points.find((item) => item.snapshot?.id === 'snap-merged');
+  assert.equal(merged?.rowSub, '620 chat');
+  assert.equal(merged?.dataBytes, 1_600_000_000);
+  assert.equal(merged?.zipBytes, 673_900_000);
+
+  const v50 = points.find((item) => item.snapshot?.id === 'snap-v50');
+  assert.equal(v50?.rowSub, '620 chat · V50 ThinQ');
+  assert.equal(v50?.dataBytes, 1_600_000_000);
+  assert.equal(v50?.zipBytes, null);
+
+  const localOnly = points.find((item) => item.archive?.id === 'arc-local');
+  assert.equal(localOnly?.rowSub, '615 chat');
+  assert.equal(localOnly?.dataBytes, null);
+  assert.equal(localOnly?.zipBytes, 673_900_000);
+
+  const legacy = points.find((item) => item.snapshot?.id === 'snap-legacy');
+  assert.equal(legacy?.rowSub, '300 tệp');
+  assert.equal(legacy?.dataBytes, 1_200_000_000);
+  assert.equal(legacy?.zipBytes, null);
+});
+
 test('selectCloudMeter, selectUsageBars, cloudAccountLabel, and schedule preset matchers handle real configs', () => {
   const drive = makeConfig();
   assert.equal(cloudAccountLabel(drive), 'reader@example.invalid');

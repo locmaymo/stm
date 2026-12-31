@@ -3,19 +3,22 @@
  * online toggles with Cloudflare Worker fixed links and Named Tunnel custom
  * domains, synced devices, host address, PIN, and remote sign-out.
  */
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type MouseEvent } from 'react';
 import { ExternalLink, Globe, LogOut } from 'lucide-react';
 import type { AccessLinkKind } from '../../../../packages/contracts/src/index.js';
+import { hasAppChannel, openInApp } from '../app-bridge.js';
 import { browserStorage } from '../preferences.js';
+import { gatewayEmbedUrl, inLanguage } from './chat-open.js';
 import { useConnect } from './connect.js';
 import { AddressLine, Bar, Button, Hint, Switch, useTalk } from './kit.js';
-import { useAct, useManager, useResource } from './manager.js';
+import { Refusal, useAct, useManager, useResource } from './manager.js';
 import { Badge, Group, Line, Page } from './parts.js';
 import { PinSheet } from './password.js';
 import { CustomDomainSheet, DevicesGroup } from './access-domain.js';
 import { AccessQrCard, OnlineLinksDetails } from './access-online.js';
 import {
   activeQrWays,
+  isLocalTavernLink,
   pickQrWay,
   readHideDirectLink,
   readSavedCustomDomain,
@@ -32,7 +35,7 @@ import {
 const TAILSCALE_DOWNLOAD_URL = 'https://tailscale.com/download';
 
 export function AccessScreen() {
-  const { t, fail, status, call } = useManager();
+  const { t, fail, preferences, status, call } = useManager();
   const { say, ask } = useTalk();
   const { connect, waiting } = useConnect();
   const online = useResource('online');
@@ -64,12 +67,14 @@ export function AccessScreen() {
     return activeQrWays({
       lan: security.lan,
       lanUrl,
+      lanError: security.error,
       tailscale,
       pub,
       publicPrimaryUrl: pubLinks.primaryUrl,
       customDomain,
+      opening,
     });
-  }, [security, lanUrl, tailscale, pub, pubLinks, customDomain]);
+  }, [security, lanUrl, tailscale, pub, pubLinks, customDomain, opening]);
 
   if (!status || !security || !tunnel || !pub || !pubLinks) return null;
 
@@ -168,6 +173,21 @@ export function AccessScreen() {
 
   const tunnelErrorText = pub.error ? fail.of(null, pub.error, t('access.linkFailed')) : null;
 
+  // Inside the Android app, route loopback SillyTavern links through the gateway
+  // door so the app opens its single SillyTavern view with tools and session.
+  const openAddress = (event: MouseEvent<HTMLAnchorElement>, url: string): void => {
+    if (!hasAppChannel() || !isLocalTavernLink(url, status.ports.port, security.port)) return;
+    event.preventDefault();
+    void call('POST', '/api/v1/access/embed-session')
+      .then(() => {
+        const embedUrl = inLanguage(gatewayEmbedUrl(window.location.hostname, security.port), preferences.locale);
+        openInApp(embedUrl);
+      })
+      .catch((error: unknown) => {
+        say(error instanceof Refusal ? error.message : t('homeview.embedFailed'));
+      });
+  };
+
   return <Page title={t('access.title')}>
     <div className="cols cols-even cols-fill">
       <div className="col">
@@ -183,16 +203,14 @@ export function AccessScreen() {
             if (next) requirePinThen('wifi', () => setWifi(true));
             else setWifi(false);
           }}
-          pubWanted={pub.wanted}
-          linkBusy={linkBusy}
-          onTurnOnOnline={() => requirePinThen('tunnel', () => setTunnel(true))}
+          onOpenLink={openAddress}
         />
 
         {hostAddress ? (
           <Group title={t('access.hostAddress')}>
             <div>
               <Line icon={Globe} title={t('access.hostAddress')} />
-              <AddressLine t={t} url={hostAddress} />
+              <AddressLine t={t} url={hostAddress} onOpen={openAddress} />
             </div>
           </Group>
         ) : null}
@@ -239,7 +257,7 @@ export function AccessScreen() {
             </div>
             {tailscale.enabled ? (
               tailscale.ready && tailscale.url ? (
-                <AddressLine t={t} url={tailscale.url} />
+                <AddressLine t={t} url={tailscale.url} onOpen={openAddress} />
               ) : (
                 <div className="con-sub">
                   <ol className="con-steps">
@@ -267,8 +285,8 @@ export function AccessScreen() {
               <Badge icon="cloudflare" />
               <span className="line2-words">
                 <span className="line2-title">{t('access.online')}</span>
-                {pub.mode === 'named' && pub.running ? (
-                  <span className="sm tone-ok line2-note">{customDomain || t('access.customDomainRunning')}</span>
+                {pub.mode === 'named' && pub.running && !opening ? (
+                  <span className="sm tone-ok line2-note">{t('access.customDomainRunning')}</span>
                 ) : null}
               </span>
               <Hint text={t('access.onlineHint')} t={t} />
@@ -308,6 +326,7 @@ export function AccessScreen() {
               pub={pub}
               pubLinks={pubLinks}
               customDomain={customDomain}
+              opening={opening}
               canConnectCloudflare={canConnectCloudflare}
               waitingCloudflare={waiting === 'cloudflare'}
               busy={busy}
@@ -317,6 +336,7 @@ export function AccessScreen() {
               onToggleHideDirect={toggleHideDirect}
               onConnectCloudflare={() => connect('cloudflare', 'links')}
               onOpenDomainSheet={() => setDomainSheetOpen(true)}
+              onOpenLink={openAddress}
             />
           </div>
         </Group>

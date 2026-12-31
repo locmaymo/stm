@@ -229,7 +229,10 @@ export interface SavedPoint {
   readonly worlds: number | null;
   readonly extensions: number | null;
   readonly fileCount: number | null;
-  readonly sizeBytes: number | null;
+  /** Uncompressed SillyTavern user data size, when known (from a cloud snapshot). */
+  readonly dataBytes: number | null;
+  /** Local compressed ZIP file size on disk, when a local archive exists. */
+  readonly zipBytes: number | null;
   readonly missingCount: number;
   readonly missingNames: readonly string[];
   readonly placesText: string;
@@ -317,26 +320,24 @@ function buildPlacesLabels(here: boolean, cloud: boolean, place: string, t: Tran
 function buildRowSub(options: {
   readonly ownerName: string | null;
   readonly chats: number | null;
-  readonly sizeBytes: number | null;
   readonly fileCount: number | null;
   readonly why: string | null;
   readonly missingCount: number;
   readonly locale: LocaleCode;
   readonly t: Translate;
 }): string {
-  const { ownerName, chats, sizeBytes, fileCount, why, missingCount, locale, t } = options;
-  const nf = new Intl.NumberFormat(localeTagFor(locale));
-  const core: string[] = [];
-  if (chats !== null) core.push(formatChatsPart(chats, locale, t));
-  if (sizeBytes !== null) core.push(formatSize(sizeBytes, locale));
-  else if (chats === null && fileCount !== null) core.push(t('dataview.filesCount', { count: nf.format(fileCount) }));
-  const tail: string[] = [];
-  if (ownerName) tail.push(ownerName);
-  if (why) tail.push(why);
-  if (missingCount > 0) tail.push(t('dataview.missingShort', { count: missingCount }));
-  const main = core.join(', ');
-  if (tail.length === 0) return main;
-  return main ? `${main} · ${tail.join(' · ')}` : tail.join(' · ');
+  const { ownerName, chats, fileCount, why, missingCount, locale, t } = options;
+  const parts: string[] = [];
+  if (chats !== null) {
+    parts.push(formatChatsPart(chats, locale, t));
+  } else if (fileCount !== null) {
+    const nf = new Intl.NumberFormat(localeTagFor(locale));
+    parts.push(t('dataview.filesCount', { count: nf.format(fileCount) }));
+  }
+  if (ownerName) parts.push(ownerName);
+  if (why) parts.push(why);
+  if (missingCount > 0) parts.push(t('dataview.missingShort', { count: missingCount }));
+  return parts.join(' · ');
 }
 
 function makeSavedPoint(input: {
@@ -351,14 +352,15 @@ function makeSavedPoint(input: {
   readonly device: OtherDevice | null;
   readonly contents: BackupContents | undefined;
   readonly ownerName: string | null;
-  readonly sizeBytes: number | null;
+  readonly dataBytes: number | null;
+  readonly zipBytes: number | null;
   readonly fileCount: number | null;
   readonly place: string;
   readonly locale: LocaleCode;
   readonly t: Translate;
   readonly now: number | undefined;
 }): SavedPoint {
-  const { key, createdAt, meta, source, here, cloud, archive, snapshot, device, contents, ownerName, sizeBytes, fileCount, place, locale, t, now } = input;
+  const { key, createdAt, meta, source, here, cloud, archive, snapshot, device, contents, ownerName, dataBytes, zipBytes, fileCount, place, locale, t, now } = input;
   const { state, stateTone } = pointState(contents, t);
   const customName = customArchiveName(archive);
   const timeLabel = formatClock(createdAt, locale);
@@ -382,7 +384,7 @@ function makeSavedPoint(input: {
     dayKey: dayKeyFor(createdAt),
     dayLabel: formatDayHeading(createdAt, locale, t, now),
     rowTitle: customName ?? timeLabel,
-    rowSub: buildRowSub({ ownerName, chats: contents?.chats ?? null, sizeBytes, fileCount, why, missingCount: contents?.missing.count ?? 0, locale, t }),
+    rowSub: buildRowSub({ ownerName, chats: contents?.chats ?? null, fileCount, why, missingCount: contents?.missing.count ?? 0, locale, t }),
     why,
     ownerName,
     chats: contents?.chats ?? null,
@@ -390,7 +392,8 @@ function makeSavedPoint(input: {
     worlds: contents?.worlds ?? null,
     extensions: contents?.extensions ?? null,
     fileCount,
-    sizeBytes,
+    dataBytes,
+    zipBytes,
     missingCount: contents?.missing.count ?? 0,
     missingNames: contents?.missing.names ?? [],
     placesText: places.text,
@@ -428,15 +431,18 @@ export function mergeSavedPoints(options: {
       ? machineName(matchedDevice.label)
       : ownProfileIds.includes(snapshot.profileId) ? null : otherDeviceName(snapshot.profileId, devices);
     const contents = matchedArchive?.contents ?? snapshot.contents ?? matchedDevice?.contents;
-    const sizeBytes = matchedArchive?.sizeBytes ?? snapshot.dataBytes ?? null;
+    const dataBytes = snapshot.dataBytes ?? null;
+    const zipBytes = matchedArchive?.sizeBytes ?? null;
     const fileCount = matchedArchive?.fileCount ?? snapshot.fileCount ?? matchedDevice?.fileCount ?? null;
     const detail = contents !== undefined
       ? formatChatsPart(contents.chats, locale, t)
-      : sizeBytes !== null
-        ? formatSize(sizeBytes, locale)
-        : fileCount !== null
-          ? t('dataview.filesCount', { count: new Intl.NumberFormat(localeTagFor(locale)).format(fileCount) })
-          : null;
+      : dataBytes !== null
+        ? formatSize(dataBytes, locale)
+        : zipBytes !== null
+          ? formatSize(zipBytes, locale)
+          : fileCount !== null
+            ? t('dataview.filesCount', { count: new Intl.NumberFormat(localeTagFor(locale)).format(fileCount) })
+            : null;
     const source: RestoreSource = matchedDevice
       ? { kind: 'device', device: matchedDevice }
       : matchedArchive
@@ -454,7 +460,8 @@ export function mergeSavedPoints(options: {
       device: matchedDevice,
       contents,
       ownerName,
-      sizeBytes,
+      dataBytes,
+      zipBytes,
       fileCount,
       place,
       locale,
@@ -481,7 +488,8 @@ export function mergeSavedPoints(options: {
       device,
       contents: device.contents,
       ownerName,
-      sizeBytes: null,
+      dataBytes: null,
+      zipBytes: null,
       fileCount: device.fileCount,
       place,
       locale,
@@ -507,7 +515,8 @@ export function mergeSavedPoints(options: {
       device: null,
       contents: archive.contents,
       ownerName: null,
-      sizeBytes: archive.sizeBytes,
+      dataBytes: null,
+      zipBytes: archive.sizeBytes,
       fileCount: archive.fileCount,
       place,
       locale,

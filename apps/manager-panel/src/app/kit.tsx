@@ -2,7 +2,9 @@
  * Every piece a screen is built from. A screen that needs a colour, a size or
  * an icon that is not here adds it here, so there is one of each.
  */
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useId, useMemo, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useId, useMemo, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type MouseEvent, type ReactNode } from 'react';
+import { bareHost } from '../addresses.js';
+import { hasAppChannel, openInApp } from '../app-bridge.js';
 import { QrCode } from '../qr-code.js';
 import type { Translate } from '../i18n.js';
 
@@ -255,11 +257,57 @@ export async function copyText(text: string): Promise<boolean> {
 }
 
 /** An address, with the two ways of getting it onto another machine. */
-export function AddressLine({ t, url }: { t: Translate; url: string }) {
+export function AddressLine({
+  t,
+  url,
+  disabled,
+  onOpen,
+}: {
+  t: Translate;
+  url: string;
+  disabled?: boolean;
+  onOpen?: (event: MouseEvent<HTMLAnchorElement>, url: string) => void;
+}) {
   const { say, showQr } = useTalk();
+  const display = bareHost(url);
+  const safeHref = /^https?:\/\//iu.test(url) ? url : null;
+  const interactive = !disabled && safeHref !== null;
   return <div className="line" style={{ padding: '0 12px 14px 16px' }}>
-    <span className="url">{url.replace(/^https?:\/\//u, '').replace(/\/$/u, '')}</span>
-    <Button size="small" onClick={() => { void copyText(url).then((done) => say(done ? t('kit.copied') : t('kit.copyFailed'))); }}>{t('kit.copy')}</Button>
-    <Button size="small" onClick={() => showQr(url)}>QR</Button>
+    {interactive ? (
+      <a
+        className="url"
+        href={safeHref}
+        target="_blank"
+        rel="noopener noreferrer"
+        title={url}
+        onClick={(event) => {
+          if (onOpen) {
+            onOpen(event, safeHref);
+            return;
+          }
+          if (hasAppChannel()) {
+            try {
+              const parsed = new URL(safeHref);
+              const host = parsed.hostname.toLowerCase();
+              const local = parsed.protocol === 'http:'
+                && (host === '127.0.0.1' || host === 'localhost' || host === '[::1]')
+                && parsed.port !== window.location.port;
+              if (local) {
+                event.preventDefault();
+                openInApp(safeHref);
+              }
+            } catch {
+              // Let the anchor navigate normally if URL parsing fails.
+            }
+          }
+        }}
+      >
+        {display}
+      </a>
+    ) : (
+      <span className="url" aria-disabled="true" title={url}>{display}</span>
+    )}
+    <Button size="small" {...(disabled ? { disabled: true } : {})} onClick={() => { void copyText(url).then((done) => say(done ? t('kit.copied') : t('kit.copyFailed'))); }}>{t('kit.copy')}</Button>
+    <Button size="small" {...(disabled ? { disabled: true } : {})} onClick={() => showQr(url)}>QR</Button>
   </div>;
 }

@@ -84,20 +84,24 @@ export function tailscaleView(tailscale: TailscaleAccess | undefined): Tailscale
 export function resolvePublicLinks(tunnel: TunnelState): PublicLinkView {
   const wanted = tunnel.mode !== 'off';
   const running = tunnel.status === 'running';
-  const links = publicLinks(tunnel);
-  const fixedUrl = links.find((link) => link.kind === 'fixed')?.url ?? null;
-  const hiddenFixedUrl = fixedUrl === null && tunnel.linkPreference?.showFixed === false && tunnel.proxyUrl
+  const error = tunnel.error ?? null;
+  const live = wanted && running && !error;
+  const fixedPending = wanted && tunnel.mode === 'quick' && !error && tunnel.proxyPending === true;
+  const links = live ? publicLinks(tunnel) : [];
+  const fixedUrl = live && tunnel.mode === 'quick' && !fixedPending
+    ? (links.find((link) => link.kind === 'fixed')?.url ?? null)
+    : null;
+  const hiddenFixedUrl = live && fixedUrl === null && !fixedPending && tunnel.linkPreference?.showFixed === false && tunnel.proxyUrl
     ? tunnel.proxyUrl
     : null;
   const fixedPreferred = tunnel.linkPreference?.preferred === 'fixed' && tunnel.linkPreference.showFixed !== false;
-  const fixedPending = wanted && tunnel.mode === 'quick' && fixedUrl === null && tunnel.proxyPending === true;
-  const error = tunnel.error ?? null;
-  const opening = wanted && !error && (tunnel.mode === 'named' ? !running : !tunnel.url);
+  const tempUrl = live && tunnel.mode === 'quick' ? tunnel.url : null;
+  const opening = wanted && !error && (tunnel.mode === 'named' ? !running : !running || !tunnel.url);
   return {
     mode: tunnel.mode,
     wanted,
     running,
-    tempUrl: tunnel.url,
+    tempUrl,
     fixedUrl,
     hiddenFixedUrl,
     fixedPreferred,
@@ -132,13 +136,15 @@ export function visiblePublicLinks(pub: PublicLinkView, hideDirect: boolean): Vi
 export function activeQrWays(input: {
   readonly lan: boolean;
   readonly lanUrl: string | null;
+  readonly lanError?: string | null;
   readonly tailscale: TailscaleView;
   readonly pub: PublicLinkView;
   readonly publicPrimaryUrl: string | null;
   readonly customDomain: string;
+  readonly opening?: boolean;
 }): readonly ActiveQrWay[] {
   const ways: ActiveQrWay[] = [];
-  if (input.lan && input.lanUrl) {
+  if (input.lan && input.lanUrl && !input.lanError) {
     ways.push({
       id: 'wifi',
       labelKey: 'access.wifi',
@@ -154,9 +160,9 @@ export function activeQrWays(input: {
       url: input.tailscale.url,
     });
   }
-  if (input.pub.wanted) {
+  if (input.pub.wanted && input.pub.running && !input.pub.error && !input.opening) {
     const onlineUrl = input.pub.mode === 'named'
-      ? (input.pub.running && input.customDomain ? `https://${input.customDomain}` : null)
+      ? (input.customDomain ? `https://${input.customDomain}` : null)
       : input.publicPrimaryUrl;
     if (onlineUrl) {
       ways.push({
@@ -168,6 +174,20 @@ export function activeQrWays(input: {
     }
   }
   return ways;
+}
+
+/** True when `href` points at this machine's SillyTavern or gateway loopback port. */
+export function isLocalTavernLink(href: string, sillyTavernPort: number, accessPort?: number): boolean {
+  try {
+    const parsed = new URL(href);
+    if (parsed.protocol !== 'http:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (host !== '127.0.0.1' && host !== 'localhost' && host !== '[::1]') return false;
+    const port = parsed.port ? Number(parsed.port) : 80;
+    return port === sillyTavernPort || (accessPort !== undefined && port === accessPort);
+  } catch {
+    return false;
+  }
 }
 
 /** Pick the active QR way to display, keeping the user's choice while it stays active. */
