@@ -122,8 +122,9 @@ export function formatUtcDay(key: string, locale: LocaleCode): string {
   return date.toLocaleDateString(localeTag(locale), { day: 'numeric', month: 'short', timeZone: 'UTC' });
 }
 
-function formatAxisDay(key: string): string {
-  return key.slice(5).replace('-', '/');
+function formatAxisDay(key: string, locale: LocaleCode): string {
+  const [month, day] = key.slice(5).split('-');
+  return locale === 'vi' ? `${day}/${month}` : `${month}/${day}`;
 }
 
 /**
@@ -149,7 +150,7 @@ export function buildChartBars(
   if (days === 7) {
     return series.map((day) => ({
       id: day.key,
-      axis: formatAxisDay(day.key),
+      axis: formatAxisDay(day.key, locale),
       full: formatUtcDay(day.key, locale),
       requests: day.requests,
       totalTokens: day.totalTokens,
@@ -161,7 +162,7 @@ export function buildChartBars(
   if (days === 30) {
     return series.map((day, index) => ({
       id: day.key,
-      axis: labelIndices.has(index) ? formatAxisDay(day.key) : '',
+      axis: labelIndices.has(index) ? formatAxisDay(day.key, locale) : '',
       full: formatUtcDay(day.key, locale),
       requests: day.requests,
       totalTokens: day.totalTokens,
@@ -178,7 +179,7 @@ export function buildChartBars(
     const totalTokens = slice.reduce((sum, item) => sum + item.totalTokens, 0);
     bars.push({
       id: `${first.key}:${last.key}`,
-      axis: labelIndices.has(group) ? formatAxisDay(last.key) : '',
+      axis: labelIndices.has(group) ? formatAxisDay(last.key, locale) : '',
       full: `${formatUtcDay(first.key, locale)} - ${formatUtcDay(last.key, locale)}`,
       requests,
       totalTokens,

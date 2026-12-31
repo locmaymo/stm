@@ -66,14 +66,16 @@ export function Shell() {
   useEffect(() => { if (isTab(place)) setTab(place); }, [place]);
   const crumb = useMemo<Crumb | null>(() => isTab(place) ? null : { label: t(`shell.${tab}`), back: () => go(tab) }, [go, place, t, tab]);
 
-  // The first screens stay until the SillyTavern they installed is up, which is
-  // a little after the installation itself is ready, so they can open it.
+  // The first screens stay until the reader leaves them: the last one opens
+  // SillyTavern and offers a place to back up to. They step aside by themselves
+  // only when there is something to see here instead.
   const [welcoming, setWelcoming] = useState(false);
   const nav = useSlide<HTMLElement>('[aria-current=page]', `${isTab(place) ? place : tab}:${place === 'chat'}:${Boolean(status)}:${ready}:${welcoming}`);
   useEffect(() => {
     if (ready === false) { setWelcoming(true); return undefined; }
     if (!welcoming || ready === null || working || process === 'starting') return undefined;
-    if (process === 'running' || process === 'error') { setWelcoming(false); return undefined; }
+    if (process === 'running') return undefined;
+    if (process === 'error') { setWelcoming(false); return undefined; }
     const timer = window.setTimeout(() => setWelcoming(false), STARTS_WITHIN_MS);
     return () => window.clearTimeout(timer);
   }, [process, ready, welcoming, working]);
@@ -89,7 +91,7 @@ export function Shell() {
   // Until the manager has said what is installed there is nothing true to draw.
   if (!installed || !status) return null;
   // Nothing to run yet: the only things to do are to begin, or to bring data in.
-  if (!ready || welcoming) return <WelcomeScreen />;
+  if (!ready || welcoming) return <WelcomeScreen onDone={() => setWelcoming(false)} />;
 
   const at = isTab(place) ? place : tab;
   return <>

@@ -86,7 +86,7 @@ test('buildChartBars builds exact UTC windows for 7, 30, and 90 days', () => {
   const week = buildChartBars(daily, '2026-12-31T23:50:00.000Z', 7, 'en');
   assert.equal(week.length, 7);
   assert.equal(week[0]?.id, '2026-12-25');
-  assert.equal(week[0]?.axis, '12/25');
+  assert.equal(week[0]?.axis, '25/12');
   assert.equal(week[0]?.requests, 10);
   assert.equal(week[1]?.requests, 0);
   assert.equal(week[6]?.id, '2026-12-31');
@@ -95,10 +95,10 @@ test('buildChartBars builds exact UTC windows for 7, 30, and 90 days', () => {
   const month = buildChartBars(daily, '2026-12-31T10:00:00.000Z', 30, 'vi');
   assert.equal(month.length, 30);
   assert.equal(month[0]?.id, '2026-12-02');
-  assert.equal(month[0]?.axis, '12/02');
+  assert.equal(month[0]?.axis, '02/12');
   assert.equal(month[1]?.axis, '');
   assert.equal(month[29]?.id, '2026-12-31');
-  assert.equal(month[29]?.axis, '12/31');
+  assert.equal(month[29]?.axis, '31/12');
 
   const quarter = buildChartBars(daily, '2026-12-31T10:00:00.000Z', 90, 'en');
   assert.equal(quarter.length, 30);

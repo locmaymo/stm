@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Installation, Job } from '../../../packages/contracts/src/index.js';
 import { failures, logCatalog, translator } from '../src/i18n.js';
-import { activeInstallProgress, isInstallStoppable, isInstallWentBack, resolveInstallFailure } from '../src/install-ui.js';
+import { activeInstallProgress, isDiskSpaceError, isInstallStoppable, isInstallWentBack, resolveInstallFailure } from '../src/install-ui.js';
 
 const vi = translator('vi');
 const en = translator('en');
@@ -111,5 +111,26 @@ test('resolveInstallFailure treats install.wentBack as a user-facing error from 
   assert.equal(
     resolveInstallFailure({ active: wentBackInstall, job: null, process: { error: null }, installingNow: true, t: vi, fail: viFail, catalog: catalogWithWentBack }),
     null,
+  );
+});
+
+test('isDiskSpaceError and resolveInstallFailure translate out-of-space install errors clearly', () => {
+  assert.equal(isDiskSpaceError('no_space', null), true);
+  assert.equal(isDiskSpaceError('restore_too_large', null), true);
+  assert.equal(isDiskSpaceError(undefined, 'ENOSPC: no space left on device, write'), true);
+  assert.equal(isDiskSpaceError(undefined, 'Not enough free disk space'), true);
+  assert.equal(isDiskSpaceError('download_failed', 'Connection reset'), false);
+
+  const diskFullInstall = makeInstallation({
+    status: 'failed',
+    error: 'npm error ENOSPC: no space left on device, mkdir',
+  });
+  assert.equal(
+    resolveInstallFailure({ active: diskFullInstall, job: null, process: { error: null }, installingNow: false, t: vi, fail: viFail, catalog: viCatalog }),
+    vi('welcome.diskFull'),
+  );
+  assert.equal(
+    resolveInstallFailure({ active: diskFullInstall, job: null, process: { error: null }, installingNow: false, t: en, fail: enFail, catalog: {} }),
+    en('welcome.diskFull'),
   );
 });

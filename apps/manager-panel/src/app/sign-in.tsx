@@ -11,7 +11,8 @@ import { failures, type Fail, type MessageKey, type Translate } from '../i18n.js
 import { framed } from '../oauth.js';
 import type { Preferences } from '../preferences.js';
 import { setSessionToken } from '../session.js';
-import { Bar, Button, copyText, Mark } from './kit.js';
+import { Logo } from './brands.js';
+import { Bar, Button, copyText, Notice } from './kit.js';
 import { LegalSheet } from './legal-sheet.js';
 import { isValidPasswordLength, MAX_MANAGER_PASSWORD, MIN_MANAGER_PASSWORD, PasswordField } from './password.js';
 
@@ -133,73 +134,88 @@ export function SignInScreen({
       : t('signin.title');
 
   return <div className="stm">
-    <div className="stage">
-      <div className="card signin-card">
-        <div className="line">
-          <Mark size={64} />
-          <span className="grow" />
-          <Button
-            size="small"
-            tone="text"
-            aria-label={t('signin.switchLanguage')}
-            onClick={() => onPreferencesChange({ locale: preferences.locale === 'vi' ? 'en' : 'vi' })}
+    <div className="signin-shell">
+      <header className="w-top">
+        <span className="w-brand">
+          <Logo id="stm" size={34} />
+          <span>STM</span>
+        </span>
+        <div className="w-lang" role="radiogroup" aria-label={t('signin.switchLanguage')}>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={preferences.locale === 'vi'}
+            onClick={() => onPreferencesChange({ locale: 'vi' })}
           >
-            {preferences.locale === 'vi' ? 'English' : 'Tiếng Việt'}
-          </Button>
+            Tiếng Việt
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={preferences.locale === 'en'}
+            onClick={() => onPreferencesChange({ locale: 'en' })}
+          >
+            English
+          </button>
         </div>
+      </header>
 
-        <h1>{title}</h1>
+      <div className="signin-wrap">
+        <div className="card signin-card">
+          <h1 className="signin-title">{title}</h1>
 
-        {showOwnLink ? (
-          <OwnLinkStage t={t} setup={setup} onStay={() => setLeaving(false)} />
-        ) : mode === 'app' ? (
-          <p>{t('signin.appOnly')}</p>
-        ) : mode === 'needsReset' ? (
-          <p className="well">{t('signin.forgotBefore')}<b>STM_RESET_PASSWORD</b>{t('signin.forgotAfter')}</p>
-        ) : (
-          <form className="stack" onSubmit={(event) => { void submit(event); }}>
-            {signedOut ? <p className="well" role="status">{t('signin.expired')}</p> : null}
-            <PasswordField
-              label={t('signin.password')}
-              revealLabel={t('signin.reveal')}
-              hideLabel={t('signin.hide')}
-              autoComplete={setup ? 'new-password' : 'current-password'}
-              minLength={setup ? MIN_MANAGER_PASSWORD : 1}
-              maxLength={MAX_MANAGER_PASSWORD}
-              value={password}
-              disabled={busy}
-              onChange={(event) => { setPassword(event.target.value); setError(null); }}
-              required
-            />
-            {error ? <p className="well well-bad tone-bad" role="alert">{error}</p> : null}
-            <Button type="submit" tone="go" full disabled={busy || password.length === 0}>
-              {setup ? t('signin.continue') : t('signin.enter')}
-            </Button>
-            {setup ? (
-              <p className="sm mu center">
-                {termsParts.before}
-                <button type="button" className="link-inline" aria-haspopup="dialog" onClick={() => setLegalOpen(true)}>
-                  {t('signin.terms')}
-                </button>
-                {termsParts.after}
-              </p>
-            ) : (
-              <>
-                <Button
-                  tone="text"
-                  full
-                  aria-expanded={forgotOpen}
-                  onClick={() => setForgotOpen((open) => !open)}
-                >
-                  {t('signin.forgot')}
-                </Button>
-                {forgotOpen ? (
-                  <p className="well">{t('signin.forgotBefore')}<b>STM_RESET_PASSWORD</b>{t('signin.forgotAfter')}</p>
-                ) : null}
-              </>
-            )}
-          </form>
-        )}
+          {showOwnLink ? (
+            <OwnLinkStage t={t} setup={setup} onStay={() => setLeaving(false)} />
+          ) : mode === 'app' ? (
+            <p className="mu">{t('signin.appOnly')}</p>
+          ) : mode === 'needsReset' ? (
+            <p className="well">{t('signin.forgotBefore')}<b>STM_RESET_PASSWORD</b>{t('signin.forgotAfter')}</p>
+          ) : (
+            <form className="stack" onSubmit={(event) => { void submit(event); }}>
+              {signedOut ? <Notice title={t('signin.expired')} /> : null}
+              <PasswordField
+                label={t('signin.password')}
+                revealLabel={t('signin.reveal')}
+                hideLabel={t('signin.hide')}
+                autoComplete={setup ? 'new-password' : 'current-password'}
+                minLength={setup ? MIN_MANAGER_PASSWORD : 1}
+                maxLength={MAX_MANAGER_PASSWORD}
+                value={password}
+                disabled={busy}
+                autoFocus
+                onChange={(event) => { setPassword(event.target.value); setError(null); }}
+                required
+              />
+              {error ? <p className="well well-bad tone-bad" role="alert">{error}</p> : null}
+              <Button type="submit" tone="go" size="big" full disabled={busy || password.length === 0}>
+                {setup ? t('signin.continue') : t('signin.enter')}
+              </Button>
+              {setup ? (
+                <p className="w-terms">
+                  {termsParts.before}
+                  <button type="button" className="link-inline" aria-haspopup="dialog" onClick={() => setLegalOpen(true)}>
+                    {t('signin.terms')}
+                  </button>
+                  {termsParts.after}
+                </p>
+              ) : (
+                <>
+                  <Button
+                    tone="text"
+                    full
+                    aria-expanded={forgotOpen}
+                    onClick={() => setForgotOpen((open) => !open)}
+                  >
+                    {t('signin.forgot')}
+                  </Button>
+                  {forgotOpen ? (
+                    <p className="well">{t('signin.forgotBefore')}<b>STM_RESET_PASSWORD</b>{t('signin.forgotAfter')}</p>
+                  ) : null}
+                </>
+              )}
+            </form>
+          )}
+        </div>
       </div>
     </div>
     {legalOpen ? <LegalSheet t={t} locale={preferences.locale} onClose={() => setLegalOpen(false)} /> : null}
@@ -259,16 +275,16 @@ function OwnLinkStage({ t, setup, onStay }: { t: Translate; setup: boolean; onSt
     {view.kind === 'failed' ? (
       <>
         <p className="well well-bad tone-bad" role="alert">{view.error ?? t('signin.ownLinkFailed')}</p>
-        <div className="stack-s">
-          <Button tone="go" full onClick={() => setAttempt((count) => count + 1)}>{t('signin.ownLinkRetry')}</Button>
+        <div className="w-actions">
+          <Button tone="go" size="big" full onClick={() => setAttempt((count) => count + 1)}>{t('signin.ownLinkRetry')}</Button>
           <Button tone="text" full onClick={onStay}>{t('signin.ownLinkStay')}</Button>
         </div>
       </>
     ) : view.kind === 'link' ? (
       <>
         <p className="well"><span ref={addressRef}>{view.address}</span></p>
-        <div className="stack-s">
-          <a className="btn btn-go btn-full signin-link" href={view.address} target="_blank" rel="noopener noreferrer">
+        <div className="w-actions">
+          <a className="btn btn-go btn-big btn-full signin-link" href={view.address} target="_blank" rel="noopener noreferrer">
             {t('signin.ownLinkOpen')}
           </a>
           <Button full onClick={() => { void copyAddress(view.address); }}>
