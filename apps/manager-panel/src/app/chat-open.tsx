@@ -84,8 +84,11 @@ export interface OpenSillyTavernOptions {
  * Open SillyTavern from a button such as HomeScreen's "Open SillyTavern".
  * Uses the Android app's native SillyTavern view when available, otherwise
  * navigates to ChatScreen.
+ *
+ * True when SillyTavern opened over or beside this page, which then stays as it
+ * is and is what the person comes back to.
  */
-export async function openSillyTavern(options: OpenSillyTavernOptions): Promise<void> {
+export async function openSillyTavern(options: OpenSillyTavernOptions): Promise<boolean> {
   const {
     status,
     call,
@@ -104,21 +107,22 @@ export async function openSillyTavern(options: OpenSillyTavernOptions): Promise<
     // If SillyTavern is not up yet, ChatScreen starts it and hands off once ready.
     if (status.process.status !== 'running') {
       go('chat');
-      return;
+      return false;
     }
     try {
       await call('POST', '/api/v1/access/embed-session');
     } catch (error: unknown) {
       say(error instanceof Refusal ? error.message : t('homeview.embedFailed'));
-      return;
+      return false;
     }
     const embedUrl = inLanguage(gatewayEmbedUrl(location.hostname, status.security.port), locale);
-    if (openApp(embedUrl)) return;
+    if (openApp(embedUrl)) return true;
   } else if (status.process.status === 'running' && !canEmbedInFrame(location, inFrame())) {
     // This browser would refuse the frame, so the click opens the tab itself.
     const url = bestOpenUrl(status, location);
-    if (url) { openTab(inLanguage(url, locale)); return; }
+    if (url) { openTab(inLanguage(url, locale)); return true; }
   }
 
   go('chat');
+  return false;
 }

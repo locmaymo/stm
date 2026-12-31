@@ -90,7 +90,7 @@ test('openSillyTavern uses embed-session and openInApp inside the Android app, a
   // Android app with running SillyTavern -> embed-session + openInApp, does not navigate to #chat.
   const appPlaces: string[] = [];
   const appSaid: string[] = [];
-  await openSillyTavern({
+  const openedOverThePanel = await openSillyTavern({
     status: makeStatus(),
     call,
     go: (place) => appPlaces.push(place),
@@ -104,6 +104,7 @@ test('openSillyTavern uses embed-session and openInApp inside the Android app, a
   assert.deepEqual(calls, ['POST /api/v1/access/embed-session']);
   assert.deepEqual(openedInApp, ['http://127.0.0.1:8001/__stm/window?lang=vi']);
   assert.deepEqual(appPlaces, []);
+  assert.equal(openedOverThePanel, true, 'the welcome screen leaves for Home behind it');
   assert.deepEqual(appSaid, []);
 
   // Android app when embed-session fails -> reports error via say and does not open.
@@ -112,7 +113,7 @@ test('openSillyTavern uses embed-session and openInApp inside the Android app, a
   const failingCall: Manager['call'] = async () => {
     throw new Refusal('Gateway failed', 'gateway_error', 500, null);
   };
-  await openSillyTavern({
+  const openedAfterFailure = await openSillyTavern({
     status: makeStatus(),
     call: failingCall,
     go: (place) => failPlaces.push(place),
@@ -125,6 +126,7 @@ test('openSillyTavern uses embed-session and openInApp inside the Android app, a
   });
   assert.deepEqual(failSaid, ['Gateway failed']);
   assert.deepEqual(failPlaces, []);
+  assert.equal(openedAfterFailure, false);
 
   // Regular browser -> navigates straight to ChatScreen.
   const browserPlaces: string[] = [];

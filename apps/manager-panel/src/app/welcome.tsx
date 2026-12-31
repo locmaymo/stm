@@ -188,7 +188,8 @@ export function WelcomeScreen({ onDone }: { readonly onDone: () => void }) {
       say,
       t,
       locale: preferences.locale,
-    }).finally(() => setOpeningChat(false));
+      // Coming back from SillyTavern lands on Home, not on this screen again.
+    }).then((opened) => { if (opened) onDone(); }).finally(() => setOpeningChat(false));
   };
 
   const handlePickDevice = (device: OtherDevice) => {

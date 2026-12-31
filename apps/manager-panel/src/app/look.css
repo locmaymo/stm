@@ -168,7 +168,7 @@
   .stm .nav-foot { display: flex; flex-direction: column; margin-top: auto; padding: 0 12px; }
   .stm .only-phone { display: none; }
 }
-@media (max-width: 380px) {
+@media (max-width: 420px) {
   .stm .hero-acts .btn svg { display: none; }
 }
 @media (min-width: 860px) and (max-width: 1160px) { .stm .hero-acts .btn svg { display: none; } }
