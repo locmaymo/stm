@@ -92,7 +92,7 @@ function Hero({ status, version, work, go, onVersion, children }: { status: Cons
     setOpening(true);
     void openSillyTavern({ status, call, go, say, t, locale: preferences.locale }).finally(() => setOpening(false));
   };
-  const address = bestOpenUrl(status, window.location);
+  const address = typeof window === 'undefined' ? null : bestOpenUrl(status, window.location);
 
   return <section className="card hero" aria-label="SillyTavern">
     <button type="button" className="hero-window" disabled={busy || opening} aria-label={up ? t('homeview.open') : t('homeview.startTavern')} onClick={up ? open : start}>
@@ -104,7 +104,7 @@ function Hero({ status, version, work, go, onVersion, children }: { status: Cons
         <b className="grow" role="status">{hero.label}</b>
         {version ? <span className="tag hero-version" title={t('version.title')} aria-label={`${t('version.title')} ${version}`}><Logo id="sillytavern" size={16} />{version}</span> : null}
       </div>
-      {hero.error ? <p className="sm tone-bad" role="alert">{hero.error}</p> : null}
+      {hero.error ? <p className="sm tone-bad hero-error" role="alert">{hero.error}</p> : null}
       {work ? <InstallProgress work={work} running={up} /> : null}
       {up
         ? <Button tone="go" size="big" full disabled={opening} onClick={open}>{t('homeview.open')}</Button>
@@ -133,8 +133,8 @@ function Hero({ status, version, work, go, onVersion, children }: { status: Cons
           }) },
         ]} />
       </div>
-      {children}
     </div>
+    {children}
   </section>;
 }
 
