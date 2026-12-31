@@ -41,6 +41,23 @@ export function Button({ tone = 'plain', size = 'normal', full, grow, ...rest }:
 }
 
 /** The question mark after a label, for the few words that need a sentence. */
+/** What is open over the page - sheets, menus, hints - the one on top last. */
+const layers: { readonly close: () => void }[] = [];
+
+/** Count something as open until the returned function is called. */
+export function openLayer(close: () => void): () => void {
+  const mine = { close };
+  layers.push(mine);
+  return () => { layers.splice(layers.indexOf(mine), 1); };
+}
+
+/** Close what is on top. The Android app asks this before its Back button leaves the page. */
+export function closeTopLayer(): boolean {
+  const top = layers.at(-1);
+  top?.close();
+  return top !== undefined;
+}
+
 export function Hint({ text, t }: { text: string; t: Translate }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement | null>(null);
@@ -51,8 +68,9 @@ export function Hint({ text, t }: { text: string; t: Translate }) {
       if (event instanceof KeyboardEvent ? event.key === 'Escape' : !button.current?.contains(event.target as Node)) setOpen(false);
     };
     document.addEventListener('pointerdown', away);
+    const gone = openLayer(() => setOpen(false));
     document.addEventListener('keydown', away);
-    return () => { document.removeEventListener('pointerdown', away); document.removeEventListener('keydown', away); };
+    return () => { gone(); document.removeEventListener('pointerdown', away); document.removeEventListener('keydown', away); };
   }, [open]);
   return <>
     <button ref={button} type="button" className="ask" aria-label={t('kit.explain')} aria-expanded={open} aria-controls={id} onClick={() => setOpen((value) => !value)}>
@@ -163,16 +181,6 @@ export function Page({ title, back, end, children, t }: { t: Translate; title: s
 }
 
 /** The panel that rises from the bottom of a phone and sits in the middle of a desktop. */
-/** The sheets that are open, the one on top last. */
-const openSheets: { readonly close: () => void }[] = [];
-
-/** Close the sheet on top. The Android app asks this before its Back button leaves the page. */
-export function closeTopSheet(): boolean {
-  const top = openSheets.at(-1);
-  top?.close();
-  return top !== undefined;
-}
-
 export function Sheet({ t, title, onClose, wide, children }: { t: Translate; title: string; onClose: () => void; wide?: boolean; children: ReactNode }) {
   const box = useRef<HTMLDivElement | null>(null);
   const close = useRef(onClose);
@@ -183,9 +191,9 @@ export function Sheet({ t, title, onClose, wide, children }: { t: Translate; tit
     document.body.style.overflow = 'hidden';
     box.current?.focus();
     const mine = { close: () => close.current() };
-    openSheets.push(mine);
+    layers.push(mine);
     const key = (event: KeyboardEvent): void => {
-      if (openSheets.at(-1) !== mine) return;
+      if (layers.at(-1) !== mine) return;
       if (event.key === 'Escape') { event.stopImmediatePropagation(); mine.close(); return; }
       if (event.key !== 'Tab' || !box.current) return;
       const inside = [...box.current.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea, a[href]')];
@@ -196,7 +204,7 @@ export function Sheet({ t, title, onClose, wide, children }: { t: Translate; tit
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
     };
     document.addEventListener('keydown', key);
-    return () => { openSheets.splice(openSheets.indexOf(mine), 1); document.removeEventListener('keydown', key); document.body.style.overflow = overflow; before?.focus(); };
+    return () => { layers.splice(layers.indexOf(mine), 1); document.removeEventListener('keydown', key); document.body.style.overflow = overflow; before?.focus(); };
   }, []);
   return <div className="overlay" onPointerDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
     <div ref={box} tabIndex={-1} className={`sheet${wide ? ' sheet-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>

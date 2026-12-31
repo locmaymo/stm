@@ -7,7 +7,7 @@ import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState
 import { Check, ChevronRight, Database, MoreHorizontal, Smartphone, type LucideProps } from 'lucide-react';
 import type { R2ConnectionMode } from '../../../../packages/contracts/src/index.js';
 import { Logo, type BrandId } from './brands.js';
-import { Hint, Icon, Switch, useWords } from './kit.js';
+import { Hint, Icon, Switch, useWords, openLayer } from './kit.js';
 
 export type Glyph = ComponentType<LucideProps>;
 export type Mark = Glyph | BrandId;
@@ -146,8 +146,9 @@ export function More({ label, items }: { label: string; items: readonly MenuItem
       if (event instanceof KeyboardEvent ? event.key === 'Escape' : !box.current?.contains(event.target as Node)) setOpen(false);
     };
     document.addEventListener('pointerdown', away);
+    const gone = openLayer(() => setOpen(false));
     document.addEventListener('keydown', away);
-    return () => { document.removeEventListener('pointerdown', away); document.removeEventListener('keydown', away); };
+    return () => { gone(); document.removeEventListener('pointerdown', away); document.removeEventListener('keydown', away); };
   }, [open]);
   return <span className="more" ref={box}>
     <button type="button" className="btn-icon more-button" aria-label={label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((now) => !now)}><MoreHorizontal size={22} aria-hidden="true" /></button>

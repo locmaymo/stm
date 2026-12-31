@@ -38,7 +38,7 @@
    transforming .line2-words: that wraps .row-press and would trap its full-row
    ::after hit area inside the text column. */
 .stm .line2:has(.row-press) { transition: background-color .15s; }
-.stm .line2:has(.row-press:active:not(:disabled)) { background-color: color-mix(in srgb, var(--primary) 11%, transparent); }
+.stm .line2:has(.row-press:active:not(:disabled)) { background-color: color-mix(in srgb, var(--foreground) 6%, transparent); }
 .stm .line2:has(.row-press) > .badge, .stm .line2:has(.row-press) > svg:last-child, .stm .line2:has(.row-press) > .data-end > svg:last-child { pointer-events: none; }
 .stm .line2 > .badge { transition: transform .5s var(--bounce); }
 .stm .line2:has(.row-press:active:not(:disabled)) > .badge { transform: scale(.88); transition-duration: .09s; }

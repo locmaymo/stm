@@ -1,7 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Gate } from './app/gate.js';
-import { closeTopSheet } from './app/kit.js';
+import { closeTopLayer } from './app/kit.js';
 import { CloudflareReturn } from './cloudflare-return.js';
 import { cloudflareReturn, isReturnWindow } from './oauth.js';
 import { browserEnvironment, browserStorage, isDark, readPreferences } from './preferences.js';
@@ -33,7 +33,7 @@ if (chrome) {
 }
 
 // The Android app's Back button: what is open here closes before the page is left.
-(window as Window & { stmBack?: () => boolean }).stmBack = closeTopSheet;
+(window as Window & { stmBack?: () => boolean }).stmBack = closeTopLayer;
 
 // Whether the person is moving about with keys, which is when a focus ring helps.
 window.addEventListener('keydown', (event) => {

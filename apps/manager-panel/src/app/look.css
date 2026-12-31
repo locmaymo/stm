@@ -42,7 +42,7 @@
 .stm .line2-note { overflow-wrap: anywhere; }
 .stm .line2 > .mu.sm { white-space: nowrap; }
 .stm .line2 > .grow { flex: 1 0 0; margin-left: -12px; }
-.stm .line2:has(.row-press):hover { background: color-mix(in srgb, var(--primary) 5%, transparent); }
+.stm .line2:has(.row-press):hover { background: color-mix(in srgb, var(--foreground) 3%, transparent); }
 .stm .rows > :first-child { border-radius: var(--round) var(--round) 0 0; }
 .stm .rows > :last-child { border-radius: 0 0 var(--round) var(--round); }
 .stm .rows > :only-child { border-radius: var(--round); }
