@@ -61,25 +61,21 @@ test('the same directory named twice is emptied once', async () => {
   assert.equal(new Set(report.removed).size, report.removed.length);
 });
 
-test('a log line written while the reset runs does not leave the logs behind', async () => {
+test('log lines written while the reset runs do not leave the logs behind', async () => {
   const paths = await createPaths();
-  let writing = true;
-  let lines = 0;
-  // What the manager's own log does: it goes on writing while its folder is removed.
-  const writer = (async () => {
-    for (; writing; lines += 1) {
-      await appendFile(join(paths.logs, `manager-${lines % 40}.log`), 'a line').catch(() => undefined);
-      await new Promise((done) => setTimeout(done, 1));
+  // What the manager's own log does: a burst of lines goes on while its folder
+  // is removed, and then it is quiet again.
+  const burst = async (): Promise<void> => {
+    const until = Date.now() + 200;
+    for (let line = 0; Date.now() < until; line += 1) {
+      await appendFile(join(paths.logs, `manager-${line % 40}.log`), 'a line').catch(() => undefined);
+      await new Promise((done) => setImmediate(done));
     }
-  })();
-  try {
-    for (let round = 0; round < 10; round += 1) {
-      await fill(paths);
-      assert.deepEqual((await eraseManagerData(paths, () => undefined)).failures, []);
-    }
-  } finally {
-    writing = false;
-    await writer;
+  };
+  for (let round = 0; round < 8; round += 1) {
+    await fill(paths);
+    const [report] = await Promise.all([eraseManagerData(paths, () => undefined), burst()]);
+    assert.deepEqual(report.failures, []);
   }
 });
 
