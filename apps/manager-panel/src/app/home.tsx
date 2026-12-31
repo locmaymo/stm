@@ -210,7 +210,7 @@ export function HomeScreen({ go }: { go: (place: Place) => void }) {
 
   const version = installedVersion(installations);
   const newer = newerTavern(installations, versions?.versions ?? null);
-  const work = selectInstallWork(status, installations, reachedStart);
+  const work = selectInstallWork(status, installations, reachedStart, newer);
   const ways = selectAccessWays(status, t);
   const notices = selectHomeNotices({
     status, health, r2, legal, update, archives, t,

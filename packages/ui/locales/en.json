@@ -391,6 +391,7 @@
     "keep3m": "3 months",
     "keep1y": "1 year",
     "keepExplain": "Keeps {recent} recent, 1/day for {daily} days, 1/week for {weekly} weeks.",
+    "keepExplainDays": "Keeps {recent} recent, 1/day for {daily} days.",
     "scheduleUpdated": "Backup schedule updated",
     "checkConnection": "Check connection",
     "checkingConnection": "Checking...",

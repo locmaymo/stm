@@ -391,6 +391,7 @@
     "keep3m": "3 tháng",
     "keep1y": "1 năm",
     "keepExplain": "Giữ {recent} bản gần nhất, 1 bản/ngày trong {daily} ngày, 1 bản/tuần trong {weekly} tuần.",
+    "keepExplainDays": "Giữ {recent} bản gần nhất, 1 bản/ngày trong {daily} ngày.",
     "scheduleUpdated": "Đã cập nhật lịch tự sao lưu",
     "checkConnection": "Kiểm tra kết nối",
     "checkingConnection": "Đang kiểm tra...",

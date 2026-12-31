@@ -156,14 +156,16 @@ export interface InstallWork {
 }
 
 /** A version being made ready, which the hero shows where it is going to run. */
-export function selectInstallWork(status: Pick<ConsoleStatus, 'install'>, installations: Resources['installations'] | null, reachedStartJobId: string | null): InstallWork | null {
+export function selectInstallWork(status: Pick<ConsoleStatus, 'install'>, installations: Resources['installations'] | null, reachedStartJobId: string | null, latest: string | null = null): InstallWork | null {
   const pending = installations?.installations.find((item) => item.id === status.install?.installationId)
     ?? installations?.installations.find((item) => item.status !== 'ready' && item.status !== 'failed');
   const progress = activeInstallProgress(pending, status.install);
   if (!progress) return null;
   const raw = pending?.resolvedRef || pending?.selector || (typeof progress.stepParams?.ref === 'string' ? progress.stepParams.ref : null);
+  // "latest" is how it was asked for, not what it is called.
+  const target = raw === 'latest' ? latest : raw ? formatVersionTag(raw) : null;
   const reachedStart = status.install !== null && status.install.id === reachedStartJobId;
-  return { job: status.install, target: raw ? formatVersionTag(raw) : null, progress, stoppable: status.install !== null && isInstallStoppable(progress.stepCode, reachedStart) };
+  return { job: status.install, target, progress, stoppable: status.install !== null && isInstallStoppable(progress.stepCode, reachedStart) };
 }
 
 /** Which OAuth cloud provider needs re-authentication, when backup health asks for it. */

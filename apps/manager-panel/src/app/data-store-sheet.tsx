@@ -348,7 +348,7 @@ export function StoreSheet({
           }}
         />
         <span className="sm mu">
-          {t('dataview.keepExplain', {
+          {t(config.retention.keepWeekly > 0 ? 'dataview.keepExplain' : 'dataview.keepExplainDays', {
             recent: config.retention.keepRecent,
             daily: config.retention.keepDaily,
             weekly: config.retention.keepWeekly,

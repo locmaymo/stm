@@ -280,6 +280,9 @@ test('selectHomeNotices enforces priority order and caps at 2 cards', () => {
   assert.equal(work?.stoppable, true);
   assert.equal(selectInstallWork(makeStatus({ install: installJob }), here, installJob.id)?.stoppable, false);
   assert.equal(selectInstallWork(makeStatus(), here, null), null);
+  const asLatest = { ...here, installations: here.installations.map((item) => ({ ...item, id: installJob.installationId ?? '', resolvedRef: '', selector: 'latest' as const })) };
+  assert.equal(selectInstallWork(makeStatus({ install: installJob }), asLatest, null, '1.20.2')?.target, '1.20.2');
+  assert.equal(selectInstallWork(makeStatus({ install: installJob }), asLatest, null)?.target, null);
 
   // Backing up has its own line under the buttons; other work has none.
   const operation = (kind: Job['kind']) => selectHomeNotices({
