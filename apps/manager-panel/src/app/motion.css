@@ -30,7 +30,7 @@
 .stm :is(.nav, .deck-tabs) button:active:not(:disabled) { transform: scale(.93); transition-duration: .09s; }
 .stm :is(.nav, .deck-tabs) button:active:not(:disabled)::after { content: ""; position: absolute; inset: calc(-4% - 2px); }
 .stm .hero-window .tv-wall { transition: transform 6s ease-out; }
-.stm .hero-window:hover .tavern[data-run=running] .tv-wall { transform: scale(1.05); }
+@media (hover: hover) and (pointer: fine) { .stm .hero-window:hover .tavern[data-run=running] .tv-wall { transform: scale(1.05); } }
 .stm .hero-window .tavern { transition: transform .5s var(--spring); }
 .stm .hero-window:active .tavern { transform: scale(1.02); transition-duration: .12s; }
 
@@ -43,10 +43,10 @@
 .stm .line2 > .badge { transition: transform .5s var(--bounce); }
 .stm .line2:has(.row-press:active:not(:disabled)) > .badge { transform: scale(.88); transition-duration: .09s; }
 .stm .line2 > svg:last-child, .stm .line2 > .data-end > svg:last-child { transition: transform .4s var(--spring); }
-.stm .line2:has(.row-press:not(:disabled)):hover > svg:last-child, .stm .line2:has(.row-press:not(:disabled)):hover > .data-end > svg:last-child { transform: translateX(3px); }
+@media (hover: hover) and (pointer: fine) { .stm .line2:has(.row-press:not(:disabled)):hover > svg:last-child, .stm .line2:has(.row-press:not(:disabled)):hover > .data-end > svg:last-child { transform: translateX(3px); } }
 .stm .line2:has(.row-press:active:not(:disabled)) > svg:last-child, .stm .line2:has(.row-press:active:not(:disabled)) > .data-end > svg:last-child { transform: translateX(4px); transition-duration: .09s; }
 .stm .tile .badge { transition: transform .5s var(--bounce); }
-@media (hover: hover) { .stm :is(.tile, .big-act):hover .badge { transform: scale(1.09) rotate(-3deg); } }
+@media (hover: hover) and (pointer: fine) { .stm :is(.tile, .big-act):hover .badge { transform: scale(1.09) rotate(-3deg); } }
 
 /* The switch stretches while held and lands with a small give. */
 .stm .switch i { transition: transform .5s var(--spring), width .22s var(--glide); }

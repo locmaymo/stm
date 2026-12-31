@@ -28,7 +28,7 @@
 /* The maker's own dark drawing is this one with black and white swapped. */
 .dark .stm .logo[data-brand=tailscale] { filter: invert(.9); }
 .stm .sign-in { background: var(--card); border: 1.5px solid var(--border); gap: 12px; }
-.stm .sign-in:hover { border-color: var(--muted-foreground); }
+@media (hover: hover) and (pointer: fine) { .stm .sign-in:hover { border-color: var(--muted-foreground); } }
 .stm .pair { display: flex; align-items: center; justify-content: center; gap: 14px; padding: 8px 0; }
 .stm .pair .badge { transform: scale(1.35); margin: 0 8px; }
 .stm .pair i { width: 46px; border-top: 2px dotted var(--muted-foreground); }
@@ -42,7 +42,7 @@
 .stm .line2-note { overflow-wrap: anywhere; }
 .stm .line2 > .mu.sm { white-space: nowrap; }
 .stm .line2 > .grow { flex: 1 0 0; margin-left: -12px; }
-.stm .line2:has(.row-press):hover { background: color-mix(in srgb, var(--foreground) 3%, transparent); }
+@media (hover: hover) and (pointer: fine) { .stm .line2:has(.row-press):hover { background: color-mix(in srgb, var(--foreground) 3%, transparent); } }
 .stm .rows > :first-child { border-radius: var(--round) var(--round) 0 0; }
 .stm .rows > :last-child { border-radius: 0 0 var(--round) var(--round); }
 .stm .rows > :only-child { border-radius: var(--round); }
@@ -51,7 +51,7 @@
 .stm .tag { padding: 3px 9px; border-radius: 99px; font-size: 12px; font-weight: 600; background: var(--muted); color: var(--muted-foreground); white-space: nowrap; }
 .stm .tag-go { background: color-mix(in srgb, var(--primary) 14%, transparent); color: var(--primary); }
 .stm .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
-.stm .btn:hover:not(:disabled) { filter: brightness(.97); }
+@media (hover: hover) and (pointer: fine) { .stm .btn:hover:not(:disabled) { filter: brightness(.97); } }
 .stm .done { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; font-size: 13px; }
 .stm .places { display: inline-flex; gap: 6px; color: var(--muted-foreground); }
 .stm .meter { height: 8px; border-radius: 4px; background: var(--muted); overflow: hidden; }
@@ -64,10 +64,11 @@
 .stm .choice[data-small] button { min-height: 34px; padding: 0 10px; font-size: 13px; border-radius: 9px; display: grid; place-items: center; }
 .stm .more { position: relative; display: inline-flex; }
 .stm .more-button { border-radius: 12px; }
-.stm .more-button:hover, .stm .more-button[aria-expanded=true] { background: var(--muted); }
+.stm .more-button[aria-expanded=true] { background: var(--muted); }
+@media (hover: hover) and (pointer: fine) { .stm .more-button:hover { background: var(--muted); } }
 .stm .menu { position: absolute; z-index: 9; top: calc(100% + 6px); right: 0; min-width: 232px; padding: 6px; border-radius: 16px; box-shadow: 0 18px 44px rgb(16 24 40 / .22); }
 .stm .menu button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 46px; padding: 0 12px; border-radius: 11px; font-weight: 500; white-space: nowrap; }
-.stm .menu button:hover { background: var(--muted); }
+@media (hover: hover) and (pointer: fine) { .stm .menu button:hover { background: var(--muted); } }
 
 .stm .sheet { scrollbar-width: thin; }
 
@@ -109,7 +110,7 @@
 .stm .tile { display: flex; flex-direction: column; justify-content: space-between; gap: 14px; min-height: 124px; padding: 16px; text-align: left; }
 .stm .tile-words { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .stm .tile-words b { font-size: 15px; line-height: 1.3; }
-.stm .tile:hover, .stm .big-act:hover { border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); }
+@media (hover: hover) and (pointer: fine) { .stm .tile:hover, .stm .big-act:hover { border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); } }
 
 /* Groups side by side end level with each other. */
 .stm .even { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
@@ -122,7 +123,7 @@
 /* Where you are, and the way back. */
 .stm .crumbs { display: flex; align-items: center; gap: 4px; flex: none; }
 .stm .crumb { display: inline-flex; align-items: center; gap: 2px; min-height: 40px; margin-left: -8px; padding: 0 8px 0 4px; border-radius: 12px; font-size: 17px; font-weight: 600; color: var(--muted-foreground); white-space: nowrap; }
-.stm .crumb:hover { background: var(--muted); color: var(--foreground); }
+@media (hover: hover) and (pointer: fine) { .stm .crumb:hover { background: var(--muted); color: var(--foreground); } }
 .stm .crumbs-line { min-height: 44px; }
 .stm .crumbs + h1 { font-size: 21px; }
 
@@ -148,7 +149,7 @@
 .stm .deck-body { flex: 1; overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 16px; }
 .stm .quick { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
 .stm .quick button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 9px; min-height: 96px; padding: 10px 6px; border-radius: 18px; border: 1px solid var(--border); background: var(--card); text-align: center; font-weight: 600; font-size: 13px; }
-.stm .quick button:hover { border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); }
+@media (hover: hover) and (pointer: fine) { .stm .quick button:hover { border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); } }
 
 .stm .prompt-body { padding: 0 16px 16px; display: grid; gap: 8px; }
 .stm .prompt-edit { width: 100%; padding: 12px; border-radius: 12px; border: 1.5px solid var(--primary); background: var(--card); font-size: 16px; line-height: 1.5; resize: vertical; }

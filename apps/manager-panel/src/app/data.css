@@ -19,12 +19,12 @@
 
 /* Disconnected store picker: Drive prominent, R2 and S3 smaller side by side. */
 .stm .data-pick-main { display: flex; align-items: center; gap: 12px; width: 100%; padding: 14px 16px; border-radius: 16px; border: 1px solid color-mix(in srgb, var(--primary) 36%, var(--border)); background: color-mix(in srgb, var(--primary) 7%, var(--card)); transition: border-color .15s, background .15s; }
-.stm .data-pick-main:hover { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 11%, var(--card)); }
+@media (hover: hover) and (pointer: fine) { .stm .data-pick-main:hover { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 11%, var(--card)); } }
 .stm .data-pick-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-weight: 600; font-size: 16px; }
 .stm .data-pick-sub { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .stm .data-pick-sub-one { grid-template-columns: 1fr; }
 .stm .data-pick-tile { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border-radius: 16px; border: 1px solid var(--border); background: var(--muted); transition: border-color .15s; min-width: 0; }
-.stm .data-pick-tile:hover { border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); }
+@media (hover: hover) and (pointer: fine) { .stm .data-pick-tile:hover { border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); } }
 .stm .data-pick-tile .badge { margin-bottom: 4px; background: var(--card); }
 .stm .data-pick-tile b { font-size: 14px; }
 

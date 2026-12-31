@@ -534,10 +534,12 @@
   padding: 0;
 }
 
-.stm .chart-col:hover .chart-bar,
 .stm .chart-col[aria-pressed=true] .chart-bar {
   background: var(--primary);
 }
+@media (hover: hover) and (pointer: fine) { .stm .chart-col:hover .chart-bar {
+  background: var(--primary);
+} }
 
 .stm .chart-bar {
   width: 100%;

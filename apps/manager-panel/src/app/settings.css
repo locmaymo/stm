@@ -10,7 +10,7 @@
 .stm .set-search input { width: 100%; height: 46px; padding: 0 42px 0 40px; border-radius: 14px; border: 1px solid var(--border); background: var(--card); }
 .stm .set-search-ico { position: absolute; left: 13px; color: var(--muted-foreground); pointer-events: none; }
 .stm .set-search-clear { position: absolute; right: 4px; width: 38px; height: 38px; display: grid; place-items: center; border-radius: 10px; color: var(--muted-foreground); }
-.stm .set-search-clear:hover { background: var(--muted); }
+@media (hover: hover) and (pointer: fine) { .stm .set-search-clear:hover { background: var(--muted); } }
 
 /* Proxy input + test button row on Tune. */
 .stm .set-proxy-row { display: flex; align-items: flex-end; gap: 10px; }

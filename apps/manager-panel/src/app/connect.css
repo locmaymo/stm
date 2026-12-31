@@ -6,7 +6,7 @@
 .stm .con-qr-box { background: #fff; border-radius: 20px; padding: 16px; border: 1px solid var(--border); display: inline-flex; max-width: 100%; }
 .stm .con-qr-box svg { max-width: 100%; height: auto; }
 .stm a.url { text-decoration: none; }
-.stm a.url:hover { text-decoration: underline; }
+@media (hover: hover) and (pointer: fine) { .stm a.url:hover { text-decoration: underline; } }
 .stm .url[aria-disabled=true] { color: var(--muted-foreground); cursor: default; }
 .stm .con-sub { padding: 0 16px 14px; display: flex; flex-direction: column; gap: 10px; }
 .stm .con-sub-sep { position: relative; border-top: 1px solid var(--border); display: flex; flex-direction: column; }
@@ -29,7 +29,7 @@
 .stm .con-log-search input { width: 100%; height: 46px; padding: 0 42px 0 40px; border-radius: 14px; border: 1px solid var(--border); background: var(--card); }
 .stm .con-log-search-ico { position: absolute; left: 13px; color: var(--muted-foreground); pointer-events: none; }
 .stm .con-log-search-clear { position: absolute; right: 4px; width: 38px; height: 38px; display: grid; place-items: center; border-radius: 10px; color: var(--muted-foreground); }
-.stm .con-log-search-clear:hover { background: var(--muted); }
+@media (hover: hover) and (pointer: fine) { .stm .con-log-search-clear:hover { background: var(--muted); } }
 .stm .con-log-choice .choice { display: flex; }
 .stm .con-log-choice .choice button { flex: 1 1 auto; min-width: 0; padding: 0 10px; }
 .stm .con-log-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
