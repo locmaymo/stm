@@ -160,6 +160,22 @@ export function SourceDetailView({
   const cloudLinked = r2Config ? isCloudLinked(r2Config) : false;
   const newest = latestSnapshotSummary(snapshots);
   const others = machinesOf(devices);
+  // The one a blank machine is given; see `newestForRecovery`.
+  const given = others.find((device) => (device.contents?.chats ?? 0) > 0) ?? others[0] ?? null;
+  const contents = given?.contents ?? newest?.contents;
+  const deviceLine = (device: OtherDevice) => {
+    const when = formatRelativeTime(device.at, locale);
+    const counts = device.contents
+      ? t('welcome.summaryCounts', { chats: nf.format(device.contents.chats), characters: nf.format(device.contents.characters) })
+      : null;
+    return <Line
+      key={device.id}
+      icon="stm"
+      title={machineName(device.label)}
+      note={counts ? `${counts} · ${when}` : when}
+      onPress={() => onPickDevice(device)}
+    />;
+  };
 
   return <>
     <div className="w-head">
@@ -196,15 +212,15 @@ export function SourceDetailView({
             <Done>{t('welcome.connected')}</Done>
           </div>
           <div className="well w-preview-meta">
-            {newest?.contents ? (
+            {contents ? (
               <span className="w-preview-main">
                 {t('welcome.summaryCounts', {
-                  chats: nf.format(newest.contents.chats),
-                  characters: nf.format(newest.contents.characters),
+                  chats: nf.format(contents.chats),
+                  characters: nf.format(contents.characters),
                 })}
               </span>
             ) : null}
-            <span className="sm mu">{t('welcome.driveReadyNote')}</span>
+            {given ? <span className="sm mu">{`${machineName(given.label)} · ${formatRelativeTime(given.at, locale)}`}</span> : null}
           </div>
         </section>
         <div className="w-actions">
@@ -212,6 +228,7 @@ export function SourceDetailView({
             {t('welcome.useThisData')}
           </Button>
         </div>
+        {others.length > 1 ? <Group title={t('welcome.orFrom')}>{others.filter((device) => device !== given).map(deviceLine)}</Group> : null}
       </> : (
         <section className="card card-pad">
           <div className="pair" aria-hidden="true">
@@ -228,22 +245,7 @@ export function SourceDetailView({
     ) : <>
       {others.length > 0 ? (
         <Group title={t('welcome.machineDevicesTitle')}>
-          {others.map((device) => {
-            const when = formatRelativeTime(device.at, locale);
-            const note = device.contents
-              ? `${t('welcome.summaryCounts', {
-                chats: nf.format(device.contents.chats),
-                characters: nf.format(device.contents.characters),
-              })} · ${when}`
-              : when;
-            return <Line
-              key={device.id}
-              icon="stm"
-              title={machineName(device.label)}
-              note={note}
-              onPress={() => onPickDevice(device)}
-            />;
-          })}
+          {others.map(deviceLine)}
         </Group>
       ) : null}
 

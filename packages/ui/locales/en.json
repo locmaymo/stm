@@ -100,7 +100,7 @@
     "connectedDrive": "Google Drive connected",
     "connectedCloudflare": "Cloudflare connected",
     "connectedStore": "Backup storage connected",
-    "driveReadyNote": "Your data will be ready to bring in once SillyTavern is installed.",
+    "orFrom": "Or bring it from",
     "useThisData": "Use this data",
     "machineSourceTitle": "Another device running STM",
     "machineDevicesTitle": "Devices backed up on this account",

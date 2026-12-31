@@ -115,10 +115,10 @@ export function WelcomeScreen({ onDone }: { readonly onDone: () => void }) {
     return () => window.clearTimeout(timer);
   }, [installingNow, jobCreatedAt]);
 
-  // When looking at "Another device running STM" with cloud linked, check for other devices once.
+  // Once a store is connected, say whose data is in it.
   const cloudLinked = r2 ? isCloudLinked(r2.config) : false;
   useEffect(() => {
-    if (subStep !== 'machine' || !cloudLinked) return undefined;
+    if ((subStep !== 'machine' && subStep !== 'drive') || !cloudLinked) return undefined;
     let cancelled = false;
     void call<{ devices?: DevicesStatus | null }>('GET', '/api/v1/devices?check=1')
       .then((payload) => { if (!cancelled) setCheckedDevices(payload.devices ?? null); })
