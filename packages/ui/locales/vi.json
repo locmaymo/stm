@@ -331,7 +331,7 @@
     "placesOnlyHere": "máy này",
     "placesAria": "Có ở {where}",
     "savedInLabel": "Có ở:",
-    "replacedFrom": "Đã thay bằng dữ liệu từ {from}",
+    "replacedFrom": "Đã thay bằng dữ liệu: {from}",
     "replacedAt": "Đã thay dữ liệu lúc {when}",
     "undoneAt": "Đang dùng lại dữ liệu trước {when}",
     "dropKeptTitle": "Bỏ bản dự phòng tạm?",

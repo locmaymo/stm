@@ -191,9 +191,13 @@ export function defaultMergeFor(source: ResolvedRestoreSource): boolean {
   return source.kind === 'device' ? defaultTakeMode(source.device.relation) === 'merge' : false;
 }
 
-/** True when the machine has 0 chats, so comparison and merge choice are hidden. */
+/**
+ * True when nothing here is the person's own, so comparison and merge choice are
+ * hidden. SillyTavern brings one character with it; more than that are theirs,
+ * chatted with or not.
+ */
 export function isFreshMachine(summary: DataSummary | null): boolean {
-  return summary !== null && summary.chats === 0;
+  return summary !== null && summary.chats === 0 && summary.characters <= 1;
 }
 
 function sourceContents(source: ResolvedRestoreSource): BackupContents | undefined {

@@ -240,8 +240,9 @@ test('selectRestoreView handles null summary, fresh machine settings offer, loss
   assert.equal(unknownHere.shouldRestoreSettings, false);
   assert.deepEqual(unknownHere.compare.map((row) => row.here), ['…', '…', '…']);
 
-  // Fresh machine (0 chats) hides compare/merge and includes settings restore for cloud sources.
-  assert.equal(isFreshMachine(makeSummary({ chats: 0 })), true);
+  // Fresh machine (no chats, only SillyTavern's own character) hides compare/merge and includes settings restore for cloud sources.
+  assert.equal(isFreshMachine(makeSummary({ chats: 0, characters: 1 })), true);
+  assert.equal(isFreshMachine(makeSummary({ chats: 0, characters: 12 })), false, 'characters nobody has chatted with are still theirs');
   const freshCloud = selectRestoreView({
     source: { kind: 'snapshot', snapshot: makeSnapshot() },
     preview: makePreview({ losses: { files: 5, bytes: 1000, extensions: [] } }),
@@ -264,7 +265,7 @@ test('selectRestoreView handles null summary, fresh machine settings offer, loss
   const freshArchive = selectRestoreView({
     source: { kind: 'archive', archive: makeArchive() },
     preview: makePreview(),
-    summary: makeSummary({ chats: 0 }),
+    summary: makeSummary({ chats: 0, characters: 1 }),
     merge: false,
     anyway: false,
     trim: false,
@@ -746,7 +747,7 @@ test('RestoreCompareSheet, RestoreProgressSheet, and TermuxGuideSheet render exp
   const freshView = selectRestoreView({
     source: { kind: 'snapshot', snapshot: makeSnapshot() },
     preview: makePreview(),
-    summary: makeSummary({ chats: 0 }),
+    summary: makeSummary({ chats: 0, characters: 1 }),
     merge: false,
     anyway: false,
     trim: false,
