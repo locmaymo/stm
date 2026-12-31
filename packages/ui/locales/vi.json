@@ -714,7 +714,7 @@
     "resetConfirmCloud": "Các bản sao lưu đã gửi lên kho lưu trữ (Google Drive, Cloudflare R2) vẫn còn nguyên và có thể lấy lại sau.",
     "resetTypeLabel": "Gõ \"XOÁ\" để xác nhận",
     "resetTypePlaceholder": "XOÁ",
-    "resetHoldPrompt": "Hoặc bấm giữ 1,5 giây để xoá",
+    "resetHoldPrompt": "Bấm giữ để xoá",
     "resetHolding": "Đang giữ... {percent}%",
     "resetOr": "hoặc",
     "proxyScheme": "Loại Proxy"

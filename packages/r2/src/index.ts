@@ -12,6 +12,7 @@ import { DRIVE_TARGET_LABEL, type GoogleConnection } from './google-connection.j
 import { DRIVE_TRANSFERS } from './drive-store.js';
 import {
   contentKeyOf,
+  settingsDigest,
   deviceCardKey,
   DeviceStateStore,
   DEVICES_PREFIX,
@@ -65,7 +66,7 @@ export { CloudflareConnection } from './cloudflare-connection.js';
 export type { KnownBucket } from './cloudflare-connection.js';
 export { GoogleConnection } from './google-connection.js';
 export type { GoogleAccount, GooglePurpose } from './google-connection.js';
-export { contentKeyOf, mergeEdits, parseDeviceCard, relationOf, type DeviceCard, type DeviceVersion, type EditCounts } from './devices.js';
+export { contentKeyOf, settingsDigest, mergeEdits, parseDeviceCard, relationOf, type DeviceCard, type DeviceVersion, type EditCounts } from './devices.js';
 export type { HashedFile, R2Snapshot } from './sync.js';
 
 const R2_STATE_FILE = 'r2-config.json';
@@ -713,7 +714,7 @@ export class R2Manager {
         const retry = missing.filter((name) => !links.has(name)).length;
         const contents = describeContents(files.map((file) => file.name), missing, input.plugins);
         const createdAt = this.now().toISOString();
-        const nextContentKey = contentKeyOf(files);
+        const nextContentKey = contentKeyOf(files, await this.settingsOf(files, sources));
 
         const sameAsPrevious = input.previous != null
           && sameFileList(files, input.previous.files)
@@ -786,7 +787,7 @@ export class R2Manager {
         }
 
         const finalContents = describeContents(files.map((file) => file.name), missing, input.plugins);
-        const finalContentKey = contentKeyOf(files);
+        const finalContentKey = contentKeyOf(files, await this.settingsOf(files, sources));
         const snapshot: R2Snapshot = {
           schemaVersion: 1,
           id: snapshotId(createdAt, files, finalContents),
@@ -1829,6 +1830,43 @@ export class R2Manager {
     }
   }
 
+  /** The choices in the `settings.json` a recovery point names, from the disk where it is still the same file. */
+  private async settingsOf(files: readonly HashedFile[], sources: readonly { readonly file: HashedFile; readonly path: string }[] = []): Promise<string | null> {
+    const file = files.find((entry) => entry.name === 'settings.json');
+    if (!file) return null;
+    const path = sources.find((source) => source.file.name === file.name)?.path;
+    const here = path ? await readFile(path).catch(() => null) : null;
+    const same = here?.length === file.sizeBytes && file.chunks.every((chunk) => sha256(here.subarray(chunk.offset, chunk.offset + chunk.length)) === chunk.hash);
+    if (same) return settingsDigest(here);
+    const stored = await Promise.all(file.chunks.map((chunk) => this.readBlob(chunk.hash, file.name))).catch(() => null);
+    return settingsDigest(stored ? Buffer.concat(stored) : null);
+  }
+
+  /** Wait for whatever is being sent or read, so nothing lands after an erase. */
+  public async settle(): Promise<void> {
+    await this.busy;
+  }
+
+  /**
+   * Hold nothing of the store this machine was connected to.
+   *
+   * Everything is read once and kept, so erasing the files alone left the
+   * running manager signed in: it wrote its settings back to the account and
+   * brought the erased data home again.
+   */
+  public async forget(): Promise<void> {
+    await Promise.all([this.busy, this.devicesRefresh?.catch(() => undefined), this.writeQueue]);
+    this.configState = null;
+    this.legacyLocalInterval = null;
+    this.cloudUsage = null;
+    this.charges = { write: 0, read: 0 };
+    this.settingsSent = null;
+    this.settingsSentAt = 0;
+    this.transfer = null;
+    this.readCards.clear();
+    await Promise.all([this.ledger.drop(), this.devicesStore.forget(), this.google?.forget(), this.cloudflare?.forget()]);
+  }
+
   /**
    * Record that this device took another one's data in, once it is in place.
    * `unheld` names the files this device's file system cannot hold: they stay
@@ -1838,11 +1876,12 @@ export class R2Manager {
     const config = await this.load();
     let target: string | null = null;
     try { target = await this.storageTarget(config); } catch { target = null; }
-    const nextContentKey = contentKeyOf(snapshot.files);
+    const settings = await this.settingsOf(snapshot.files);
     const unheldSet = new Set(unheld);
     const nextUnheld = unheldSet.size === 0 ? [] : snapshot.files.filter((file) => unheldSet.has(file.name));
     await this.devicesStore.update(target, this.installId, (latest) => {
       const theirCard = this.readCards.get(`${device.id}:${snapshot.id}`) ?? latest.others[device.id]?.card ?? null;
+      const nextContentKey = theirCard?.snapshotId === snapshot.id ? theirCard.contentKey : contentKeyOf(snapshot.files, settings);
       const nextEdits = theirCard ? mergeEdits(latest.edits, theirCard.edits) : latest.edits;
       const nextPutOff = { ...latest.putOff };
       delete nextPutOff[device.id];

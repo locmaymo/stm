@@ -32,5 +32,8 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    // Older Safari does not know `(width >= 860px)`, which is what the media
+    // queries are shortened to for the browsers assumed otherwise.
+    cssTarget: ['chrome100', 'safari15'],
   },
 });

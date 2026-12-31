@@ -379,6 +379,17 @@ export class CloudflareConnection {
    * The local grant is forgotten whatever Cloudflare answers, because the user
    * asked for it to be gone.
    */
+  /** Hold no connection, for when the file that kept it has been erased. */
+  public async forget(): Promise<void> {
+    await this.writeQueue;
+    this.stored = null;
+    this.accessToken = null;
+    this.pending = [];
+    this.offeredAccounts = [];
+    this.session = null;
+    this.lastPath = null;
+  }
+
   public async disconnect(options: { readonly revoke?: boolean } = {}): Promise<{ revoked: boolean; workerKeyRemoved: boolean; workerRemoved: boolean }> {
     const stored = await this.load();
     let workerKeyRemoved = false;

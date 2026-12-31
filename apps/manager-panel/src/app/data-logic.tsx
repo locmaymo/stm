@@ -605,3 +605,14 @@ export function newestCreatedBackup(backups: readonly BackupManifest[]): BackupM
   }
   return newest;
 }
+
+/** Save a file from the manager. A link rather than a navigation, which Safari treats as leaving the page. */
+export function downloadFile(href: string): void {
+  const link = document.createElement('a');
+  link.href = href;
+  link.download = '';
+  link.hidden = true;
+  document.body.append(link);
+  link.click();
+  link.remove();
+}

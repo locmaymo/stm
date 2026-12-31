@@ -61,6 +61,14 @@ export class BlobLedger {
     }
   }
 
+  /** Hold nothing, for when the file has been erased from under it. */
+  public async drop(): Promise<void> {
+    await this.writeQueue;
+    this.hashes.clear();
+    this.lines = 0;
+    this.loaded = false;
+  }
+
   public has(hash: string): boolean {
     return this.hashes.has(hash);
   }

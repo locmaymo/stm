@@ -203,6 +203,16 @@ export class GoogleConnection {
    * The files stay in the Drive. Forgotten whatever Google answers, because the
    * user asked for it to be gone.
    */
+  /** Hold no connection, for when the file that kept it has been erased. */
+  public async forget(): Promise<void> {
+    await this.writeQueue;
+    this.stored = null;
+    this.accessToken = null;
+    this.pending = [];
+    this.storage = null;
+    this.store = null;
+  }
+
   public async disconnect(options: { readonly revoke?: boolean } = {}): Promise<{ revoked: boolean }> {
     const stored = await this.load();
     const revoked = stored.refreshToken && options.revoke === true ? await revokeGoogleToken(stored.refreshToken, this.fetchImpl).then(() => true, () => false) : false;

@@ -5,6 +5,7 @@ import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getPlatformPaths } from '../../../packages/platform/src/index.js';
+import { R2Manager } from '../../../packages/r2/src/index.js';
 import { StateStore } from '../src/state.js';
 import { preferredNetworkHost, startManagerServer, type ManagerServer } from '../src/server.js';
 import type { AccessGatewayState, ApiErrorBody, BackupHealth, ConsoleStatus, Installation, LegalReview, ManagerUpdateStatus, OnlineState, OwnLinkState, ProcessState, SystemSnapshot, TunnelState, VersionOption } from '../../../packages/contracts/src/index.js';
@@ -1978,6 +1979,24 @@ test('erasing everything needs the password, and leaves a manager nobody has set
   // And it can be set up again, in the same process, without a restart.
   const again = await signIn(base, 'a different password entirely');
   assert.ok(again.csrfToken);
+});
+
+test('a reset leaves the running manager connected to no storage', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'stm-manager-'));
+  const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
+  const staticRoot = join(root, 'panel');
+  await mkdir(staticRoot, { recursive: true });
+  await writeFile(join(staticRoot, 'index.html'), '<!doctype html><title>Manager panel</title>', 'utf8');
+  const r2 = new R2Manager({ paths, env: { STM_DATA_DIR: root }, logger: () => undefined, fetchImpl: (async () => new Response('', { status: 404 })) as typeof fetch });
+  await r2.update({ enabled: true, endpoint: 'https://account.r2.cloudflarestorage.com', bucket: 'stm-test-bucket', accessKeyId: 'access-key-1234', secretAccessKey: 'secret-key-5678' });
+  const manager = await startManagerServer({ port: 0, paths, staticRoot, accessPort: 0, logger: () => undefined, store: new StateStore({ paths }), r2, env: { STM_DATA_DIR: root } });
+  t.after(() => manager.close());
+  const base = serverUrl(manager);
+  const auth = await signIn(base);
+  assert.equal((await r2.getConfig()).configured, true);
+  const erased = await fetch(`${base}/api/v1/reset`, { method: 'POST', headers: { cookie: auth.cookie, 'x-csrf-token': auth.csrfToken, 'content-type': 'application/json' }, body: JSON.stringify({ password: 'correct horse battery staple' }) });
+  assert.equal(erased.status, 200);
+  assert.equal((await r2.getConfig()).configured, false);
 });
 
 test('a reset leaves no store still listing what it read before', async (t) => {

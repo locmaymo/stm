@@ -5,7 +5,7 @@ import { useMemo, useState } from 'react';
 import { Download, Pencil, Trash2 } from 'lucide-react';
 import type { R2ConnectionMode } from '../../../../packages/contracts/src/index.js';
 import { formatRelativeTime } from '../backup-health.js';
-import { formatSize, localeTagFor, type SavedPoint } from './data-logic.js';
+import { downloadFile, formatSize, localeTagFor, type SavedPoint } from './data-logic.js';
 import { Bar, Button, Field, Sheet, useTalk } from './kit.js';
 import { Refusal, useAct, useManager } from './manager.js';
 import { Done, Line, Places } from './parts.js';
@@ -69,7 +69,7 @@ export function CopySheet({
   const downloadZip = () => {
     if (zipState === 'fetching') return;
     if (point.archive) {
-      window.location.assign(`/api/v1/backups/${encodeURIComponent(point.archive.id)}/download`);
+      downloadFile(`/api/v1/backups/${encodeURIComponent(point.archive.id)}/download`);
       setZipState('done');
       say(t('dataview.copyZipDone'));
       return;
@@ -98,7 +98,7 @@ export function CopySheet({
           setZipState('idle');
           return;
         }
-        window.location.assign(`/api/v1/backups/${encodeURIComponent(finished.resultBackupId)}/download`);
+        downloadFile(`/api/v1/backups/${encodeURIComponent(finished.resultBackupId)}/download`);
         setZipState('done');
         say(t('dataview.copyZipDone'));
       } catch (caught: unknown) {

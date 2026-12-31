@@ -139,7 +139,10 @@ export class RuntimeManager {
     this.installDependencies = options.installDependencies ?? ((path, log, signal) => runNpmInstall(path, this.npmCommand, log, signal, dropNpmCache));
     // SillyTavern performs content seeding and frontend compilation on its first
     // launch. Two minutes is too short for a free low-CPU hosted workspace.
-    this.healthCheckTimeoutMs = options.healthCheckTimeoutMs ?? 300_000;
+    // The first start compiles SillyTavern's libraries, which took a slow host
+    // more than five minutes. One that ends is noticed at once, and a wait can
+    // be stopped, so this only has to be longer than any start that works.
+    this.healthCheckTimeoutMs = options.healthCheckTimeoutMs ?? 1_200_000;
     this.useGit = options.useGit ?? options.fetch === undefined;
     this.gitCommand = options.gitCommand ?? 'git';
     this.repositoryUrl = options.repositoryUrl ?? GIT_REPOSITORY;

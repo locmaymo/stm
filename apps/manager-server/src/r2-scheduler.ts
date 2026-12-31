@@ -73,6 +73,8 @@ export interface BackupSchedulerOptions {
    * manager settings; profile data uploads immediately under its own profile.
    */
   readonly handoverPending?: () => Promise<string | null>;
+  /** Puts what belongs in the profile there, before it is copied. */
+  readonly beforeCopy?: () => Promise<void>;
   /** The SillyTavern version currently installed on this machine. */
   readonly sillyTavernVersion?: () => Promise<string | null>;
 }
@@ -122,6 +124,7 @@ export class BackupScheduler {
   private readonly saveSettings: () => Promise<unknown>;
   private readonly metricsFile: string | null;
   private readonly handoverPending: () => Promise<string | null>;
+  private readonly beforeCopy: () => Promise<void>;
   private readonly sillyTavernVersion: () => Promise<string | null>;
   /** Set when something asked for the next run not to wait for the clock. */
   private pushRequested = false;
@@ -140,6 +143,7 @@ export class BackupScheduler {
     this.saveSettings = options.saveSettings ?? (async () => undefined);
     this.metricsFile = options.metricsFile ?? null;
     this.handoverPending = options.handoverPending ?? (async () => null);
+    this.beforeCopy = options.beforeCopy ?? (async () => undefined);
     this.sillyTavernVersion = options.sillyTavernVersion ?? (async () => null);
   }
 
@@ -269,6 +273,7 @@ export class BackupScheduler {
         if (!await fs.lstat(profile.dataPath).then(() => true, () => false)) throw new Error(`the profile's data is not at ${profile.dataPath}, so there is nothing to copy from there`);
         // Safety copies expire on a clock, not only when something new is written.
         await this.backups.pruneCreated(profile.id);
+        await this.beforeCopy();
         const fingerprint = await this.backups.fingerprint(profile);
         await this.runLocalSnapshot(profile, fingerprint, (await this.backups.getSchedule()).intervalMinutes);
         if (remote) await this.runRemoteSync(profile, fingerprint, config);

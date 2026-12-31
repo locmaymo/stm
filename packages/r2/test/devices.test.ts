@@ -8,6 +8,7 @@ import { getPlatformPaths } from '../../platform/src/index.js';
 import type { Profile } from '../../contracts/src/index.js';
 import {
   contentKeyOf,
+  settingsDigest,
   parseDeviceCard,
   R2Manager,
   relationOf,
@@ -152,6 +153,24 @@ async function source(root: string, name: string, body: string): Promise<SyncSou
 function hashed(name: string, hashChar: string, length = 10): HashedFile {
   return { name, sizeBytes: length, mtimeMs: 1, chunks: [{ hash: hashChar.repeat(64), offset: 0, length }] };
 }
+
+test('settingsDigest sees what somebody chose and not what opening SillyTavern rewrites', () => {
+  const of = (value: unknown): string | null => settingsDigest(Buffer.from(JSON.stringify(value), 'utf8'));
+  const settings = { currentVersion: '1.19.0', active_character: 'Alice.png', main_api: 'openai', power_user: { theme: 'Azure', personas: { 'me.png': 'Me' } }, extension_settings: { note: { default: 'hi' }, tracker: { lastRun: 5, checked_at: '2026-01-01' } }, accountStorage: { a: 1 } };
+  const base = of(settings);
+  assert.ok(base);
+  // A newer version adds its settings at their defaults; opening notes where and when.
+  assert.equal(of({ ...settings, currentVersion: '1.20.2', active_character: 'Bob.png', kai_settings: { singleline: false, smoothing_factor: 0, url: '' }, extension_settings: { note: { default: 'hi' }, tracker: { lastRun: 9, checked_at: '2026-02-02' } }, accountStorage: { a: 2 } }), base);
+  // The order SillyTavern happens to write them in says nothing.
+  assert.equal(of(Object.fromEntries(Object.entries(settings).reverse())), base);
+  assert.notEqual(of({ ...settings, main_api: 'kobold' }), base);
+  assert.notEqual(of({ ...settings, power_user: { ...settings.power_user, theme: 'Dark' } }), base);
+  assert.notEqual(of({ ...settings, extension_settings: { note: { default: 'changed' } } }), base);
+  assert.equal(settingsDigest(Buffer.from('{ half', 'utf8')), null);
+  const files = [hashed('settings.json', '1')];
+  assert.notEqual(contentKeyOf(files, base), contentKeyOf(files, of({ main_api: 'kobold' })));
+  assert.equal(contentKeyOf(files, base), contentKeyOf([hashed('settings.json', '2')], base));
+});
 
 test('contentKeyOf ignores startup noise, backups/, and git-extension internals while tracking extension add/remove and non-git extensions', () => {
   const chat = hashed('chats/Alice/hi.jsonl', '1');
@@ -329,7 +348,7 @@ test('changing only settings.json/stats.json/content.log/config.yaml/backups/git
   await phone.manager.tookDevice(fromPc.device, fromPc.snapshot);
 
   // PC opens SillyTavern: startup files, backups/, and a git-pull inside extensions/ext/ change.
-  const settings2 = await source(pc.root, 'settings.json', '{"theme":"dark"}');
+  const settings2 = await source(pc.root, 'settings.json', '{"theme":"light","currentVersion":"2"}');
   const stats = await source(pc.root, 'stats.json', '{"opened":2}');
   const log = await source(pc.root, 'content.log', 'started\n');
   const cfg = await source(pc.root, 'config.yaml', 'port: 8002\n');
@@ -343,7 +362,7 @@ test('changing only settings.json/stats.json/content.log/config.yaml/backups/git
   const latest = await pc.manager.readSnapshot(pc.profile.id, synced.snapshot.id);
   assert.equal(latest.files.length, 9);
   const settingsEntry = latest.files.find((f) => f.name === 'settings.json')!;
-  assert.equal((await pc.manager.readBlob(settingsEntry.chunks[0]!.hash)).toString('utf8'), '{"theme":"dark"}');
+  assert.equal((await pc.manager.readBlob(settingsEntry.chunks[0]!.hash)).toString('utf8'), '{"theme":"light","currentVersion":"2"}');
   const pulledEntry = latest.files.find((f) => f.name === 'extensions/ext/index.js')!;
   assert.equal((await pc.manager.readBlob(pulledEntry.chunks[0]!.hash)).toString('utf8'), 'export const v = 2;\n');
 
@@ -437,6 +456,29 @@ test('duplicate deviceId (copied data directory) gets a new deviceId, while powe
   assert.equal(afterRestart?.thisDevice.id, 'dev-pc', 'pendingNonce is accepted as ours without rotating deviceId');
 });
 
+test('a theme changed on one device is offered to the other, and taking it settles both', async () => {
+  const storage = fakeStorage();
+  const pc = await createDevice(storage, 'pc');
+  const phone = await createDevice(storage, 'phone');
+  const chat = await source(pc.root, 'chats/A/talk.jsonl', 'one\n');
+  const light = await source(pc.root, 'settings.json', '{"power_user":{"theme":"light"}}');
+  await pc.manager.syncProfile({ profile: pc.profile, sources: [chat, light], fingerprint: 'pc-1' });
+  const first = await phone.manager.readDevice('dev-pc');
+  await phone.manager.tookDevice(first.device, first.snapshot);
+
+  const dark = await source(pc.root, 'settings.json', '{"power_user":{"theme":"dark"}}');
+  await pc.manager.syncProfile({ profile: pc.profile, sources: [chat, dark], fingerprint: 'pc-2' });
+  assert.equal((await phone.manager.devices({ atMostEvery: 0 }))?.ahead?.id, 'dev-pc');
+
+  const second = await phone.manager.readDevice('dev-pc');
+  await phone.manager.tookDevice(second.device, second.snapshot);
+  // SillyTavern opening on the phone rewrites the file and chooses nothing.
+  const opened = await source(phone.root, 'settings.json', '{"currentVersion":"2","power_user":{"theme":"dark","new_switch":false}}');
+  await phone.manager.syncProfile({ profile: phone.profile, sources: [await source(phone.root, 'chats/A/talk.jsonl', 'one\n'), opened], fingerprint: 'phone-1' });
+  assert.equal((await phone.manager.devices({ atMostEvery: 0 }))?.ahead, null);
+  assert.equal((await pc.manager.devices({ atMostEvery: 0 }))?.ahead, null);
+});
+
 test('putOffDevice hides a device from ahead until its edits increase further', async () => {
   const storage = fakeStorage();
   const pc = await createDevice(storage, 'pc');
@@ -450,7 +492,7 @@ test('putOffDevice hides a device from ahead until its edits increase further', 
   assert.equal((await phone.manager.devices({ atMostEvery: 0 }))?.ahead, null);
 
   // PC syncs noise only (edits do not increase) -> still put off.
-  const noise = await source(pc.root, 'settings.json', '{"x":2}');
+  const noise = await source(pc.root, 'settings.json', '{"currentVersion":"2"}');
   await pc.manager.syncProfile({ profile: pc.profile, sources: [chat1, noise], fingerprint: 'pc-noise' });
   assert.equal((await phone.manager.devices({ atMostEvery: 0 }))?.ahead, null);
 
@@ -495,7 +537,7 @@ test('syncProfile writes a missing card even when nothing new to send, and survi
   storage.hook = (method, key) => {
     if (method === 'PUT' && key.startsWith(`${PREFIX}devices/`) && failCard) {
       failCard = false;
-      return new Response('transient', { status: 503 });
+      return new Response('refused', { status: 403 });
     }
     return undefined;
   };

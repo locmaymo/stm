@@ -190,7 +190,7 @@ export async function restoreSnapshotInPlace(options: RestoreSnapshotOptions): P
   const merge = options.mode === 'merge'
     ? await planChatMerge({ profile, backups, r2, files: snapshot.files, label: r2.deviceLabel() })
     : null;
-  const files = snapshot.files.filter((file) => !merge?.keep.has(file.name)).sort((left, right) => left.name.localeCompare(right.name));
+  const files = snapshot.files.filter((file) => !merge?.keep.has(file.name) && !merge?.copies.has(file.name)).sort((left, right) => left.name.localeCompare(right.name));
   const copies = merge?.copies ?? new Map<string, Buffer>();
   const byName = new Map(files.map((file) => [file.name, file]));
   const totalBytes = files.reduce((sum, file) => sum + file.sizeBytes, 0);

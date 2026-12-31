@@ -758,6 +758,7 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
     saveSettings: () => saveManagerSettings({ store, backups, r2, runtime, tunnel, managerTunnel, gateway, logger: baseLogger }),
     metricsFile: metrics.filePath,
     sillyTavernVersion: () => currentSillyTavernVersion(runtime),
+    beforeCopy: () => adoptNow(),
     // Whether this bucket is still holding out a setup nobody here has
     // answered; only delays saving this machine's manager settings.
     handoverPending: async () => {
@@ -1797,7 +1798,7 @@ async function handleRequest(options: {
     const session = requireSession(context, sessions);
     if (!session) return;
     if (!requireCsrf(context, session.csrfToken)) return;
-    await handleReset(context, { store, sessions, jobs, supervisor, tunnel, managerTunnel, gateway, runtime, profiles, backups, online, dataSummary, logger, secureCookies }, session.fromApp);
+    await handleReset(context, { store, sessions, jobs, supervisor, tunnel, managerTunnel, gateway, runtime, profiles, backups, r2, online, dataSummary, logger, secureCookies }, session.fromApp);
     return;
   }
 
@@ -1885,6 +1886,7 @@ interface ResetDeps {
   readonly runtime: RuntimeManager;
   readonly profiles: ProfileStore;
   readonly backups: BackupStore;
+  readonly r2: R2Manager;
   readonly online: OnlineKeeper;
   readonly dataSummary: DataSummaryCache;
   readonly logger: LogSink;
@@ -2000,6 +2002,9 @@ async function startCloudBackup(deps: {
   if (isWaitingProfile(profile)) return { error: { status: 409, code: 'installation_required', message: 'Install SillyTavern before backing up its data' } };
   const config = await r2.getConfig();
   if (!config.configured) return { error: { status: 409, code: 'r2_not_configured', message: 'Connect the cloud before backing up to it' } };
+  if (profile.layout === 'data' && !backups.isOperationRunning()) {
+    await adoptSharedExtensions({ runtimePath: profile.runtimePath, userRoot: await backups.dataRoot(profile) }).catch(() => undefined);
+  }
   const { job, signal } = jobs.createOperation('r2Upload', logEvent('job.sendingToR2', 'Sending to R2'));
   const meter = new TransferMeter();
   void (async () => {
@@ -2098,7 +2103,7 @@ async function currentSillyTavernVersion(runtime: RuntimeManager): Promise<strin
 
 async function handleReset(context: RequestContext, deps: ResetDeps, fromApp: boolean): Promise<void> {
   const { request, response } = context;
-  const { store, sessions, jobs, supervisor, tunnel, managerTunnel, gateway, runtime, profiles, backups, online, dataSummary, logger, secureCookies } = deps;
+  const { store, sessions, jobs, supervisor, tunnel, managerTunnel, gateway, runtime, profiles, backups, r2, online, dataSummary, logger, secureCookies } = deps;
   const body = await readJson(request);
   const password = isRecord(body) && typeof body.password === 'string' ? body.password : '';
   const persisted = await store.getPersisted();
@@ -2123,6 +2128,7 @@ async function handleReset(context: RequestContext, deps: ResetDeps, fromApp: bo
   await managerTunnel.disable();
   await backups.settle();
   await profiles.settle();
+  await r2.settle();
   // SillyTavern (and its sibling slot `${paths.runtime}-2`) live outside the
   // wiped profiles tree when the data directory is on network storage or an
   // explicit STM_RUNTIME_DIR is used; removeInstallations cleans both slots.
@@ -2137,7 +2143,7 @@ async function handleReset(context: RequestContext, deps: ResetDeps, fromApp: bo
   // the wipe a few seconds after it.
   await profiles.eraseWorkingCopy();
   const report = await eraseManagerData(store.paths, logger);
-  await Promise.all([store.forget(), runtime.forget(), profiles.forget(), backups.forget()]);
+  await Promise.all([store.forget(), runtime.forget(), profiles.forget(), backups.forget(), r2.forget()]);
   // A machine that has just been wiped is a machine nobody has set up, and
   // it gets the same waiting profile a first start does.
   await profiles.ensureWaiting().catch(() => undefined);

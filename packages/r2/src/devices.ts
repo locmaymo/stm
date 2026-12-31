@@ -28,7 +28,7 @@ const DEVICE_ID_PATTERN = /^[A-Za-z0-9._-]{1,120}$/u;
 const PROFILE_ID_PATTERN = /^[A-Za-z0-9._-]{1,120}$/u;
 const SNAPSHOT_ID_PATTERN = /^[A-Za-z0-9._-]{1,200}$/u;
 
-/** Files SillyTavern rewrites just by starting up, ignored when deciding if data changed. */
+/** Files SillyTavern rewrites just by starting up. `settings.json` counts through `settingsDigest` instead. */
 const IGNORED_ROOT_FILES = new Set(['settings.json', 'stats.json', 'content.log', 'config.yaml']);
 
 export type EditCounts = Readonly<Record<string, number>>;
@@ -120,8 +120,10 @@ export function ignoredForContentKey(name: string): boolean {
  * auto-pulls git extensions and rewrites hundreds of files inside them; adding
  * or removing the extension still changes the digest. Non-git extensions are
  * hashed file-by-file as usual.
+ *
+ * `settings` is what `settingsDigest` made of the user's `settings.json`.
  */
-export function contentKeyOf(files: readonly HashedFile[]): string {
+export function contentKeyOf(files: readonly HashedFile[], settings: string | null = null): string {
   const gitExtensions = new Set<string>();
   for (const file of files) {
     const ext = extensionDir(file.name);
@@ -152,7 +154,45 @@ export function contentKeyOf(files: readonly HashedFile[]): string {
     hash.update(dir);
     hash.update('\n');
   }
+  if (settings !== null) hash.update(`settings\0${settings}\n`);
   return hash.digest('hex');
+}
+
+/** Branches of `settings.json` that say where somebody is, not what they chose. */
+const SETTINGS_PLACE = new Set(['currentVersion', 'active_character', 'active_group', 'accountStorage']);
+/** Names of settings that count or date things rather than hold a choice. */
+const SETTINGS_STAMP = /^last(?:$|[A-Z_])|(?:^|_)(?:version|timestamp|time|date|at)$|(?:Version|Timestamp|Time|Date|At|Checked|Seen)$/u;
+
+/**
+ * What somebody chose in `settings.json`: theme, connection, personas, and all
+ * that extensions keep there.
+ *
+ * SillyTavern rewrites the file without anybody choosing anything, so its
+ * bytes say nothing. Merely opening it adds the settings a newer version knows,
+ * at their defaults, which is why an empty, false or zero setting reads the
+ * same as one that is not there. Null when nothing is chosen or the file cannot be read.
+ */
+export function settingsDigest(bytes: Buffer | null): string | null {
+  if (!bytes) return null;
+  let parsed: unknown;
+  try { parsed = JSON.parse(bytes.toString('utf8')); } catch { return null; }
+  const chosen: string[] = [];
+  const walk = (value: unknown, path: string, depth: number): void => {
+    if (!value) return;
+    if (typeof value === 'object') {
+      for (const [key, inner] of Object.entries(value)) {
+        if ((depth === 0 && SETTINGS_PLACE.has(key)) || SETTINGS_STAMP.test(key)) continue;
+        walk(inner, `${path}\0${key}`, depth + 1);
+      }
+      return;
+    }
+    if (typeof value === 'number' && value > 1e12) return;
+    if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T[\d:.]+Z?$/u.test(value)) return;
+    chosen.push(`${path}\0${typeof value}\0${String(value)}`);
+  };
+  walk(parsed, '', 0);
+  if (chosen.length === 0) return null;
+  return createHash('sha256').update(chosen.sort().join('\n')).digest('hex');
 }
 
 /**
@@ -354,6 +394,12 @@ export class DeviceStateStore {
 
   public constructor(directory: string) {
     this.directory = directory;
+  }
+
+  /** Hold nothing, for when the file has been erased from under it. */
+  public async forget(): Promise<void> {
+    await this.writeQueue;
+    this.cached = null;
   }
 
   public async load(defaultDeviceId: string | null): Promise<LocalDevicesState> {

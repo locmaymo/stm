@@ -133,7 +133,7 @@ export class ProcessSupervisor {
     this.nodePath = options.nodePath ?? process.execPath;
     // The first real launch can compile SillyTavern's frontend before the port
     // is available, especially on free-tier workspaces.
-    this.startupTimeoutMs = options.startupTimeoutMs ?? 300_000;
+    this.startupTimeoutMs = options.startupTimeoutMs ?? 1_200_000;
     this.profileResolver = options.profileResolver;
     this.profileLifecycle = options.profileLifecycle;
     this.port = options.port ?? (() => SILLYTAVERN_PORT);

@@ -8,6 +8,9 @@ export interface R2Credentials {
   readonly secretAccessKey: string;
 }
 
+/** Waits between tries at a store that is briefly too busy to answer. */
+const RETRY_WAITS_MS = [300, 1_000, 3_000];
+
 /** The bucket over the S3 API, signed with an access key and secret (SigV4). */
 export class S3ObjectStore implements ObjectStore {
   private readonly region = 'auto';
@@ -18,6 +21,7 @@ export class S3ObjectStore implements ObjectStore {
     private readonly fetchImpl: typeof fetch,
     /** Told about every request that Cloudflare charges for, as it is made. */
     private readonly onRequest: (billing: Billing) => void,
+    private readonly sleep: (milliseconds: number) => Promise<void> = (milliseconds) => new Promise((resolve) => { setTimeout(resolve, milliseconds); }),
   ) {}
 
   public async listObjects(prefix: string, maxKeys: number, cursor?: string): Promise<{ objects: ObjectRecord[]; cursor: string | undefined }> {
@@ -54,7 +58,20 @@ export class S3ObjectStore implements ObjectStore {
     await this.request('DELETE', key, null, undefined, {}, 'free');
   }
 
-  private async request(method: string, key: string, body: BodyInit | Uint8Array | null, query?: URLSearchParams, extraHeaders: Record<string, string> = {}, billing: Billing = 'read'): Promise<Response> {
+  /** A store that is busy for a moment says so and means "again shortly", as the other stores already understand. */
+  private async request(...call: Parameters<S3ObjectStore['requestOnce']>): Promise<Response> {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await this.requestOnce(...call);
+      } catch (error: unknown) {
+        const wait = RETRY_WAITS_MS[attempt];
+        if (wait === undefined || !(error instanceof R2HttpError) || !(error.status === 429 || error.status >= 500)) throw error;
+        await this.sleep(wait);
+      }
+    }
+  }
+
+  private async requestOnce(method: string, key: string, body: BodyInit | Uint8Array | null, query?: URLSearchParams, extraHeaders: Record<string, string> = {}, billing: Billing = 'read'): Promise<Response> {
     const url = objectUrl(this.credentials.endpoint, this.credentials.bucket, key, query);
     const payloadHash = 'UNSIGNED-PAYLOAD';
     const amzDate = formatAmzDate(new Date());

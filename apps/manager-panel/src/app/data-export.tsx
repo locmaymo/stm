@@ -4,7 +4,7 @@
 import { useMemo, useState } from 'react';
 import { Download } from 'lucide-react';
 import type { BackupManifest } from '../../../../packages/contracts/src/index.js';
-import { formatSize, localeTagFor, newestCreatedBackup } from './data-logic.js';
+import { downloadFile, formatSize, localeTagFor, newestCreatedBackup } from './data-logic.js';
 import { Bar, Button, Field, Sheet, useTalk } from './kit.js';
 import { Refusal, useManager, useResource } from './manager.js';
 import { Done } from './parts.js';
@@ -60,7 +60,7 @@ export function ExportSheet({ saving, onClose }: { readonly saving: boolean; rea
         setError(t('kit.failed'));
         return;
       }
-      window.location.assign(`/api/v1/backups/${encodeURIComponent(backupId)}/download`);
+      downloadFile(`/api/v1/backups/${encodeURIComponent(backupId)}/download`);
       setState('done');
       say(t('dataview.exportDone'));
     } catch (caught: unknown) {

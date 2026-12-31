@@ -3,7 +3,7 @@
  * console's own Sheet so SignIn, Welcome and Settings share one view over the
  * compiled legal bundle.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   legalBundle, legalReadingMinutes, type LegalDocument, type LegalDocumentId,
 } from '../../../../packages/legal/src/index.js';
@@ -24,10 +24,6 @@ export function LegalSheet({ onClose, t, locale, initialDocument = 'terms' }: Le
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const current = bundle.documents.find((entry) => entry.id === docId) ?? bundle.documents[0];
 
-  useEffect(() => {
-    bodyRef.current?.scrollIntoView?.({ block: 'start' });
-  }, [docId]);
-
   if (!current) return null;
 
   return <Sheet t={t} title={t('legal.title')} onClose={onClose} wide>
@@ -40,7 +36,10 @@ export function LegalSheet({ onClose, t, locale, initialDocument = 'terms' }: Le
           tone={entry.id === current.id ? 'go' : 'plain'}
           role="tab"
           aria-selected={entry.id === current.id}
-          onClick={() => setDocId(entry.id)}
+          onClick={() => {
+            setDocId(entry.id);
+            bodyRef.current?.closest('.sheet')?.scrollTo?.({ top: 0 });
+          }}
         >
           {entry.short}
         </Button>
