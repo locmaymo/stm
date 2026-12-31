@@ -246,8 +246,9 @@ Or install globally (`npm install --global sillytavern-manager` then `sillytaver
 - **Server / Docker / Linux / macOS / Termux / npm:** Protected by the manager password set on first visit (6–256 characters).
 - **SillyTavern PIN:** Set a 6-digit **PIN** in **Use on another device** to lock SillyTavern for other devices. Changing the PIN or tapping **Sign out all devices** signs out every connected device.
 - **Forgot your manager password?** Reset it from the server without losing chats or settings:
-  1. Set `STM_RESET_PASSWORD` to a new password (6–256 characters) and restart STM; **or**
-  2. Create `state/reset-password.txt` inside your STM data directory with the new password on a single line, and restart STM (the file is deleted automatically once applied).
+  1. On the sign-in screen, choose **Forgot password?**. STM writes a one-time code to the server logs; enter it with a new password; **or**
+  2. Set `STM_RESET_PASSWORD` to a new password (6–256 characters) and restart STM; **or**
+  3. Create `state/reset-password.txt` inside your STM data directory with the new password on a single line, and restart STM (the file is deleted automatically once applied).
 
 ## Screenshots
 

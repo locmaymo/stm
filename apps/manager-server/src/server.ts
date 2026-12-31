@@ -10,6 +10,7 @@ import { findTailscaleAddress, getPlatformPaths, onNetworkStorage, PROFILE_STORE
 import { INSTALL_CANCELED, RuntimeError, RuntimeManager, type InstallationProgress } from '../../../packages/sillytavern-runtime/src/index.js';
 import { hashPassword, MIN_PASSWORD_LENGTH, validatePasscode, validatePassword, verifyPassword } from './password.js';
 import { isLoopbackAddress, RateLimiter } from './rate-limit.js';
+import { RecoveryCode } from './recovery-code.js';
 import { parseSessionCookie, SessionStore, clearSessionCookie, sessionCookie } from './sessions.js';
 import { HandoffStore } from './cloudflare-handoff.js';
 import { StateStore } from './state.js';
@@ -183,6 +184,8 @@ export interface ManagerServerOptions {
   readonly store?: StateStore;
   readonly sessions?: SessionStore;
   readonly rateLimiter?: RateLimiter;
+  /** Where a password reset code is written; the process output unless a test reads it. */
+  readonly printRecoveryCode?: (line: string) => void;
   readonly managerVersion?: string;
   readonly secureCookies?: boolean;
   /** Null keeps to the request headers; absent reads the environment. */
@@ -348,6 +351,11 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
   // Kept with the manager's state so a restart does not sign everybody out.
   const sessions = options.sessions ?? new SessionStore({ file: join(paths.state, 'sessions.json') });
   const rateLimiter = options.rateLimiter ?? new RateLimiter();
+  const recovery: Recovery = {
+    code: new RecoveryCode({ print: options.printRecoveryCode ?? ((line) => console.log(line)) }),
+    // Its own count: whoever needs this has usually just spent the other one.
+    limiter: new RateLimiter({ limit: 20 }),
+  };
   /**
    * The port SillyTavern runs on, as everything that needs it reads it.
    *
@@ -1234,6 +1242,7 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
       store,
       sessions,
       rateLimiter,
+      recovery,
       handoffs,
       appToken,
       isManagerExposed,
@@ -1474,6 +1483,7 @@ async function handleRequest(options: {
   readonly store: StateStore;
   readonly sessions: SessionStore;
   readonly rateLimiter: RateLimiter;
+  readonly recovery: Recovery;
   readonly handoffs: HandoffStore;
   readonly appToken: string | null;
   readonly isManagerExposed: () => boolean;
@@ -1545,7 +1555,7 @@ async function handleRequest(options: {
   readonly onShutdownRequest: (() => void) | undefined;
   readonly onPushRequest: () => void;
 }): Promise<void> {
-  const { request, response, store, sessions, rateLimiter, handoffs, appToken, isManagerExposed, startedAt, publicOrigins, proxiedOrigin, ports, staticRoot, platform, logger, runtime, jobs, supervisor, tunnel, managerTunnel, earlyLink, gateway, profiles, backups, r2, cloudflare, google, metrics, activity, config, system, releases, online, notifications, push, proxy, publishProxies, budget, saver, extras, diskSpace: measureDisk, readBackupHealth, dataSummary, decorateConfig, decorateSecurity, refreshTailscale, shutdownToken, autoInstall, onShutdownRequest, onPushRequest } = options;
+  const { request, response, store, sessions, rateLimiter, recovery, handoffs, appToken, isManagerExposed, startedAt, publicOrigins, proxiedOrigin, ports, staticRoot, platform, logger, runtime, jobs, supervisor, tunnel, managerTunnel, earlyLink, gateway, profiles, backups, r2, cloudflare, google, metrics, activity, config, system, releases, online, notifications, push, proxy, publishProxies, budget, saver, extras, diskSpace: measureDisk, readBackupHealth, dataSummary, decorateConfig, decorateSecurity, refreshTailscale, shutdownToken, autoInstall, onShutdownRequest, onPushRequest } = options;
   // Whether the browser's side of this connection is HTTPS, which is not the
   // same question as whether ours is: a hosted console is reached over HTTPS
   // that a proxy terminates before us, and only the proxy's own header says so.
@@ -1727,6 +1737,11 @@ async function handleRequest(options: {
 
   if (pathname === '/api/v1/setup/password' && method === 'POST') {
     await handlePasswordSetup(context, store, sessions, rateLimiter, secureCookies, appToken, firstInstall);
+    return;
+  }
+
+  if (pathname === '/api/v1/auth/recovery' && (method === 'POST' || method === 'PUT')) {
+    await handleRecovery(context, method, store, sessions, rateLimiter, recovery, secureCookies, logger);
     return;
   }
 
@@ -5210,7 +5225,7 @@ async function handlePasswordSetup(
   }
   const state = await store.getPersisted();
   if (state.needsReset && !state.adminPasswordHash) {
-    sendError(context.response, 409, 'reset_required', 'This manager already has data without a password. Set a password using STM_RESET_PASSWORD or state/reset-password.txt');
+    sendError(context.response, 409, 'reset_required', 'This manager already has data without a password. Get a reset code on the sign-in screen, or set a password using STM_RESET_PASSWORD or state/reset-password.txt');
     return;
   }
   if (state.adminPasswordHash) {
@@ -5283,6 +5298,65 @@ async function handleLogin(
   // Also in the body, for a panel whose cookie the browser will not keep.
   sendJson(context.response, 200, { ok: true, session: created.session, token: created.token, ...(deferred ? { firstRun: true } : {}) });
   if (deferred && firstRun) await firstRun().catch(() => undefined);
+}
+
+interface Recovery {
+  readonly code: RecoveryCode;
+  readonly limiter: RateLimiter;
+}
+
+/**
+ * A forgotten password: POST writes a code to the host's log, PUT trades it
+ * for a new password. Everyone else is signed out, the way a reset from the
+ * environment does it.
+ */
+async function handleRecovery(
+  context: RequestContext,
+  method: 'POST' | 'PUT',
+  store: StateStore,
+  sessions: SessionStore,
+  rateLimiter: RateLimiter,
+  recovery: Recovery,
+  secureCookies: boolean,
+  logger: LogSink,
+): Promise<void> {
+  const { request, response } = context;
+  if (!checkRateLimit(context, recovery.limiter)) return;
+  const state = await store.getPersisted();
+  if (state.adminPasswordHash === null && !state.needsReset) {
+    sendError(response, 409, 'setup_required', 'There is no manager password to reset');
+    return;
+  }
+  if (method === 'POST') {
+    recovery.code.ask();
+    sendJson(response, 200, { ok: true });
+    return;
+  }
+  const body = await readJson(request);
+  const code = isRecord(body) && typeof body.code === 'string' ? body.code : '';
+  const password = isRecord(body) && typeof body.password === 'string' ? body.password : '';
+  if (!recovery.code.matches(code)) {
+    sendError(response, 403, 'invalid_code', 'That code is wrong or has expired');
+    return;
+  }
+  // Checked before the code is taken, so a short password does not cost it.
+  const passwordError = validatePassword(password);
+  if (passwordError) {
+    sendError(response, 400, 'invalid_password', passwordError);
+    return;
+  }
+  if (!recovery.code.use(code)) {
+    sendError(response, 403, 'invalid_code', 'That code is wrong or has expired');
+    return;
+  }
+  await store.setAdminPassword(hashPassword(password));
+  sessions.revokeAll();
+  clearRateLimit(context, rateLimiter);
+  clearRateLimit(context, recovery.limiter);
+  logger(logEvent('setup.passwordRecovered', '[setup] manager password was reset with a code from the host log and all sessions were ended'));
+  const created = sessions.create();
+  response.setHeader('Set-Cookie', sessionCookie(created.token, secureCookies));
+  sendJson(response, 200, { ok: true, session: created.session, token: created.token });
 }
 
 function requireSession(context: RequestContext, sessions: SessionStore): AdminSession | null {

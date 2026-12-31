@@ -246,8 +246,9 @@ Hoặc cài global (`npm install --global sillytavern-manager` rồi chạy `sil
 - **Máy chủ / Docker / Linux / macOS / Termux / npm:** Bảo vệ bằng mật khẩu quản trị đặt ở lần mở đầu (6–256 ký tự).
 - **Mã PIN SillyTavern:** Đặt **Mã PIN** 6 số trong **Dùng ở máy khác** để khoá SillyTavern khi mở từ thiết bị khác. Đổi mã PIN hoặc bấm **Đăng xuất mọi máy** sẽ đăng xuất toàn bộ thiết bị đang vào.
 - **Quên mật khẩu quản trị?** Đặt lại ngay từ máy chủ mà không mất chat hay cài đặt:
-  1. Đặt biến môi trường `STM_RESET_PASSWORD` thành mật khẩu mới (6–256 ký tự) rồi khởi động lại STM; **hoặc**
-  2. Tạo tệp `state/reset-password.txt` trong thư mục dữ liệu STM chứa mật khẩu mới trên một dòng duy nhất, rồi khởi động lại STM (tệp tự xoá sau khi áp dụng).
+  1. Ở màn đăng nhập, bấm **Quên mật khẩu?**. STM ghi một mã dùng một lần vào logs của máy chủ, bạn nhập mã đó cùng mật khẩu mới; **hoặc**
+  2. Đặt biến môi trường `STM_RESET_PASSWORD` thành mật khẩu mới (6–256 ký tự) rồi khởi động lại STM; **hoặc**
+  3. Tạo tệp `state/reset-password.txt` trong thư mục dữ liệu STM chứa mật khẩu mới trên một dòng duy nhất, rồi khởi động lại STM (tệp tự xoá sau khi áp dụng).
 
 ## Ảnh màn hình
 

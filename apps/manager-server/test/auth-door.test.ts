@@ -57,6 +57,7 @@ async function createAppServer(options: {
   google?: GoogleConnection | null;
   r2?: R2Manager;
   logs?: string[];
+  printed?: string[];
   prepare?: (paths: ReturnType<typeof getPlatformPaths>) => Promise<void>;
 } = {}): Promise<{ manager: ManagerServer; base: string; root: string }> {
   const root = options.root ?? await mkdtemp(join(tmpdir(), 'stm-door-'));
@@ -75,6 +76,7 @@ async function createAppServer(options: {
     accessPort: 0,
     staticRoot,
     logger: (line) => { logs?.push(typeof line === 'string' ? line : `${line.code}: ${line.message}`); },
+    printRecoveryCode: (line) => { options.printed?.push(line); },
     ...(options.publicOrigin !== undefined ? { publicOrigin: options.publicOrigin } : {}),
     ...(options.tunnel ? { tunnel: options.tunnel as unknown as TunnelManager } : {}),
     ...(options.managerTunnel ? { managerTunnel: options.managerTunnel as unknown as TunnelManager } : {}),
@@ -779,4 +781,54 @@ test('the app with no manager password can erase everything; once there is one, 
 
   headers = await open();
   assert.equal((await reset(headers, '')).status, 200);
+});
+
+test('a forgotten password is reset with the code from the host log, which the console log never holds', async (t) => {
+  const logs: string[] = [];
+  const printed: string[] = [];
+  const { manager, base } = await createAppServer({
+    logs,
+    printed,
+    prepare: async (paths) => { await new StateStore({ paths }).setAdminPassword(hashPassword('old-password')); },
+  });
+  t.after(async () => { await manager.close(); });
+  const send = (method: string, path: string, body: unknown, cookie = '') => fetch(`${base}${path}`, {
+    method,
+    headers: { 'content-type': 'application/json', origin: base, ...(cookie ? { cookie } : {}) },
+    body: JSON.stringify(body),
+  });
+
+  const old = sessionCookieFrom(await send('POST', '/api/v1/auth/login', { password: 'old-password' }));
+  assert.ok(old);
+  // Locked out by wrong tries, the way somebody who forgot it would be.
+  for (let i = 0; i < 11; i += 1) await send('POST', '/api/v1/auth/login', { password: 'wrong' });
+  assert.equal((await send('POST', '/api/v1/auth/login', { password: 'old-password' })).status, 429);
+
+  assert.equal((await send('PUT', '/api/v1/auth/recovery', { code: '', password: 'new-password' })).status, 403);
+  const asked = await send('POST', '/api/v1/auth/recovery', {});
+  assert.deepEqual(await asked.json(), { ok: true });
+  const code = /reset code: ([0-9A-Z-]+)/u.exec(printed[0] ?? '')?.[1];
+  assert.ok(code);
+  assert.equal(logs.some((line) => line.includes(code)), false);
+
+  assert.equal((await send('PUT', '/api/v1/auth/recovery', { code: 'AAAA-AAAA-AAAA', password: 'new-password' })).status, 403);
+  assert.equal((await send('PUT', '/api/v1/auth/recovery', { code, password: 'abc' })).status, 400);
+  const done = await send('PUT', '/api/v1/auth/recovery', { code, password: 'new-password' });
+  assert.equal(done.status, 200);
+  assert.ok(sessionCookieFrom(done));
+  assert.equal((await send('PUT', '/api/v1/auth/recovery', { code, password: 'other-password' })).status, 403);
+
+  const stale = await fetch(`${base}/api/v1/auth/session`, { headers: { cookie: old } });
+  assert.equal(stale.status, 401);
+  assert.equal((await send('POST', '/api/v1/auth/login', { password: 'old-password' })).status, 401);
+  assert.equal((await send('POST', '/api/v1/auth/login', { password: 'new-password' })).status, 200);
+});
+
+test('there is nothing to reset on a manager without a password', async (t) => {
+  const printed: string[] = [];
+  const { manager, base } = await createAppServer({ printed });
+  t.after(async () => { await manager.close(); });
+  const answer = await fetch(`${base}/api/v1/auth/recovery`, { method: 'POST', headers: { 'content-type': 'application/json', origin: base }, body: '{}' });
+  assert.equal(answer.status, 409);
+  assert.equal(printed.length, 0);
 });

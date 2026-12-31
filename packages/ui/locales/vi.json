@@ -26,8 +26,15 @@
     "enter": "Vào",
     "continue": "Tiếp tục",
     "forgot": "Quên mật khẩu?",
-    "forgotBefore": "Trên máy chủ, đặt biến ",
-    "forgotAfter": " bằng mật khẩu mới rồi khởi động lại. Chat và cài đặt giữ nguyên.",
+    "resetTitle": "Đặt lại mật khẩu",
+    "codeHow": "STM sẽ ghi một mã vào logs của máy chủ. Chat và cài đặt giữ nguyên.",
+    "getCode": "Lấy mã",
+    "codeSent": "Mở logs của máy chủ, tìm dòng \"STM password reset code\". Mã dùng được trong 15 phút.",
+    "code": "Mã",
+    "codeAgain": "Ghi lại mã",
+    "codeWrong": "Mã sai hoặc đã hết hạn.",
+    "newPassword": "Mật khẩu mới",
+    "savePassword": "Đặt mật khẩu",
     "appOnly": "Mở STM bằng app trên máy này. Muốn vào từ trình duyệt thì đặt mật khẩu trong app trước.",
     "expired": "Phiên đã hết, hãy vào lại.",
     "termsLine": "Tiếp tục là bạn đồng ý với {terms}.",
@@ -1100,7 +1107,8 @@
     "setup": {
       "passwordBootstrapped": "Đã lấy mật khẩu quản trị từ STM_ADMIN_PASSWORD",
       "passwordReset": "Đã đặt lại mật khẩu STM từ {source} và đăng xuất mọi phiên",
-      "resetPasswordInvalid": "Đã bỏ qua {source}: {reason}"
+      "resetPasswordInvalid": "Đã bỏ qua {source}: {reason}",
+      "passwordRecovered": "Đã đặt lại mật khẩu STM bằng mã trong logs của máy chủ và đăng xuất mọi phiên"
     },
     "state": {
       "restoredFromBackup": "Không đọc được manager-state.json (đã chuyển sang {file}); đã khôi phục từ manager-state.json.bak",

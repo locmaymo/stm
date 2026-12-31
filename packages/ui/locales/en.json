@@ -26,8 +26,15 @@
     "enter": "Sign in",
     "continue": "Continue",
     "forgot": "Forgot password?",
-    "forgotBefore": "On the server, set ",
-    "forgotAfter": " to a new password and restart. Your chats and settings stay as they are.",
+    "resetTitle": "Reset password",
+    "codeHow": "STM writes a code to the server logs. Your chats and settings stay as they are.",
+    "getCode": "Get a code",
+    "codeSent": "Open the server logs and find \"STM password reset code\". It works for 15 minutes.",
+    "code": "Code",
+    "codeAgain": "Write it again",
+    "codeWrong": "That code is wrong or has expired.",
+    "newPassword": "New password",
+    "savePassword": "Set password",
     "appOnly": "Open STM with the app on this device. To enter from a browser, set a password in the app first.",
     "expired": "Your session expired. Sign in again.",
     "termsLine": "By continuing, you agree to the {terms}.",
@@ -1100,7 +1107,8 @@
     "setup": {
       "passwordBootstrapped": "Admin password taken from STM_ADMIN_PASSWORD",
       "passwordReset": "Manager password was reset from {source} and all sessions were ended",
-      "resetPasswordInvalid": "Ignored {source}: {reason}"
+      "resetPasswordInvalid": "Ignored {source}: {reason}",
+      "passwordRecovered": "Manager password was reset with a code from the server logs and all sessions were ended"
     },
     "state": {
       "restoredFromBackup": "manager-state.json was unreadable and moved to {file}; restored from manager-state.json.bak",

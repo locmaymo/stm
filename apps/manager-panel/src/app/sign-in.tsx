@@ -12,7 +12,7 @@ import { framed } from '../oauth.js';
 import type { Preferences } from '../preferences.js';
 import { setSessionToken } from '../session.js';
 import { Logo } from './brands.js';
-import { Bar, Button, copyText, Notice } from './kit.js';
+import { Bar, Button, copyText, Field, Notice } from './kit.js';
 import { LegalSheet } from './legal-sheet.js';
 import { isValidPasswordLength, MAX_MANAGER_PASSWORD, MIN_MANAGER_PASSWORD, PasswordField } from './password.js';
 
@@ -23,6 +23,7 @@ const SIGNIN_ERROR_KEYS: Readonly<Record<string, MessageKey>> = {
   already_configured: 'signin.alreadyConfigured',
   setup_required: 'signin.setupNeeded',
   rate_limited: 'signin.rateLimited',
+  invalid_code: 'signin.codeWrong',
 };
 
 /** Endpoint and JSON body for signing in or setting the first manager password. */
@@ -59,6 +60,62 @@ export function splitTermsLine(template: string): { readonly before: string; rea
   return { before: template.slice(0, at), after: template.slice(at + token.length) };
 }
 
+/** A forgotten password: a code goes to the host's log, and comes back here with the new password. */
+function RecoverForm({ t, fail, onSignedIn, onBack }: { t: Translate; fail: Fail; onSignedIn: (csrfToken: string) => void; onBack?: () => void }) {
+  const [asked, setAsked] = useState(false);
+  const [code, setCode] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const send = async (method: 'POST' | 'PUT', body: Record<string, unknown>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const response = await fetch('/api/v1/auth/recovery', {
+        method,
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const payload = await response.json().catch(() => null) as { session?: { csrfToken?: string }; token?: string } | null;
+      if (!response.ok) setError(resolveAuthError(response.status, payload, t, fail));
+      else if (method === 'POST') setAsked(true);
+      else if (payload?.session?.csrfToken) {
+        if (payload.token) setSessionToken(payload.token);
+        onSignedIn(payload.session.csrfToken);
+      }
+    } catch {
+      setError(t('kit.offline'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (busy) return;
+    if (!asked) void send('POST', {});
+    else if (!isValidPasswordLength(password)) setError(t('signin.passwordRejected'));
+    else void send('PUT', { code, password });
+  };
+
+  return <form className="stack" onSubmit={submit}>
+    <p className="mu">{t(asked ? 'signin.codeSent' : 'signin.codeHow')}</p>
+    {asked ? <>
+      <Field label={t('signin.code')} value={code} autoComplete="one-time-code" autoCapitalize="characters" spellCheck={false} maxLength={20} autoFocus required disabled={busy}
+        onChange={(event) => { setCode(event.target.value); setError(null); }} />
+      <PasswordField label={t('signin.newPassword')} revealLabel={t('signin.reveal')} hideLabel={t('signin.hide')} autoComplete="new-password"
+        minLength={MIN_MANAGER_PASSWORD} maxLength={MAX_MANAGER_PASSWORD} value={password} required disabled={busy}
+        onChange={(event) => { setPassword(event.target.value); setError(null); }} />
+    </> : null}
+    {error ? <p className="well well-bad tone-bad" role="alert">{error}</p> : null}
+    <Button type="submit" tone="go" size="big" full disabled={busy || (asked && (code.trim() === '' || password === ''))}>{t(asked ? 'signin.savePassword' : 'signin.getCode')}</Button>
+    {asked ? <Button tone="text" full disabled={busy} onClick={() => { void send('POST', {}); }}>{t('signin.codeAgain')}</Button> : null}
+    {onBack ? <Button tone="text" full onClick={onBack}>{t('kit.back')}</Button> : null}
+  </form>;
+}
+
 export function SignInScreen({
   t,
   mode,
@@ -75,7 +132,7 @@ export function SignInScreen({
   onSignedIn: (csrfToken: string) => void;
 }) {
   const [password, setPassword] = useState('');
-  const [forgotOpen, setForgotOpen] = useState(false);
+  const [forgot, setForgot] = useState(false);
   const [legalOpen, setLegalOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -83,7 +140,7 @@ export function SignInScreen({
 
   useEffect(() => {
     setError(null);
-    setForgotOpen(false);
+    setForgot(false);
   }, [mode]);
 
   const setup = mode === 'setup';
@@ -127,11 +184,14 @@ export function SignInScreen({
     }
   };
 
+  const recovering = mode === 'needsReset' || (mode === 'login' && forgot);
   const title = showOwnLink
     ? t('signin.ownLinkTitle')
-    : setup
-      ? t('signin.setupTitle')
-      : t('signin.title');
+    : recovering
+      ? t('signin.resetTitle')
+      : setup
+        ? t('signin.setupTitle')
+        : t('signin.title');
 
   return <div className="stm">
     <div className="signin-shell">
@@ -168,8 +228,8 @@ export function SignInScreen({
             <OwnLinkStage t={t} setup={setup} onStay={() => setLeaving(false)} />
           ) : mode === 'app' ? (
             <p className="mu">{t('signin.appOnly')}</p>
-          ) : mode === 'needsReset' ? (
-            <p className="well">{t('signin.forgotBefore')}<b>STM_RESET_PASSWORD</b>{t('signin.forgotAfter')}</p>
+          ) : recovering ? (
+            <RecoverForm t={t} fail={fail} onSignedIn={onSignedIn} {...(mode === 'login' ? { onBack: () => setForgot(false) } : {})} />
           ) : (
             <form className="stack" onSubmit={(event) => { void submit(event); }}>
               {signedOut ? <Notice title={t('signin.expired')} /> : null}
@@ -199,19 +259,7 @@ export function SignInScreen({
                   {termsParts.after}
                 </p>
               ) : (
-                <>
-                  <Button
-                    tone="text"
-                    full
-                    aria-expanded={forgotOpen}
-                    onClick={() => setForgotOpen((open) => !open)}
-                  >
-                    {t('signin.forgot')}
-                  </Button>
-                  {forgotOpen ? (
-                    <p className="well">{t('signin.forgotBefore')}<b>STM_RESET_PASSWORD</b>{t('signin.forgotAfter')}</p>
-                  ) : null}
-                </>
+                <Button tone="text" full onClick={() => { setError(null); setForgot(true); }}>{t('signin.forgot')}</Button>
               )}
             </form>
           )}
