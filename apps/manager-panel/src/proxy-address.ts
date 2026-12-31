@@ -162,3 +162,11 @@ export function maskProxy(url: string): string {
 export function savedProxy(url: string): string {
   return url.trim() === SHIPPED_EXAMPLE ? '' : url;
 }
+
+/** Leading scheme of a saved proxy URL when it is one of the offered choices. */
+export function proxySchemeOf(url: string): ProxyScheme | null {
+  const match = /^([a-z0-9]+):\/\//iu.exec(url.trim());
+  const kind = match?.[1]?.toLowerCase();
+  if (!kind) return null;
+  return (PROXY_SCHEMES as readonly string[]).includes(kind) ? kind as ProxyScheme : null;
+}
