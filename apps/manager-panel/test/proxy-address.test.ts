@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readProxy } from '../src/proxy-address.js';
+import { proxySchemeOf, readProxy } from '../src/proxy-address.js';
 
 const url = (input: string, scheme?: string): string | null => {
   const reading = readProxy(input, scheme);
@@ -47,4 +47,11 @@ test('what cannot be a proxy says which half is wrong', () => {
   assert.deepEqual(readProxy('1.2.3.4:99999'), { ok: false, problem: 'port' });
   assert.deepEqual(readProxy('not a host!:8080'), { ok: false, problem: 'host' });
   assert.deepEqual(readProxy('user:pass@nowhere'), { ok: false, problem: 'port' });
+});
+
+test('proxySchemeOf reads known offered schemes and ignores unknown ones', () => {
+  assert.equal(proxySchemeOf('http://127.0.0.1:7890'), 'http');
+  assert.equal(proxySchemeOf('SOCKS5://127.0.0.1:1080'), 'socks5');
+  assert.equal(proxySchemeOf('socks5h://127.0.0.1:1080'), null);
+  assert.equal(proxySchemeOf('127.0.0.1:7890'), null);
 });

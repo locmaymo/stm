@@ -154,9 +154,9 @@ test('settings saver visibility only triggers when enabled or reasoned', () => {
   assert.equal(shouldShowSaver({ ...BASE_SAVER, reason: 'inMemory' }), true);
   assert.equal(shouldShowSaver({ ...BASE_SAVER, reason: 'lowDisk' }), true);
 
-  assert.equal(saverReasonKey({ ...BASE_SAVER, source: 'environment' }), 'settingsview.saverFromEnv');
-  assert.equal(saverReasonKey({ ...BASE_SAVER, reason: 'inMemory' }), 'settingsview.saverInMemory');
-  assert.equal(saverReasonKey({ ...BASE_SAVER, reason: 'lowDisk' }), 'settingsview.saverLowDisk');
+  assert.equal(saverReasonKey({ ...BASE_SAVER, source: 'environment' }), 'machineview.saverFromEnv');
+  assert.equal(saverReasonKey({ ...BASE_SAVER, reason: 'inMemory' }), 'machineview.saverInMemory');
+  assert.equal(saverReasonKey({ ...BASE_SAVER, reason: 'lowDisk' }), 'machineview.saverLowDisk');
   assert.equal(saverReasonKey(BASE_SAVER), null);
 });
 
@@ -231,7 +231,7 @@ test('logs tab filtering, source mapping, time formatting, copy output, and scro
   assert.deepEqual(filterLogEntries(entries, 'sillytavern').map((e) => e.id), [2]);
   assert.deepEqual(filterLogEntries(entries, 'stm').map((e) => e.id), [1, 3]);
 
-  assert.match(formatLogTime('2026-12-30T07:05:00.000Z'), /^\d{2}:\d{2}$/u);
+  assert.match(formatLogTime('2026-12-30T07:05:00.000Z'), /^\d{2}:\d{2}:\d{2}$/u);
   assert.equal(formatLogTime('invalid-date'), '');
 
   const copied = formatLogsForCopy(entries, { backup: { failed: 'Sao lưu hỏng' } });

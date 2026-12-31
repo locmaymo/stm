@@ -288,6 +288,7 @@
   gap: 10px;
   flex-wrap: wrap;
 }
+.stm .w-invite-acts > .btn { flex: 1 1 auto; white-space: nowrap; }
 
 /* Sign-in and setup gate: same brand top bar and calm centered card. */
 .stm .signin-shell {

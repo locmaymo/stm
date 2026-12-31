@@ -329,7 +329,7 @@ export function DoneStage({
   readonly onHome: () => void;
 }) {
   const nf = new Intl.NumberFormat(locale === 'vi' ? 'vi-VN' : 'en-GB');
-  const hasCounts = summary !== null && (summary.chats > 0 || summary.characters > 0);
+  const hasCounts = summary !== null && summary.chats > 0;
   const runningBadge = processStatus === 'running' && version
     ? t('welcome.runningVersion', { version })
     : version;

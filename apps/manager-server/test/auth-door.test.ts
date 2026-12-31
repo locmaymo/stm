@@ -755,3 +755,28 @@ test('item 7c & 7d: gateway persists HMAC sessions across restart, slides 30d ex
   const recovered = await loginAs(second.base, '998877', '203.0.113.200');
   assert.equal(recovered.status, 303);
 });
+
+test('the app with no manager password can erase everything; once there is one, it has to be given', async (t) => {
+  const { manager, base } = await createAppServer({ env: { STM_APP_TOKEN: 'secret-app-token-123' } });
+  t.after(() => manager.close());
+  const open = async () => {
+    const answer = await fetch(`${base}/api/v1/auth/app`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: 'secret-app-token-123' }),
+    });
+    assert.equal(answer.status, 200);
+    const { session } = await answer.json() as { session: { csrfToken: string } };
+    return { cookie: sessionCookieFrom(answer)!, 'x-csrf-token': session.csrfToken, 'content-type': 'application/json' };
+  };
+  const reset = (headers: Record<string, string>, password: string) =>
+    fetch(`${base}/api/v1/reset`, { method: 'POST', headers, body: JSON.stringify({ password }) });
+
+  let headers = await open();
+  assert.equal((await fetch(`${base}/api/v1/auth/password`, {
+    method: 'POST', headers, body: JSON.stringify({ password: 'first-password', confirmPassword: 'first-password' }),
+  })).status, 200);
+  assert.equal((await reset(headers, '')).status, 403);
+  assert.equal((await reset(headers, 'first-password')).status, 200);
+
+  headers = await open();
+  assert.equal((await reset(headers, '')).status, 200);
+});

@@ -1760,7 +1760,7 @@ async function handleRequest(options: {
     const session = requireSession(context, sessions);
     if (!session) return;
     if (!requireCsrf(context, session.csrfToken)) return;
-    await handleReset(context, { store, sessions, jobs, supervisor, tunnel, managerTunnel, gateway, runtime, profiles, backups, online, dataSummary, logger, secureCookies });
+    await handleReset(context, { store, sessions, jobs, supervisor, tunnel, managerTunnel, gateway, runtime, profiles, backups, online, dataSummary, logger, secureCookies }, session.fromApp);
     return;
   }
 
@@ -2059,17 +2059,19 @@ async function currentSillyTavernVersion(runtime: RuntimeManager): Promise<strin
   return active?.status === 'ready' ? active.resolvedRef : null;
 }
 
-async function handleReset(context: RequestContext, deps: ResetDeps): Promise<void> {
+async function handleReset(context: RequestContext, deps: ResetDeps, fromApp: boolean): Promise<void> {
   const { request, response } = context;
   const { store, sessions, jobs, supervisor, tunnel, managerTunnel, gateway, runtime, profiles, backups, online, dataSummary, logger, secureCookies } = deps;
   const body = await readJson(request);
   const password = isRecord(body) && typeof body.password === 'string' ? body.password : '';
   const persisted = await store.getPersisted();
-  if (!persisted.adminPasswordHash) {
+  // The app on this device opens the manager without a password, so there may
+  // be none to ask it for.
+  if (!persisted.adminPasswordHash && !fromApp) {
     sendError(response, 409, 'setup_required', 'This manager has not been set up yet');
     return;
   }
-  if (!password || !verifyPassword(password, persisted.adminPasswordHash)) {
+  if (persisted.adminPasswordHash && (!password || !verifyPassword(password, persisted.adminPasswordHash))) {
     sendError(response, 403, 'invalid_password', 'That is not this manager password');
     return;
   }

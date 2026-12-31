@@ -47,6 +47,14 @@
 .stm .set-hold-wrap { display: flex; flex-direction: column; gap: 8px; }
 .stm .set-hold-btn { user-select: none; -webkit-user-select: none; touch-action: none; }
 .stm .set-legal-box { display: flex; flex-direction: column; gap: 10px; font-size: 14px; color: var(--muted-foreground); }
+.stm .set-choice-fit { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.stm .set-choice-fit > .choice { width: 100%; }
+.stm .set-choice-fit > .choice[data-small] button { padding: 0 6px; font-size: 12px; min-width: 0; }
+
+@media (max-width: 420px) {
+  .stm .line2 > .choice[data-small] { max-width: 100%; }
+  .stm .line2 > .choice[data-small] button { padding: 0 7px; font-size: 12px; }
+}
 
 @media (max-width: 380px) {
   .stm .set-port-grid { grid-template-columns: minmax(0, 1fr); }
