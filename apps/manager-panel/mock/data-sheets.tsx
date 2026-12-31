@@ -166,7 +166,7 @@ export function ConnectSheet({ initial, onClose, onBucket }: {
         autoBackup: true,
         copies: nextCopies,
       });
-      bring('Trước khi lấy dữ liệu từ Cloudflare R2');
+      bring('Cloudflare R2');
       say('Đã nối Cloudflare R2 và dùng dữ liệu trong kho');
     } else {
       set({
@@ -335,7 +335,7 @@ export function ImportSheet({ onClose }: { onClose: () => void }) {
         why: 'file',
       };
     set({ copies: [nextCopy, ...copies] });
-    bring(`Trước khi nhập từ ${sourceLabel}`);
+    bring(sourceLabel);
     say(`Đã dùng dữ liệu từ ${sourceLabel}`);
     onClose();
   };
@@ -408,7 +408,7 @@ export function ImportSheet({ onClose }: { onClose: () => void }) {
         <SwitchLine title="3 preset và cài đặt" on={parts.presets} onChange={togglePart('presets')} />
         <SwitchLine title="6 tiện ích" on={parts.extras} onChange={togglePart('extras')} />
         <SwitchLine title="Ảnh nền" on={parts.wallpapers} onChange={togglePart('wallpapers')} />
-        <SwitchLine title="Khoá API" hint="Tắt để giữ các khoá đang dùng trên máy này." on={parts.apiKeys} onChange={togglePart('apiKeys')} />
+        <SwitchLine title="API key" hint="Tắt để giữ các khoá đang dùng trên máy này." on={parts.apiKeys} onChange={togglePart('apiKeys')} />
       </div> : null}
       {mode === 'parts' && !anyPart ? <span className="sm tone-bad center">Hãy bật ít nhất một mục để nhập.</span> : null}
       <Button tone="go" size="big" full disabled={mode === 'parts' && !anyPart} onClick={applyImport}>Dùng dữ liệu này</Button>
@@ -458,7 +458,7 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
         onPress={() => { if (state !== 'packing') { setScope('all'); setState('idle'); } }}
       />
       <Line
-        title="Không kèm khoá API"
+        title="Không kèm API key"
         hint="Chọn mục này khi gửi tệp cho người khác."
         end={scope === 'no-keys' ? <Check size={18} className="tone-go" aria-hidden="true" /> : <span className="data-check-empty" aria-hidden="true" />}
         onPress={() => { if (state !== 'packing') { setScope('no-keys'); setState('idle'); } }}
@@ -556,7 +556,7 @@ export function CopySheet({ copyId, onClose }: { copyId: string; onClose: () => 
           why: 'before',
         };
         set({ copies: [beforeCopy, ...copies] });
-        bring(`Trước khi dùng lại bản ${label}`);
+        bring(`bản ${label}`);
         say(`Đã chuyển sang bản ${label}`);
         onClose();
       },

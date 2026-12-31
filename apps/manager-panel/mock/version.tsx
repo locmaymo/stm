@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Download, Moon, RotateCcw } from 'lucide-react';
+import { CircleArrowUp, Moon, RotateCcw } from 'lucide-react';
 import { Button, Hint, Sheet, useTalk } from '../src/app/kit.js';
 import { Badge, Choice, Done, Group, Line, SwitchLine, t } from './ui.js';
 import { useWorld } from './world.js';
@@ -21,14 +21,14 @@ const STABLE_RELEASES: readonly ReleaseInfo[] = [
 ];
 
 const TESTING_RELEASES: readonly ReleaseInfo[] = [
-  { version: '1.20.3-beta.1', date: 'Thử nghiệm mới nhất', channel: 'testing' },
+  { version: '1.20.3-beta.1', date: 'Staging mới nhất', channel: 'testing' },
   ...STABLE_RELEASES,
 ];
 
 const NEW_HIGHLIGHTS: readonly string[] = [
   'Mở danh sách nhân vật nhanh hơn trên điện thoại',
   'Sửa lỗi ngắt giữa chừng khi AI trả lời dài',
-  'Tương thích tốt hơn với các tiện ích mới',
+  'Tương thích tốt hơn với các extension mới',
 ];
 
 const BETA_HIGHLIGHTS: readonly string[] = [
@@ -74,11 +74,11 @@ export function VersionSheet({ onClose }: { onClose: () => void }) {
 
     {hasUpdate ? <section className="card set-ver-card" aria-label={`Bản mới ${featured}`}>
       <div className="line">
-        <Badge icon={Download} tint="blue" />
+        <Badge icon={CircleArrowUp} tint="blue" />
         <div className="grow">
           <div className="set-inline-tag">
             <b>{featured}</b>
-            <span className="tag tag-go">{channel === 'testing' ? 'Thử nghiệm' : 'Bản mới'}</span>
+            <span className="tag tag-go">{channel === 'testing' ? 'Staging' : 'Bản mới'}</span>
           </div>
         </div>
       </div>
@@ -96,7 +96,7 @@ export function VersionSheet({ onClose }: { onClose: () => void }) {
         return <Line
           key={item.version}
           title={item.version}
-          {...(item.channel === 'testing' ? { note: 'Thử nghiệm' } : {})}
+          {...(item.channel === 'testing' ? { value: 'Staging' } : {})}
           end={current
             ? <Done>Đang dùng</Done>
             : <Button size="small" disabled={busy} onClick={() => switchVersion(item.version, `Đang chuyển sang ${item.version}`)}>Dùng bản này</Button>}
@@ -108,7 +108,7 @@ export function VersionSheet({ onClose }: { onClose: () => void }) {
       <div>
         <div className="row line2">
           <span className="line2-words"><span className="line2-title">Nhánh cập nhật</span></span>
-          <Hint text="Bản thử nghiệm có tính năng sớm hơn nhưng dễ lỗi hơn." t={t} />
+          <Hint text="Staging có tính năng mới sớm hơn nhưng dễ lỗi hơn Release." t={t} />
           <span className="grow" />
         </div>
         <div className="set-choice-row">
@@ -116,13 +116,13 @@ export function VersionSheet({ onClose }: { onClose: () => void }) {
             label="Nhánh cập nhật"
             value={channel}
             options={[
-              { id: 'stable', label: 'Bản ổn định' },
-              { id: 'testing', label: 'Bản thử nghiệm' },
+              { id: 'stable', label: 'Release' },
+              { id: 'testing', label: 'Staging' },
             ]}
             onPick={(next) => {
               savedChannel = next;
               setChannel(next);
-              say(next === 'stable' ? 'Đã chọn bản ổn định' : 'Đã chọn bản thử nghiệm');
+              say(next === 'stable' ? 'Đã chọn Release' : 'Đã chọn Staging');
             }}
           />
         </div>

@@ -1,10 +1,10 @@
 import { useState, type ReactNode } from 'react';
 import { Trash2 } from 'lucide-react';
-import { Button, Page, Switch, useTalk } from '../src/app/kit.js';
+import { Button, Switch, useTalk } from '../src/app/kit.js';
 import seraphina from './assets/seraphina.webp';
 import './extras.css';
 import { Logo, type BrandId } from './brands.js';
-import { Choice, Group, Line, Meter, t } from './ui.js';
+import { Page, Choice, Group, Line, Meter } from './ui.js';
 import { useWorld, type ExtraId } from './world.js';
 
 interface ExtraItem {
@@ -156,7 +156,7 @@ export function Extras() {
     return null;
   };
 
-  return <Page t={t} title="Tiện ích">
+  return <Page title="Tiện ích">
 
     <div className="extra-grid">
       {ACTIVE_EXTRAS.map((item) => {
@@ -362,11 +362,9 @@ export function Stats() {
     });
   };
 
-  return <Page t={t} title="Thống kê" back={() => go('extras')}>
+  return <Page title="Thống kê" back={() => go('extras')}>
     <Choice label="Khoảng thời gian" value={range} options={RANGES} onPick={switchRange} />
 
-    <div className="cols cols-even">
-      <div className="col">
         <div className="stat-kpis" aria-label="Tổng quan">
           <div className="card stat-kpi">
             <span className="stat-num nums">{cleared ? 0 : raw.replies}</span>
@@ -435,9 +433,8 @@ export function Stats() {
             </div>
           </div>
         </section>
-      </div>
 
-      <div className="col">
+    <div className="even">
         <Group title="Theo model">
           {models.length === 0 ? (
             <p className="sm mu center" style={{ padding: '20px 16px' }}>Chưa có số liệu nào</p>
@@ -465,7 +462,6 @@ export function Stats() {
             </div>
           ))}
         </Group>
-      </div>
     </div>
 
     <Group>

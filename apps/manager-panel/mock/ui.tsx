@@ -2,14 +2,12 @@
  * What the new screens need beyond kit.tsx. Everything visual lives here or in
  * mock.css; a screen only composes.
  */
-import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { Check, ChevronRight, Database, MoreHorizontal, Smartphone, type LucideProps } from 'lucide-react';
 import { translator } from '../src/i18n.js';
-import { Hint, Switch } from '../src/app/kit.js';
-import seraphina from './assets/seraphina.webp';
-import tavern from './assets/tavern.webp';
+import { Hint, Icon, Switch } from '../src/app/kit.js';
 import { Logo, type BrandId } from './brands.js';
-import { STORES, useWorld, type RunState, type StoreKind } from './world.js';
+import { STORES, TAB_NAMES, useWorld, type StoreKind } from './world.js';
 
 export const t = translator('vi');
 export type Glyph = ComponentType<LucideProps>;
@@ -17,7 +15,7 @@ export type Mark = Glyph | BrandId;
 export type Tint = 'blue' | 'green' | 'amber' | 'red';
 
 /** How large each maker's mark sits in the square; one that is a square itself fills it. */
-const FIT: Partial<Record<BrandId, number>> = { tailscale: 40, stm: 38, sillytavern: 34, termux: 36, cloudflare: 28 };
+const FIT: Partial<Record<BrandId, number>> = { tailscale: 40, stm: 38, sillytavern: 34, termux: 40, cloudflare: 28 };
 
 /**
  * The square at the start of a row; one per row, never two. A brand keeps its
@@ -58,17 +56,70 @@ export function SwitchLine({ on, onChange, disabled, ...line }: { icon?: Mark; t
   return <Line {...line} end={<Switch label={line.title} on={on} onChange={onChange} {...(disabled ? { disabled } : {})} />} />;
 }
 
-/** Rows under one plain heading. */
-export function Group({ title, hint, end, children }: { title?: string; hint?: string; end?: ReactNode; children: ReactNode }) {
-  return <section className="group">
+/**
+ * A page and the way back out of it. Opened from somewhere, it says from where:
+ * the place before it is a crumb you can press.
+ */
+export function Page({ title, back, lead, end, children }: { title: string; back?: () => void; lead?: ReactNode; end?: ReactNode; children: ReactNode }) {
+  const { place } = useWorld();
+  return <div className="page" key={title}>
+    <div className="line crumbs-line">
+      {back ? <nav className="crumbs" aria-label="Vị trí">
+        <button type="button" className="crumb" onClick={back}><Icon name="back" size={20} />{TAB_NAMES[place.tab]}</button>
+        <ChevronRight className="mu" size={18} aria-hidden="true" />
+      </nav> : lead}
+      <h1 className="grow">{title}</h1>
+      {end}
+    </div>
+    {children}
+  </div>;
+}
+
+/** A square to press: what it is, and what it is set to now. */
+export function Tile({ icon, tint, title, value, onPress }: { icon: Mark; tint?: Tint; title: string; value?: ReactNode; onPress: () => void }) {
+  return <button type="button" className="card tile" onClick={onPress}>
+    <Badge icon={icon} {...(tint ? { tint } : {})} />
+    <span className="tile-words"><b>{title}</b>{value ? <span className="sm mu">{value}</span> : null}</span>
+  </button>;
+}
+
+/** Puts one moving mark behind whichever child matches; it slides, not jumps. */
+export function useSlide<E extends HTMLElement>(selector: string, at: unknown) {
+  const box = useRef<E | null>(null);
+  useLayoutEffect(() => {
+    const host = box.current;
+    if (!host) return undefined;
+    const fit = (): void => {
+      const on = host.querySelector<HTMLElement>(selector);
+      host.style.setProperty('--slide-on', on ? '1' : '0');
+      if (!on) return;
+      host.style.setProperty('--slide-x', `${on.offsetLeft}px`);
+      host.style.setProperty('--slide-y', `${on.offsetTop}px`);
+      host.style.setProperty('--slide-w', `${on.offsetWidth}px`);
+      host.style.setProperty('--slide-h', `${on.offsetHeight}px`);
+    };
+    fit();
+    // It is simply there at first; only a change makes it slide.
+    const timer = window.setTimeout(() => { host.dataset.ready = 'true'; }, 60);
+    const watch = new ResizeObserver(fit);
+    watch.observe(host);
+    return () => { window.clearTimeout(timer); watch.disconnect(); };
+  }, [selector, at]);
+  return box;
+}
+
+/** Rows under one plain heading. `span` takes the whole width; `two` also pairs its rows there. */
+export function Group({ title, hint, end, span, two, children }: { title?: string; hint?: string; end?: ReactNode; span?: boolean; two?: boolean; children: ReactNode }) {
+  return <section className="group" data-span={span || two || undefined} data-two={two || undefined}>
     {title ? <div className="line group-head"><h2>{title}</h2>{hint ? <Hint text={hint} t={t} /> : null}<span className="grow" />{end}</div> : null}
     <div className="card rows">{children}</div>
   </section>;
 }
 
-export function Choice<T extends string>({ label, value, options, onPick }: { label: string; value: T; options: readonly { readonly id: T; readonly label: string }[]; onPick: (id: T) => void }) {
-  return <div className="choice" role="radiogroup" aria-label={label}>{options.map((option) => (
-    <button key={option.id} type="button" role="radio" aria-checked={option.id === value} onClick={() => onPick(option.id)}>{option.label}</button>
+export function Choice<T extends string>({ label, value, options, onPick, small }: { label: string; value: T; options: readonly { readonly id: T; readonly label: string; readonly icon?: Glyph }[]; onPick: (id: T) => void; small?: boolean }) {
+  const box = useSlide<HTMLDivElement>('[aria-checked=true]', value);
+  return <div className="choice slide" data-small={small || undefined} role="radiogroup" aria-label={label} ref={box}>{options.map(({ icon: Icon, ...option }) => (
+    <button key={option.id} type="button" role="radio" aria-checked={option.id === value} {...(Icon ? { 'aria-label': option.label, title: option.label } : {})} onClick={() => onPick(option.id)}>{Icon ? <Icon size={18} aria-hidden="true" /> : option.label}</button>
   ))}</div>;
 }
 
@@ -119,20 +170,4 @@ export function Done({ children }: { children: ReactNode }) {
   return <span className="done tone-ok"><Check size={16} aria-hidden="true" />{children}</span>;
 }
 
-/**
- * SillyTavern as it looks now: its own wallpaper and the last chat. The lamps
- * are lit while it runs and go out when it stops.
- */
-export function TavernPicture({ run, tall }: { run: RunState; tall?: boolean }) {
-  return <span className="tavern" data-run={run} data-tall={tall || undefined} aria-hidden="true">
-    <img className="tavern-wall" src={tavern} alt="" />
-    <span className="tavern-chat">
-      <span className="tavern-bar">{Array.from({ length: 8 }, (_, index) => <i key={index} />)}</span>
-      <span className="tavern-line"><img src={seraphina} alt="" /><span><b>Seraphina</b><em>Cô khẽ đặt tay lên trán bạn.</em> “Bạn tỉnh rồi. Mình đã lo lắm đấy.”</span></span>
-      <span className="tavern-line tavern-me"><span><b>Bạn</b>Đây là đâu vậy?</span></span>
-      <span className="tavern-line"><img src={seraphina} alt="" /><span><b>Seraphina</b>“Khu rừng của mình. Ở đây bạn an toàn.”</span></span>
-      <span className="tavern-input" />
-    </span>
-    <span className="tavern-glow" />
-  </span>;
-}
+export { TavernPicture } from './tavern.js';

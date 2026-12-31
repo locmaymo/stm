@@ -43,7 +43,7 @@ export interface World {
   readonly autoBackup: boolean;
   readonly backingUp: boolean;
   readonly copies: readonly Copy[];
-  /** What an import or a restore replaced; there is an Undo while this is set. */
+  /** Where the data in use was just brought in from; the earlier data can be put back while this is set. */
   readonly undo: string | null;
   readonly wifi: boolean;
   readonly tailscale: boolean;
@@ -134,7 +134,10 @@ export function WorldHost({ children }: { children: ReactNode }) {
         }), 0);
         return { ...now, progress: 0, run: fresh ? 'installing' : now.run };
       }),
-      bring: (label) => { set({ run: 'starting', undo: label }); later(1500, () => set({ run: 'running' })); },
+      bring: (label) => {
+        set({ run: 'starting', undo: label });
+        later(1500, () => set({ run: 'running' }));
+      },
       setExtra: (id, on) => setWorld((now) => ({ ...now, extras: { ...now.extras, [id]: on } })),
       go: (tab, page = null) => { setPlace({ tab, page, tavern: false, welcome: false }); window.scrollTo({ top: 0 }); },
       openTavern: () => setPlace((now) => ({ ...now, tavern: true })),
@@ -145,6 +148,8 @@ export function WorldHost({ children }: { children: ReactNode }) {
   const value = useMemo(() => ({ ...world, ...actions, place }), [world, actions, place]);
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }
+
+export const TAB_NAMES: Readonly<Record<Tab, string>> = { home: 'Trang chủ', data: 'Dữ liệu', extras: 'Tiện ích', settings: 'Cài đặt' };
 
 export const STORES: Readonly<Record<StoreKind, { readonly name: string; readonly free: string }>> = {
   drive: { name: 'Google Drive', free: 'Miễn phí 15 GB' },

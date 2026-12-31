@@ -17,7 +17,7 @@ import openai from './brands/openai.svg';
 import safari from './brands/safari.svg';
 import sillytavern from './brands/sillytavern.webp';
 import tailscale from './brands/tailscale.svg';
-import termux from './brands/termux.svg';
+import termux from './brands/termux.png';
 import windows from './brands/windows.svg';
 
 const FILES = { android, apple, chrome, claude, cloudflare, deepseek, drive, gemini, github, google, openai, safari, sillytavern, stm: './brand-mark.png', tailscale, termux, windows } as const;

@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Check, Copy, Link2, RefreshCw, Wifi } from 'lucide-react';
-import { AddressLine, Bar, Button, Field, Hint, Page, Sheet, Switch, useTalk, copyText } from '../src/app/kit.js';
+import { AddressLine, Bar, Button, Field, Hint, Sheet, Switch, useTalk, copyText } from '../src/app/kit.js';
 import { QrCode } from '../src/qr-code.js';
-import { Badge, Group, Line, SwitchLine, t } from './ui.js';
+import { Page, Badge, Group, Line, SwitchLine, t } from './ui.js';
 import { STORES, useWorld } from './world.js';
 import './settings.css';
 
@@ -11,7 +11,8 @@ const TAILSCALE_URL = 'http://100.64.12.5:8001';
 const TEMP_PUBLIC_URL = 'https://chat-nhanh.stm.example.com';
 
 const MY_DEVICES = [
-  { id: 'd1', name: 'Laptop ở nhà', kind: 'laptop' as const, seen: '12 phút trước' },
+  { id: 'd0', name: 'Máy này', kind: 'laptop' as const, seen: 'Đang dùng' },
+  { id: 'd1', name: 'Laptop', kind: 'laptop' as const, seen: '12 phút trước' },
   { id: 'd2', name: 'Điện thoại', kind: 'phone' as const, seen: '3 giờ trước' },
 ];
 
@@ -72,17 +73,17 @@ function FixedDomainSheet({ initial, onClose, onSave }: { initial: string; onClo
     event.preventDefault();
     const cleaned = draft.trim().replace(/^https?:\/\//iu, '').replace(/\/.*$/u, '');
     if (cleaned !== '' && !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/iu.test(cleaned)) {
-      setError('Hãy nhập tên miền hợp lệ, ví dụ stm.example.com.');
+      setError('Hãy nhập domain hợp lệ, ví dụ stm.example.com.');
       return;
     }
     onSave(cleaned);
   };
 
-  return <Sheet t={t} title="Tên miền riêng" onClose={onClose}>
-    <p className="mu">Nếu bạn có tên miền riêng, nhập vào đây để link không đổi mỗi lần bật lại.</p>
+  return <Sheet t={t} title="Domain riêng" onClose={onClose}>
+    <p className="mu">Nhập domain của bạn để link không đổi mỗi lần bật lại.</p>
     <form className="stack" onSubmit={submit}>
       <Field
-        label="Tên miền của bạn"
+        label="Domain của bạn"
         type="text"
         inputMode="url"
         autoComplete="off"
@@ -92,7 +93,7 @@ function FixedDomainSheet({ initial, onClose, onSave }: { initial: string; onClo
         error={error}
         onChange={(event) => { setDraft(event.target.value); setError(null); }}
       />
-      <Button type="submit" tone="go" full>Lưu tên miền</Button>
+      <Button type="submit" tone="go" full>Lưu domain</Button>
       {initial ? <Button tone="text" full onClick={() => onSave('')}>Dùng lại link tự động</Button> : null}
     </form>
   </Sheet>;
@@ -174,8 +175,8 @@ export function Connect() {
   const publicUrl = domain ? `https://${domain}` : TEMP_PUBLIC_URL;
   const storeName = store ? STORES[store].name : null;
 
-  return <Page t={t} title="Dùng trên máy khác" back={() => go('home')}>
-    <div className="cols cols-even">
+  return <Page title="Dùng trên máy khác" back={() => go('home')}>
+    <div className="cols cols-even cols-fill">
       <div className="col">
         <section className="card" aria-label="Mở trên điện thoại cùng Wi-Fi">
           {wifi ? <div className="set-qr-card">
@@ -214,7 +215,7 @@ export function Connect() {
       </div>
 
       <div className="col">
-        <Group title="Ở ngoài nhà">
+        <Group title="Dùng online">
           <div>
             <div className="row line2">
               <Badge icon="tailscale" />
@@ -256,11 +257,11 @@ export function Connect() {
                 <div className="line">
                   <Link2 size={18} className="mu" aria-hidden="true" />
                   <span className="grow">
-                    <b>Tên miền riêng</b>
+                    <b>Domain riêng</b>
                     {domain ? <><br /><span className="sm mu">{domain}</span></> : null}
                   </span>
-                  <Hint text="Dành cho bạn đã có tên miền riêng." t={t} />
-                  <Button size="small" onClick={() => setDomainSheetOpen(true)}>{domain ? 'Sửa' : 'Đặt tên miền'}</Button>
+                  <Hint text="Dành cho bạn đã có domain riêng." t={t} />
+                  <Button size="small" onClick={() => setDomainSheetOpen(true)}>{domain ? 'Sửa' : 'Đặt domain'}</Button>
                 </div>
               </div>
             </> : null}

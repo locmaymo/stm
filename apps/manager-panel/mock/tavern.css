@@ -1,0 +1,79 @@
+/* SillyTavern's first page. Numbers are read off a running 1.20.1; 1em = 15px. */
+.stm .tv { position: absolute; inset: 0; overflow: hidden; font-size: 15px; line-height: 1.36; color: rgb(220 220 210); background: #171717; text-align: left; }
+.stm .tv-wall { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.stm .tv-sheld { position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; margin: 0 auto; background: rgb(23 23 23); }
+.stm .tv-fa { display: inline-block; height: 1em; flex: none; vertical-align: -.125em; }
+.stm .tv-top { position: relative; z-index: 1; display: flex; justify-content: space-between; align-items: center; height: 2.34em; padding: 0 1.2em; box-shadow: 0 .13em 1.33em rgb(0 0 0 / .7); flex: none; }
+.stm .tv-top > .tv-fa { font-size: 2em; opacity: .3; }
+.stm .tv-chat { flex: 1; min-height: 0; overflow: auto; scrollbar-width: none; }
+.stm .tv-welcome { padding: .67em; display: flex; flex-direction: column; gap: .33em; }
+.stm .tv-title { display: flex; align-items: center; gap: .67em; min-height: 2em; }
+.stm .tv-title img { width: 2em; height: 2em; }
+.stm .tv-title > span { flex: 1; min-width: 0; font-weight: 600; }
+.stm .tv-title > span > .tv-t { font-size: 1.3em; }
+.stm .tv-title > .tv-fa { font-size: 1.25em; opacity: .3; margin: 0 .3em; }
+.stm .tv-head { display: flex; align-items: center; justify-content: space-between; gap: .4em; min-height: 2.4em; }
+.stm .tv-head > b { font-weight: 600; font-size: 1.15em; white-space: nowrap; }
+.stm .tv-head > span { display: flex; align-items: center; gap: .36em; }
+.stm .tv-head i { height: 1.3em; border-left: 1px solid rgb(0 0 0 / .5); margin: 0 .3em; }
+.stm .tv-chip { display: inline-flex; align-items: center; gap: .34em; min-height: 1.74em; padding: .2em .33em; border: 1px solid rgb(0 0 0 / .5); border-radius: .33em; background: rgb(23 23 23); white-space: nowrap; }
+.stm .tv-chip-words > .tv-t { font-size: .9em; }
+.stm .tv-chip[data-dim] > .tv-fa { color: rgb(145 145 145); }
+.stm .tv-recent { display: flex; align-items: center; gap: .67em; width: 100%; padding: .33em .67em; border: 1px solid rgb(0 0 0 / .5); border-radius: .67em; text-align: left; }
+.stm button.tv-recent:hover { background: rgb(60 60 60 / .3); }
+.stm .tv-avatar { width: 3.33em; height: 3.33em; flex: none; border-radius: 50%; object-fit: cover; border: 1px solid rgb(0 0 0 / .5); box-shadow: 0 0 .33em rgb(0 0 0 / .5); }
+.stm .tv-info { flex: 1; min-width: 0; display: block; }
+.stm .tv-info-top { display: flex; align-items: center; gap: .33em; }
+.stm .tv-cut { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stm .tv small { font-size: .7em; opacity: .7; white-space: nowrap; }
+.stm .tv-info small { font-size: .83em; }
+.stm .tv-mini { display: flex; gap: .33em; font-size: .8em; }
+.stm .tv-info-text { display: flex; justify-content: space-between; gap: .4em; font-size: .85em; line-height: 1.4; }
+.stm .tv-two { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.stm .tv-mes { display: flex; padding: .67em .67em 0; }
+.stm .tv-block { flex: 1; min-width: 0; padding-left: .67em; }
+.stm .tv-name { display: flex; align-items: baseline; gap: .33em; }
+.stm .tv-tools { margin-left: auto; display: flex; gap: .9em; opacity: .3; padding-right: .3em; }
+.stm .tv-text { padding: .33em 2em .33em 0; line-height: 1.533; font-weight: 500; }
+.stm .tv-text p { margin: 0; }
+.stm .tv-text hr { height: 1px; margin: .67em 0 .4em; border: 0; background: linear-gradient(to right, transparent, rgb(220 220 210 / .4), transparent); }
+.stm .tv em { color: rgb(145 145 145); }
+.stm .tv q { color: rgb(225 138 36); quotes: none; }
+.stm .tv-more { display: flex; flex-wrap: wrap; justify-content: center; gap: .67em .24em; padding: .67em .33em; }
+.stm .tv-swipe { display: flex; justify-content: space-between; padding: 0 1.4em; opacity: .4; font-size: 1.1em; }
+.stm .tv-swipe span { display: flex; flex-direction: column; align-items: center; }
+.stm .tv-form { display: flex; align-items: center; gap: .3em; height: 2.6em; padding: 0 .3em; flex: none; border: 1px solid rgb(0 0 0 / .5); border-radius: 0 0 .67em .67em; }
+.stm .tv-form > .tv-fa { font-size: 1.8em; opacity: .7; }
+.stm .tv-form > span { flex: 1; text-align: center; opacity: .5; }
+@media (max-width: 1000px) {
+  .stm .tv:not([data-small]) .tv-head .tv-chip:not(:last-child) .tv-chip-words { display: none; }
+}
+@media (min-width: 1001px) { .stm .tv:not([data-small]) .tv-sheld { width: 50vw; } }
+
+/* Small: the desktop page as a whole, scaled by its own width. */
+.stm .tavern { position: relative; display: block; aspect-ratio: 16 / 10; overflow: hidden; background: #0d0d0d; container-type: inline-size; }
+.stm .tv[data-small] { font-size: calc(100cqw * 15 / 1280); user-select: none; }
+.stm .tv[data-small] .tv-sheld { width: 50%; }
+.stm .tv[data-small] .tv-chat { overflow: hidden; }
+/* Bars sit exactly where the words are, line by line. */
+.stm .tv[data-small] .tv-t { color: transparent; -webkit-box-decoration-break: clone; box-decoration-break: clone; background: linear-gradient(var(--bar, rgb(220 220 210 / .42)) 0 0) 0 55% / 100% .56em no-repeat; }
+.stm .tv[data-small] .tv-t b { color: transparent; }
+.stm .tv[data-small] q { --bar: rgb(225 138 36 / .75); }
+.stm .tv[data-small] .tv-info-text, .stm .tv[data-small] .tv-text { --bar: rgb(220 220 210 / .3); }
+.stm .tv[data-small] .tv-two { text-overflow: clip; }
+
+.stm .tavern .tv { transition: filter .9s; }
+.stm .tavern:is([data-run=stopped], [data-run=stopping]) .tv { filter: brightness(.32) saturate(.4); }
+.stm .tavern:is([data-run=missing], [data-run=installing]) .tv { filter: brightness(.34) saturate(.45); }
+.stm .tavern:is([data-run=missing], [data-run=installing]) .tv-sheld { opacity: 0; }
+.stm .tavern .tv-sheld { transition: opacity .6s; }
+.stm .tavern[data-run=starting] .tv { animation: stm-lamps 1.5s ease-out both; }
+.stm .tavern[data-run=starting] .tv-t { animation: tv-wait 1s ease-in-out infinite alternate; }
+@keyframes tv-wait { from { opacity: .35; } to { opacity: 1; } }
+@keyframes stm-lamps { 0%, 14% { filter: brightness(.32) saturate(.45); } 20% { filter: brightness(.8); } 27% { filter: brightness(.42); } 48% { filter: brightness(.85); } 56% { filter: brightness(.62); } 100% { filter: none; } }
+@media (max-width: 600px) {
+  /* A phone's card is narrow: show the middle of the page, a little larger. */
+  .stm .tavern { aspect-ratio: 4 / 3; }
+  .stm .tv[data-small] { font-size: calc(100cqw * 15 / 860); }
+  .stm .tv[data-small] .tv-sheld { width: 74.5%; }
+}

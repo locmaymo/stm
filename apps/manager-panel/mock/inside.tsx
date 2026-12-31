@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
-import { ArrowLeft, Cloud, Languages, LifeBuoy, LogOut, Maximize2, Palette, Pencil, Power, RefreshCw, ScrollText, Search, Zap } from 'lucide-react';
+import { ArrowLeft, Languages, LayoutGrid, LifeBuoy, LogOut, Maximize2, Palette, Pencil, Power, RefreshCw, ScrollText } from 'lucide-react';
 import { Bar, Button, Field, Icon, Mark as StmMark, useTalk } from '../src/app/kit.js';
-import seraphina from './assets/seraphina.webp';
-import tavern from './assets/tavern.webp';
 import { LogLines } from './logs.js';
 import { Logo } from './brands.js';
-import { Line, storeMark, SwitchLine, type Glyph, type Mark } from './ui.js';
+import { TavernPage } from './tavern.js';
+import { Line, storeMark, SwitchLine, useSlide, type Glyph, type Mark } from './ui.js';
 import { useWorld } from './world.js';
 
 const SIZE = 48;
@@ -120,7 +119,7 @@ function QuickTab({ onReload }: { onReload: () => void }) {
     { icon: RefreshCw, label: 'Tải lại', run: onReload },
     { icon: Maximize2, label: 'Toàn màn hình', run: full },
     { icon: Power, label: 'Chạy lại', run: () => { say('Đang chạy lại SillyTavern'); onReload(); } },
-    { icon: LifeBuoy, label: 'Mở không tiện ích', run: () => { say('Đã mở lại, tạm tắt mọi tiện ích của SillyTavern'); onReload(); } },
+    { icon: LifeBuoy, label: 'Tắt extension', run: () => { say('Đã mở lại, tạm tắt mọi extension'); onReload(); } },
   ];
   return <>
     <div className="quick">{acts.map(({ icon: Glyph, label, run, disabled }) => <button key={label} type="button" disabled={disabled} onClick={run}>{typeof Glyph === 'string' ? <Logo id={Glyph} size={26} /> : <Glyph size={24} aria-hidden="true" />}{label}</button>)}</div>
@@ -140,12 +139,13 @@ function SoonTab({ text }: { text: string }) {
 function Deck({ onClose, onReload }: { onClose: () => void; onReload: () => void }) {
   const { extras } = useWorld();
   const tabs: readonly { id: string; label: string; icon: Glyph }[] = [
-    { id: 'quick', label: 'Nhanh', icon: Zap },
+    { id: 'quick', label: 'Nhanh', icon: LayoutGrid },
     ...(extras.prompts ? [{ id: 'prompts', label: 'Dịch prompt', icon: Languages }] : []),
     { id: 'theme', label: 'Giao diện', icon: Palette },
-    { id: 'logs', label: 'Nhật ký', icon: ScrollText },
+    { id: 'logs', label: 'Logs', icon: ScrollText },
   ];
   const [tab, setTab] = useState('quick');
+  const bar = useSlide<HTMLDivElement>('[aria-selected=true]', tab);
   useEffect(() => {
     const key = (event: KeyboardEvent): void => { if (event.key === 'Escape') onClose(); };
     document.addEventListener('keydown', key);
@@ -153,8 +153,8 @@ function Deck({ onClose, onReload }: { onClose: () => void; onReload: () => void
   }, [onClose]);
   return <aside className="deck" role="dialog" aria-label="Bảng điều khiển STM">
     <div className="deck-head"><StmMark size={30} /><b className="grow" style={{ fontSize: 17 }}>STM</b><button type="button" className="btn-icon" aria-label="Đóng" onClick={onClose}><Icon name="close" /></button></div>
-    <div className="deck-tabs" role="tablist">{tabs.map(({ id, label, icon: Glyph }) => <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}><Glyph size={21} aria-hidden="true" />{label}</button>)}</div>
-    <div className="deck-body">
+    <div className="deck-tabs slide" role="tablist" ref={bar}>{tabs.map(({ id, label, icon: Glyph }) => <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}><Glyph size={21} aria-hidden="true" />{label}</button>)}</div>
+    <div className="deck-body" key={tab}>
       {tab === 'quick' ? <QuickTab onReload={onReload} /> : null}
       {tab === 'prompts' ? <PromptsTab /> : null}
       {tab === 'theme' ? <SoonTab text="Đổi màu, phông chữ, ảnh nền và bố cục khung chat ngay tại đây." /> : null}
@@ -165,20 +165,11 @@ function Deck({ onClose, onReload }: { onClose: () => void; onReload: () => void
 
 /** SillyTavern, full screen, with nothing of STM on it but the mark. */
 export function Inside() {
-  const { extras, closeTavern } = useWorld();
+  const { extras, closeTavern, version } = useWorld();
   const [open, setOpen] = useState(false);
   const [round, setRound] = useState(0);
   return <div className="inside">
-    <img src={tavern} alt="" />
-    <div className="inside-chat" key={round}>
-      <div className="inside-bar" aria-hidden="true"><Zap size={20} /><Palette size={20} /><Search size={20} /><Languages size={20} /><Cloud size={20} /></div>
-      <div className="inside-talk" onPointerDown={() => setOpen(false)}>
-        <div><img src={seraphina} alt="" /><p><b>Seraphina</b><br /><i>Cô khẽ đặt tay lên trán bạn, hơi ấm lan ra như nắng sớm.</i> <q>Bạn tỉnh rồi. Mình đã lo lắm đấy, lúc tìm thấy bạn thì bạn đã ngất đi.</q></p></div>
-        <div style={{ paddingLeft: 58 }}><p><b>Bạn</b><br />Đây là đâu vậy?</p></div>
-        <div><img src={seraphina} alt="" /><p><b>Seraphina</b><br /><q>Khu rừng của mình. Ở đây bạn an toàn.</q> <i>Cô mỉm cười, đẩy về phía bạn một tách trà còn bốc khói.</i></p></div>
-      </div>
-      <div className="inside-send">Nhập tin nhắn...</div>
-    </div>
+    <div onPointerDown={() => setOpen(false)}><TavernPage key={round} version={version} /></div>
     {extras.button ? <Fab open={open} onTap={() => setOpen((now) => !now)} /> : <div style={{ position: 'fixed', top: 60, left: 12, zIndex: 18 }}><Button size="small" onClick={closeTavern}><ArrowLeft size={17} aria-hidden="true" />Về STM</Button></div>}
     {open ? <Deck onClose={() => setOpen(false)} onReload={() => { setOpen(false); setRound((now) => now + 1); }} /> : null}
   </div>;

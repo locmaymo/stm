@@ -13,6 +13,16 @@ declare module '*.svg' {
   export default url;
 }
 
+declare module '*.png' {
+  const url: string;
+  export default url;
+}
+
+declare module '*.jpg' {
+  const url: string;
+  export default url;
+}
+
 /** An image the build copies into the bundle; importing it gives its address. */
 declare module '*.webp' {
   const url: string;

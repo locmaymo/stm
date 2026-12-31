@@ -668,8 +668,17 @@
 
 @media (min-width: 860px) {
   .stm .extra-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
     gap: 16px;
+  }
+
+  /* Two wide, then three: no row is left with a hole in it. */
+  .stm .extra-card {
+    grid-column: span 3;
+  }
+
+  .stm .extra-card:nth-child(n + 3) {
+    grid-column: span 2;
   }
 
   .stm .stat-kpi {
@@ -699,8 +708,6 @@
 @media (min-width: 860px) {
   .stm .log-advice { flex-direction: row; align-items: center; }
   .stm .log-advice > .line { flex: 1; }
-  /* An odd one at the end lies down across both columns. */
-  .stm .extra-card:last-child:nth-child(odd) { grid-column: 1 / -1; }
 }
 @media (max-width: 859px) {
   .stm .log-page .log-box { max-height: 70dvh; }

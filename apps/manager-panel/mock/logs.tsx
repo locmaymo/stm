@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Copy, Download } from 'lucide-react';
-import { Button, copyText, Field, Notice, Page, useTalk } from '../src/app/kit.js';
+import { Button, copyText, Field, Notice, useTalk } from '../src/app/kit.js';
 import './extras.css';
 import { Logo } from './brands.js';
-import { Badge, Choice, t } from './ui.js';
+import { Page, Badge, Choice, t } from './ui.js';
 import { useWorld } from './world.js';
 
 type LogSource = 'sillytavern' | 'stm';
@@ -88,7 +88,7 @@ function explainError(entries: readonly MockLog[]): LogAdvice | null {
     const text = entry.text.toLowerCase();
     if (text.includes('401') || text.includes('api-key') || text.includes('unauthorized')) {
       return {
-        title: 'Khoá API của bạn bị từ chối',
+        title: 'API key của bạn bị từ chối',
         note: 'Vào phần kết nối API trong SillyTavern để nhập lại khoá đúng.',
       };
     }
@@ -100,7 +100,7 @@ function explainError(entries: readonly MockLog[]): LogAdvice | null {
     }
     if (text.includes('econnrefused') || text.includes('etimedout')) {
       return {
-        title: 'Không gọi được tới máy chủ AI',
+        title: 'Không gọi được tới server AI',
         note: 'Kiểm tra lại mạng trên máy này hoặc cài đặt proxy trong STM.',
       };
     }
@@ -165,11 +165,11 @@ function useLogStream(): LogStream {
     const text = filtered
       .map((entry) => `${entry.time} [${entry.source === 'sillytavern' ? 'SillyTavern' : 'STM'}] ${entry.text}`)
       .join('\n');
-    void copyText(text).then((done) => say(done ? `Đã chép ${filtered.length} dòng nhật ký` : t('kit.copyFailed')));
+    void copyText(text).then((done) => say(done ? `Đã chép ${filtered.length} dòng logs` : t('kit.copyFailed')));
   };
 
   const downloadAll = (): void => {
-    say(`Đã tải về ${filtered.length} dòng nhật ký (stm-logs.txt)`);
+    say(`Đã tải về ${filtered.length} dòng logs (stm-logs.txt)`);
   };
 
   return {
@@ -192,7 +192,7 @@ function LogListBody({ stream, compact }: { stream: LogStream; compact: boolean 
     ) : null}
 
     <Field
-      label="Tìm trong nhật ký"
+      label="Tìm trong logs"
       type="search"
       placeholder="Ví dụ: 401, Google Drive, Seraphina"
       value={stream.query}
@@ -224,7 +224,7 @@ function LogListBody({ stream, compact }: { stream: LogStream; compact: boolean 
       ref={boxRef}
       className="card log-box"
       role="log"
-      aria-label="Danh sách nhật ký"
+      aria-label="Logs"
       data-compact={compact || undefined}
     >
       {stream.filtered.length === 0 ? (
@@ -251,8 +251,7 @@ export function Logs() {
   const stream = useLogStream();
 
   return <Page
-    t={t}
-    title="Nhật ký"
+    title="Logs"
     back={() => (place.tab === 'home' ? go('home') : go('settings'))}
   >
     {stream.advice ? <section className="card card-pad log-advice">

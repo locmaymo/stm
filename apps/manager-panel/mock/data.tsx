@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronRight, CloudOff, Database, Download, Pin, Search, Settings2, Upload, X } from 'lucide-react';
-import { Bar, Button, Hint, Notice, Page, Switch, useTalk } from '../src/app/kit.js';
-import { Badge, Choice, Group, Line, Meter, Places, storeMark, t } from './ui.js';
+import { ChevronRight, CloudOff, Database, FolderInput, FolderOutput, Pin, Search, Settings2, Undo2, X } from 'lucide-react';
+import { Bar, Button, Hint, Notice, Switch, useTalk } from '../src/app/kit.js';
+import { Page, Badge, Choice, Group, Line, Meter, Places, storeMark, t } from './ui.js';
 import { agoText, dayOf, STORES, useWorld, type Copy, type StoreKind } from './world.js';
 import {
   ConnectSheet, CopySheet, ExportSheet, formatGb, ImportSheet, StoreSheet,
@@ -148,12 +148,10 @@ function CopiesColumn({ onPick, onBackup }: { onPick: (id: string) => void; onBa
   };
 
   return <div className="col">
-    {undo !== null ? <Notice title="Dữ liệu trước khi đổi vẫn còn" note={undo}>
-      <div className="data-undo-acts">
-        <Button size="small" tone="go" onClick={runUndo}>Hoàn tác</Button>
-        <Button size="small" tone="text" onClick={() => { set({ undo: null }); say('Đã bỏ bản lưu tạm trước khi đổi'); }}>Bỏ đi</Button>
-      </div>
-    </Notice> : null}
+    {undo !== null ? <Notice title={`Đã thay bằng dữ liệu từ ${undo}`} action={<span className="line" style={{ gap: 2 }}>
+      <Button size="small" onClick={runUndo}><Undo2 size={17} aria-hidden="true" />Hoàn tác</Button>
+      <button type="button" className="btn-icon" aria-label="Đóng" onClick={() => set({ undo: null })}><X size={19} aria-hidden="true" /></button>
+    </span>} /> : null}
 
     <div className="data-list">
       <div className="data-section-head">
@@ -236,29 +234,25 @@ export function Data() {
 
   const updatePrefs = (change: Partial<StorePrefs>): void => setPrefs((now) => ({ ...now, ...change }));
 
-  return <Page t={t} title="Dữ liệu">
-    <div className="cols cols-even">
-      <div className="col">
+  return <Page title="Dữ liệu">
+    <div className="data-top">
         <AutoBackupCard
           onConnect={(initial) => setSheet({ kind: 'connect', initial })}
           onOpenStore={() => setSheet({ kind: 'store' })}
           onBackup={backup}
         />
 
-        <div className="duo">
           <button type="button" className="card big-act" onClick={() => setSheet({ kind: 'import' })}>
-            <Badge icon={Download} tint="blue" />
+            <Badge icon={FolderInput} />
             <b>Nhập dữ liệu</b>
           </button>
           <button type="button" className="card big-act" onClick={() => setSheet({ kind: 'export' })}>
-            <Badge icon={Upload} tint="blue" />
+            <Badge icon={FolderOutput} />
             <b>Xuất dữ liệu</b>
           </button>
-        </div>
-      </div>
+    </div>
 
       <CopiesColumn onPick={(id) => setSheet({ kind: 'copy', id })} onBackup={backup} />
-    </div>
 
     {sheet?.kind === 'connect' ? <ConnectSheet
       initial={sheet.initial}
