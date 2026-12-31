@@ -130,6 +130,7 @@ export function RestoreCompareSheet({
     ) : null}
 
     {view.versionLine ? <p className="well">{view.versionLine}</p> : null}
+    {view.chatCharLossLine ? <p className="sm tone-bad">{view.chatCharLossLine}</p> : null}
     {view.lossLine ? <p className="sm mu">{view.lossLine}</p> : null}
 
     {view.fresh ? null : (

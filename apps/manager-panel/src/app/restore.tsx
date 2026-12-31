@@ -25,6 +25,11 @@ export type RestoreSource =
   | { readonly kind: 'archive'; readonly archive: BackupManifest }
   | { readonly kind: 'device'; readonly device: OtherDevice };
 
+export interface ReplacedSummary {
+  readonly keptAt: string | null;
+  readonly from: string;
+}
+
 export interface Restore {
   /** Open the sheet that compares it with what is here and puts it in place. */
   readonly open: (source: RestoreSource) => void;
@@ -34,10 +39,41 @@ export interface Restore {
   readonly pickZip: () => void;
   /** Bring SillyTavern over from Termux; null where there is no Termux to read. */
   readonly pickTermux: (() => void) | null;
+  /** Source name of the most recent replace, for the one-line Undo notice. */
+  readonly lastReplaced: ReplacedSummary | null;
 }
 
-const nothing: Restore = { open: () => undefined, undo: () => undefined, pickZip: () => undefined, pickTermux: null };
+const nothing: Restore = {
+  open: () => undefined,
+  undo: () => undefined,
+  pickZip: () => undefined,
+  pickTermux: null,
+  lastReplaced: null,
+};
 const RestoreContext = createContext<Restore>(nothing);
+
+const LAST_REPLACED_KEY = 'stm-last-replaced';
+
+function readLastReplaced(): ReplacedSummary | null {
+  try {
+    const raw = window.sessionStorage.getItem(LAST_REPLACED_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { keptAt?: unknown; from?: unknown };
+    if (typeof parsed.from !== 'string' || !parsed.from) return null;
+    return { keptAt: typeof parsed.keptAt === 'string' ? parsed.keptAt : null, from: parsed.from };
+  } catch {
+    return null;
+  }
+}
+
+function writeLastReplaced(value: ReplacedSummary | null): void {
+  try {
+    if (value) window.sessionStorage.setItem(LAST_REPLACED_KEY, JSON.stringify(value));
+    else window.sessionStorage.removeItem(LAST_REPLACED_KEY);
+  } catch {
+    // Storage unavailable; in-memory state still works for this session.
+  }
+}
 
 export function useRestore(): Restore {
   return useContext(RestoreContext);
@@ -86,6 +122,7 @@ export function RestoreHost({ children }: { children: ReactNode }) {
   const [trim, setTrim] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [browserUploading, setBrowserUploading] = useState(false);
+  const [lastReplaced, setLastReplaced] = useState<ReplacedSummary | null>(() => readLastReplaced());
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const resumeStoreRef = useRef(new Map<string, string>());
@@ -553,6 +590,9 @@ export function RestoreHost({ children }: { children: ReactNode }) {
         await call('POST', '/api/v1/r2/settings/restore', { passwords: true, schedules: true }).catch(() => null);
       }
       const kept = parseKeptResponse(await call<{ kept: KeptData | null }>('GET', '/api/v1/backups/kept').catch(() => null));
+      const nextReplaced: ReplacedSummary = { keptAt: kept?.keptAt ?? null, from: title };
+      setLastReplaced(nextReplaced);
+      writeLastReplaced(nextReplaced);
       refreshAfterRestore();
       say(doneMessage, kept ? { undo: () => void runUndo() } : undefined);
     } catch (error: unknown) {
@@ -608,7 +648,10 @@ export function RestoreHost({ children }: { children: ReactNode }) {
     setSheetOpen(false);
   }, [csrfToken, state]);
 
-  const api = useMemo<Restore>(() => ({ open, undo: () => void runUndo(), pickZip, pickTermux }), [open, runUndo, pickZip, pickTermux]);
+  const api = useMemo<Restore>(
+    () => ({ open, undo: () => void runUndo(), pickZip, pickTermux, lastReplaced }),
+    [lastReplaced, open, runUndo, pickZip, pickTermux],
+  );
 
   return <RestoreContext.Provider value={api}>
     {children}

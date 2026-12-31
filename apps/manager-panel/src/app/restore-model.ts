@@ -50,6 +50,7 @@ export interface RestoreSheetView {
   readonly fresh: boolean;
   readonly compare: readonly CompareRow[];
   readonly missing: MissingFilesSummary | null;
+  readonly chatCharLossLine: string | null;
   readonly lossLine: string | null;
   readonly versionLine: string | null;
   readonly unrecognized: boolean;
@@ -253,6 +254,19 @@ export function selectRestoreView(options: {
   ];
 
   const missing = missingFilesSummary(contents);
+  const lostChats = !fresh && mode === 'replace' && summary !== null ? Math.max(0, summary.chats - counted.chats) : 0;
+  const lostChars = !fresh && mode === 'replace' && summary !== null ? Math.max(0, summary.characters - counted.characters) : 0;
+  const chatCharLossLine = lostChats > 0 && lostChars > 0
+    ? t('restoring.lossChatsAndChars', {
+      chats: formatCount(lostChats, locale),
+      characters: formatCount(lostChars, locale),
+    })
+    : lostChats > 0
+      ? t('restoring.lossChatsOnly', { chats: formatCount(lostChats, locale) })
+      : lostChars > 0
+        ? t('restoring.lossCharsOnly', { characters: formatCount(lostChars, locale) })
+        : null;
+
   const losses = !fresh && mode === 'replace' && preview.losses && preview.losses.files > 0 ? preview.losses : null;
   const lossLine = losses
     ? losses.extensions.length > 0
@@ -283,6 +297,7 @@ export function selectRestoreView(options: {
     fresh,
     compare,
     missing,
+    chatCharLossLine,
     lossLine,
     versionLine,
     unrecognized: limits.unrecognized,

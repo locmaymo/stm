@@ -1,166 +1,42 @@
 /**
- * Storage, destination picker, and missing-files sheets for the Data screen.
+ * ConnectSheet (Google Drive, Cloudflare R2, or manual S3 keys) and
+ * MissingFilesSheet for the Data screen.
  */
-import { useEffect, useRef, useState } from 'react';
-import {
-  machineName,
-  type DevicesStatus,
-  type R2CheckResult,
-  type R2Config,
-} from '../../../../packages/contracts/src/index.js';
+import { useState } from 'react';
+import { Database } from 'lucide-react';
+import type { R2CheckResult, R2Config, R2ConnectionMode } from '../../../../packages/contracts/src/index.js';
 import type { MissingFilesView } from '../backup-health.js';
-import type { CloudProvider } from '../cloud-connect.js';
-import { otherDeviceNames } from '../devices.js';
-import type { Translate } from '../i18n.js';
-import { cloudPlaceName, selectCloudStorageNote } from './data-logic.js';
-import { Button, Field, Options, Row, Sheet, SwitchRow, useTalk, type Option } from './kit.js';
+import { useConnect } from './connect.js';
+import { Button, Field, Sheet, useTalk } from './kit.js';
 import { Refusal, useAct, useManager } from './manager.js';
+import { Badge, Line, SignInButton, storeMark } from './parts.js';
 
 const SECRET_MASK = '********';
 
-/** Stateful switch rendered inside `ask(...)` for optionally deleting remote Google Drive backups. */
-function DeleteRemoteToggle({
-  t,
-  place,
-  onChange,
-}: {
-  readonly t: Translate;
-  readonly place: string;
-  readonly onChange: (checked: boolean) => void;
-}) {
-  const [checked, setChecked] = useState(false);
-  return <div className="card" style={{ marginTop: 12 }}>
-    <SwitchRow
-      t={t}
-      label={t('dataview.deleteRemoteCopies', { place })}
-      on={checked}
-      onChange={(next) => { setChecked(next); onChange(next); }}
-    />
-  </div>;
-}
+export type ConnectInitial = R2ConnectionMode | 'pick';
 
-export function StorageSheet({
+export function ConnectSheet({
   config,
-  devices,
+  initial,
   onClose,
 }: {
   readonly config: R2Config;
-  readonly devices: DevicesStatus | null;
-  readonly onClose: () => void;
-}) {
-  const { t, preferences, call, refresh } = useManager();
-  const { say, ask } = useTalk();
-  const [busy, act] = useAct();
-  const deleteRemoteRef = useRef(false);
-  const place = cloudPlaceName(config, t);
-  const spaceNote = selectCloudStorageNote(config, preferences.locale, t);
-
-  // Refresh Google Drive storage quota when opening the sheet so remaining space is fresh.
-  useEffect(() => {
-    if (config.mode !== 'google') return;
-    void call('GET', '/api/v1/r2/google').then(() => refresh('r2')).catch(() => undefined);
-  }, [call, config.mode, refresh]);
-
-  const accountValue = config.mode === 'google'
-    ? config.google?.email
-    : config.mode === 'cloudflare'
-    ? config.cloudflare?.account?.name
-    : config.endpoint;
-  const bucketValue = config.mode === 'cloudflare'
-    ? config.cloudflare?.bucket
-    : config.mode === 'keys'
-    ? config.bucket
-    : null;
-  const allEnvLocked = config.mode === 'keys' && config.environmentFields.length >= 4;
-
-  const startDisconnect = () => {
-    deleteRemoteRef.current = false;
-    const otherNames = (devices?.others ?? [])
-      .map((device) => machineName(device.label))
-      .filter((label) => label.length > 0);
-    const body = otherNames.length > 0
-      ? t('dataview.disconnectBodyOthers', { names: otherNames.join(', ') })
-      : t('dataview.disconnectBody');
-    const allowDelete = config.mode === 'google'
-      && otherDeviceNames(devices).length === 0;
-
-    ask({
-      title: t('dataview.disconnectTitle', { place }),
-      text: <>
-        <p className="mu">{body}</p>
-        {allowDelete
-          ? <DeleteRemoteToggle t={t} place={place} onChange={(checked) => { deleteRemoteRef.current = checked; }} />
-          : null}
-      </>,
-      act: t('dataview.disconnect'),
-      tone: 'bad',
-      onYes: () => {
-        act(async () => {
-          if (config.mode === 'google') {
-            const payload = await call<{ deletedBackups?: boolean }>(
-              'POST',
-              '/api/v1/r2/google/disconnect',
-              { deleteBackups: allowDelete && deleteRemoteRef.current },
-            );
-            refresh('r2', 'health', 'snapshots');
-            onClose();
-            say(payload.deletedBackups ? t('dataview.disconnectedDeleted') : t('dataview.disconnected'));
-            return;
-          }
-          if (config.mode === 'cloudflare') {
-            await call('POST', '/api/v1/r2/cloudflare/disconnect');
-            refresh('r2', 'health', 'snapshots');
-            onClose();
-            say(t('dataview.disconnected'));
-            return;
-          }
-          await call('PUT', '/api/v1/r2', {
-            mode: 'keys',
-            enabled: false,
-            endpoint: null,
-            bucket: null,
-            accessKeyId: null,
-            secretAccessKey: null,
-          });
-          refresh('r2', 'health', 'snapshots');
-          onClose();
-          say(t('dataview.disconnected'));
-        });
-      },
-    });
-  };
-
-  return <Sheet t={t} title={place} onClose={() => { if (!busy) onClose(); }}>
-    <div className="card rows">
-      {accountValue ? <Row t={t} label={t('dataview.account')} note={accountValue} tall /> : null}
-      {bucketValue ? <Row t={t} label={t('dataview.bucket')} note={bucketValue} tall /> : null}
-      {spaceNote ? <Row t={t} label={spaceNote} /> : null}
-    </div>
-    {allEnvLocked ? null : <Button full tone="bad" disabled={busy} onClick={startDisconnect}>
-      {t('dataview.disconnect')}
-    </Button>}
-  </Sheet>;
-}
-
-export function DestinationSheet({
-  config,
-  onConnect,
-  onClose,
-}: {
-  readonly config: R2Config;
-  readonly onConnect: (provider: CloudProvider) => void;
+  readonly initial: ConnectInitial;
   readonly onClose: () => void;
 }) {
   const { t, call, refresh } = useManager();
+  const { connect, waiting } = useConnect();
   const { say } = useTalk();
-  const [busy, setBusy] = useState(false);
-  const [view, setView] = useState<'pick' | 's3'>(
-    config.google === null && config.cloudflare === null ? 's3' : 'pick',
+  const [actBusy, act] = useAct();
+
+  const [step, setStep] = useState<ConnectInitial>(
+    initial === 'pick' && config.google === null && config.cloudflare === null ? 'keys' : initial,
   );
   const [endpoint, setEndpoint] = useState(config.endpoint ?? '');
   const [bucket, setBucket] = useState(config.bucket ?? '');
   const [accessKeyId, setAccessKeyId] = useState(config.accessKeyIdMasked ? SECRET_MASK : '');
   const [secretAccessKey, setSecretAccessKey] = useState(config.secretAccessKeyConfigured ? SECRET_MASK : '');
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const locked = new Set<string>(config.environmentFields);
@@ -171,29 +47,21 @@ export function DestinationSheet({
     && (secretAccessKey.trim() || config.secretAccessKeyConfigured),
   );
 
-  const options: Option[] = [
-    ...(config.google !== null ? [{
-      id: 'google',
-      label: t('dataview.googleDrive'),
-      note: t('dataview.driveNote'),
-      onPick: () => { onClose(); onConnect('google'); },
-    }] : []),
-    ...(config.cloudflare !== null ? [{
-      id: 'cloudflare',
-      label: t('dataview.cloudflareR2'),
-      note: t('dataview.cloudflareNote'),
-      onPick: () => { onClose(); onConnect('cloudflare'); },
-    }] : []),
-    {
-      id: 's3',
-      label: t('dataview.s3Store'),
-      note: t('dataview.s3Note'),
-      onPick: () => { setError(null); setView('s3'); },
-    },
-  ];
+  const switchToExisting = (mode: 'google' | 'cloudflare') => {
+    act(async () => {
+      await call('PUT', '/api/v1/r2', { mode, enabled: true });
+      refresh('r2', 'health', 'snapshots');
+      say(t(mode === 'google' ? 'connecting.googleConnected' : 'connecting.cloudflareConnected'));
+      onClose();
+    });
+  };
 
   const saveKeys = async () => {
-    if (!keysReady || busy) return;
+    if (busy) return;
+    if (!keysReady) {
+      setError(t('dataview.s3FillAll'));
+      return;
+    }
     setBusy(true);
     setError(null);
     const wasEnabled = config.enabled;
@@ -215,28 +83,122 @@ export function DestinationSheet({
       refresh('r2', 'health', 'snapshots');
       onClose();
       say(t('dataview.s3Connected'));
-    } catch (err: unknown) {
-      setError(err instanceof Refusal ? err.message : t('kit.failed'));
+    } catch (caught: unknown) {
+      setError(caught instanceof Refusal ? caught.message : t('kit.failed'));
     } finally {
       setBusy(false);
     }
   };
 
-  return <Sheet t={t} title={view === 'pick' ? t('dataview.otherTitle') : t('dataview.s3Title')} onClose={() => { if (!busy) onClose(); }}>
-    {view === 'pick'
-      ? <Options items={options} />
-      : <form className="stack" onSubmit={(event) => { event.preventDefault(); void saveKeys(); }}>
+  const title = step === 'pick'
+    ? t('dataview.chooseStore')
+    : step === 'google'
+      ? t('dataview.googleDrive')
+      : step === 'cloudflare'
+        ? t('dataview.cloudflareR2')
+        : t('dataview.s3Title');
+
+  const googleReady = config.google?.state === 'connected';
+  const cfReady = config.cloudflare?.state === 'connected';
+  const working = busy || actBusy || waiting !== null;
+
+  return <Sheet t={t} title={title} onClose={() => { if (!busy && !actBusy) onClose(); }}>
+    {step === 'pick' ? (
+      <div className="card rows">
+        {config.google !== null ? (
+          <Line
+            icon="drive"
+            title={t('dataview.googleDrive')}
+            note={config.google.email ?? t('dataview.driveNote')}
+            {...(config.mode === 'google' && config.configured ? { value: t('dataview.inUse') } : {})}
+            onPress={() => setStep('google')}
+          />
+        ) : null}
+        {config.cloudflare !== null ? (
+          <Line
+            icon="cloudflare"
+            title={t('dataview.cloudflareR2')}
+            note={config.cloudflare.account?.name ?? t('dataview.cloudflareNote')}
+            {...(config.mode === 'cloudflare' && config.configured ? { value: t('dataview.inUse') } : {})}
+            onPress={() => setStep('cloudflare')}
+          />
+        ) : null}
+        <Line
+          icon={Database}
+          title={t('dataview.s3Other')}
+          note={t('dataview.s3Note')}
+          {...(config.mode === 'keys' && config.configured ? { value: t('dataview.inUse') } : {})}
+          onPress={() => { setError(null); setStep('keys'); }}
+        />
+      </div>
+    ) : null}
+
+    {step === 'google' ? <>
+      <p className="mu">{t('dataview.drivePrivacy')}</p>
+      <div className="pair" aria-hidden="true">
+        <Badge icon="stm" />
+        <i />
+        <Badge icon={storeMark('google')} />
+      </div>
+      {googleReady && config.mode !== 'google' ? (
+        <Button tone="go" size="big" full disabled={working} onClick={() => switchToExisting('google')}>
+          {t('dataview.useConnectedAccount', { account: config.google?.email ?? t('dataview.googleDrive') })}
+        </Button>
+      ) : null}
+      <SignInButton
+        brand="google"
+        disabled={working}
+        onClick={() => { onClose(); connect('google', 'backup'); }}
+      >
+        {googleReady ? t('dataview.switchGoogleAccount') : t('dataview.continueGoogle')}
+      </SignInButton>
+      {initial === 'pick' ? (
+        <Button tone="text" full disabled={working} onClick={() => setStep('pick')}>
+          {t('dataview.chooseOtherStore')}
+        </Button>
+      ) : null}
+    </> : null}
+
+    {step === 'cloudflare' ? <>
+      <p className="mu">{t('dataview.cloudflareNote')}</p>
+      <div className="pair" aria-hidden="true">
+        <Badge icon="stm" />
+        <i />
+        <Badge icon={storeMark('cloudflare')} />
+      </div>
+      {cfReady && config.mode !== 'cloudflare' ? (
+        <Button tone="go" size="big" full disabled={working} onClick={() => switchToExisting('cloudflare')}>
+          {t('dataview.useConnectedAccount', { account: config.cloudflare?.account?.name ?? t('dataview.cloudflareR2') })}
+        </Button>
+      ) : null}
+      <SignInButton
+        brand="cloudflare"
+        disabled={working}
+        onClick={() => { onClose(); connect('cloudflare', 'backup'); }}
+      >
+        {cfReady ? t('dataview.switchCloudflareAccount') : t('dataview.continueCloudflare')}
+      </SignInButton>
+      {initial === 'pick' ? (
+        <Button tone="text" full disabled={working} onClick={() => setStep('pick')}>
+          {t('dataview.chooseOtherStore')}
+        </Button>
+      ) : null}
+    </> : null}
+
+    {step === 'keys' ? (
+      <form className="stack" onSubmit={(event) => { event.preventDefault(); void saveKeys(); }}>
         {locked.size > 0 ? <p className="well">{t('dataview.s3EnvNote')}</p> : null}
         <Field
           label={t('dataview.s3Endpoint')}
+          placeholder="https://s3.example"
           value={endpoint}
           onChange={(event) => setEndpoint(event.target.value)}
-          placeholder="https://ACCOUNT_ID.r2.cloudflarestorage.com"
           autoComplete="off"
           disabled={busy || locked.has('endpoint')}
         />
         <Field
           label={t('dataview.s3Bucket')}
+          placeholder="stm-backups"
           value={bucket}
           onChange={(event) => setBucket(event.target.value)}
           autoComplete="off"
@@ -258,13 +220,14 @@ export function DestinationSheet({
           disabled={busy || locked.has('secretAccessKey')}
         />
         {error ? <p className="well well-bad tone-bad" role="alert">{error}</p> : null}
-        <div className="half">
-          <Button disabled={busy} onClick={() => { if (options.length > 1) setView('pick'); else onClose(); }}>
-            {t('dataview.cancel')}
+        <Button type="submit" tone="go" full disabled={busy || !keysReady}>{t('dataview.s3SaveAndCheck')}</Button>
+        {initial === 'pick' && (config.google !== null || config.cloudflare !== null) ? (
+          <Button tone="text" full disabled={busy} onClick={() => setStep('pick')}>
+            {t('dataview.chooseOtherStore')}
           </Button>
-          <Button type="submit" tone="go" disabled={busy || !keysReady}>{t('dataview.s3SaveAndCheck')}</Button>
-        </div>
-      </form>}
+        ) : null}
+      </form>
+    ) : null}
   </Sheet>;
 }
 

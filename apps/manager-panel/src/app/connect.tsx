@@ -15,6 +15,7 @@ import {
   providerLabel,
   readConnectReturn,
 } from './connect-logic.js';
+import { Logo } from './brands.js';
 import { Button, Options, Sheet, useTalk } from './kit.js';
 import { Refusal, useManager } from './manager.js';
 
@@ -288,9 +289,10 @@ export function ConnectHost({ children }: { children: ReactNode }) {
         href={handOver.url}
         target="_blank"
         rel="noopener noreferrer"
-        className="btn btn-go btn-full"
-        style={{ display: 'grid', placeItems: 'center', textDecoration: 'none', color: 'var(--primary-foreground)' }}
+        className="btn btn-big btn-full sign-in"
+        style={{ textDecoration: 'none', color: 'var(--foreground)' }}
       >
+        <Logo id={handOver.provider === 'google' ? 'drive' : 'cloudflare'} size={handOver.provider === 'cloudflare' ? 28 : 22} />
         {t('connecting.openPlace', { place: providerLabel(handOver.provider, t) })}
       </a>
       <Button full onClick={cancelHandOver}>{t('connecting.cancel')}</Button>
@@ -311,9 +313,10 @@ export function ConnectHost({ children }: { children: ReactNode }) {
         href={CLOUDFLARE_R2_ACTIVATE_URL}
         target="_blank"
         rel="noopener noreferrer"
-        className="btn btn-go btn-full"
-        style={{ display: 'grid', placeItems: 'center', textDecoration: 'none', color: 'var(--primary-foreground)' }}
+        className="btn btn-big btn-full sign-in"
+        style={{ textDecoration: 'none', color: 'var(--foreground)' }}
       >
+        <Logo id="cloudflare" size={28} />
         {t('connecting.r2ActivateOpen')}
       </a>
       <Button full disabled={sheetBusy} onClick={() => { lastRecheck.current = Date.now(); void recheckR2(false); }}>

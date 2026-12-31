@@ -6,21 +6,29 @@ import type {
   BackupManifest,
   DevicesStatus,
   OtherDevice,
+  R2CloudflareUsage,
   R2Config,
   R2SnapshotSummary,
 } from '../../../packages/contracts/src/index.js';
 import {
   backupCompleteText,
+  cloudAccountLabel,
   cloudPlaceName,
+  filterSavedPoints,
   formatKeptTime,
   formatPointTime,
   formatSize,
+  groupPointsByDay,
   isCloudExpired,
   isCloudLinked,
+  matchHistoryChoice,
+  matchUploadChoice,
   mergeSavedPoints,
   newestCreatedBackup,
+  selectCloudMeter,
   selectCloudStatus,
   selectCloudStorageNote,
+  selectUsageBars,
   transferPercent,
 } from '../src/app/data-logic.js';
 import { failures, translator } from '../src/i18n.js';
@@ -393,4 +401,101 @@ test('backupCompleteText reports unchanged vs counts and newestCreatedBackup ski
   const uploadedNewer = makeArchive({ id: 'up', source: 'uploaded', createdAt: '2026-12-30T12:00:00.000Z' });
   assert.equal(newestCreatedBackup([createdOld, uploadedNewer, createdNew])?.id, 'new');
   assert.equal(newestCreatedBackup([uploadedNewer]), null);
+});
+
+test('mergeSavedPoints combines matching local and cloud copies into one row and supports day grouping and filtering', () => {
+  const now = new Date(2026, 11, 30, 15, 0, 0).getTime();
+  const exactIso = new Date(2026, 11, 30, 14, 0, 0).toISOString();
+  const closeArchiveIso = new Date(2026, 11, 30, 12, 0, 40).toISOString();
+  const closeSnapIso = new Date(2026, 11, 30, 12, 0, 0).toISOString();
+  const yesterdayIso = new Date(2026, 11, 29, 21, 0, 0).toISOString();
+
+  const points = mergeSavedPoints({
+    snapshots: [
+      makeSnapshot({ id: 'snap-exact', profileId: 'prof-1', createdAt: exactIso, contents: makeContents({ chats: 140 }) }),
+      makeSnapshot({ id: 'snap-close', profileId: 'prof-1', createdAt: closeSnapIso, contents: makeContents({ chats: 138, characters: 48 }) }),
+      makeSnapshot({ id: 'snap-cloud-only', profileId: 'prof-1', createdAt: yesterdayIso, contents: makeContents({ chats: 120 }) }),
+    ],
+    archives: [
+      // Exact createdAt match (e.g. fetched from cloud) -> merges with snap-exact.
+      makeArchive({ id: 'arc-exact', profileId: 'prof-1', createdAt: exactIso, kind: 'r2', autoNamed: true, contents: makeContents({ chats: 140 }) }),
+      // Close-in-time auto backup with matching counts -> merges with snap-close.
+      makeArchive({ id: 'arc-close', profileId: 'prof-1', createdAt: closeArchiveIso, kind: 'scheduled', autoNamed: true, contents: makeContents({ chats: 138, characters: 48 }) }),
+      // Uploaded ZIP at the same minute must stay separate.
+      makeArchive({ id: 'arc-upload', profileId: 'prof-1', createdAt: new Date(2026, 11, 30, 12, 0, 20).toISOString(), source: 'uploaded', kind: 'uploaded', name: 'old-phone.zip', contents: makeContents({ chats: 138, characters: 48 }) }),
+    ],
+    devices: null,
+    ownProfileIds: ['prof-1'],
+    place: 'Google Drive',
+    locale: 'vi',
+    t: vi,
+    now,
+  });
+
+  // 4 rows: exact merged, close merged, uploaded separate, cloud-only yesterday.
+  assert.equal(points.length, 4);
+  const exact = points.find((item) => item.snapshot?.id === 'snap-exact');
+  assert.equal(exact?.here, true);
+  assert.equal(exact?.cloud, true);
+  assert.equal(exact?.archive?.id, 'arc-exact');
+  assert.equal(exact?.placesText, 'Google Drive và máy này');
+
+  const close = points.find((item) => item.snapshot?.id === 'snap-close');
+  assert.equal(close?.here, true);
+  assert.equal(close?.cloud, true);
+  assert.equal(close?.archive?.id, 'arc-close');
+
+  const uploaded = points.find((item) => item.archive?.id === 'arc-upload');
+  assert.equal(uploaded?.here, true);
+  assert.equal(uploaded?.cloud, false);
+  assert.equal(uploaded?.rowTitle, 'old-phone.zip');
+
+  const groups = groupPointsByDay(points);
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0]?.day, 'Hôm nay');
+  assert.equal(groups[0]?.items.length, 3);
+  assert.equal(groups[1]?.day, 'Hôm qua');
+  assert.equal(groups[1]?.items.length, 1);
+
+  assert.equal(filterSavedPoints(points, 'here', '').length, 3);
+  assert.equal(filterSavedPoints(points, 'cloud', '').length, 3);
+  assert.equal(filterSavedPoints(points, 'all', 'old-phone').length, 1);
+});
+
+test('selectCloudMeter, selectUsageBars, cloudAccountLabel, and schedule preset matchers handle real configs', () => {
+  const drive = makeConfig();
+  assert.equal(cloudAccountLabel(drive), 'reader@example.invalid');
+  const driveMeter = selectCloudMeter(drive, 'vi', vi);
+  assert.equal(driveMeter?.usedText, '3,0 GB');
+  assert.equal(driveMeter?.limitText, '15,0 GB');
+  assert.equal(driveMeter?.percent, 20);
+  assert.equal(driveMeter?.warn, false);
+
+  const s3 = makeConfig({ mode: 'keys', endpoint: 'https://s3.example/bucket' });
+  assert.equal(cloudAccountLabel(s3), 's3.example');
+
+  const cfUsage: R2CloudflareUsage = {
+    fetchedAt: '2026-12-30T12:00:00.000Z',
+    periodStart: '2026-12-01T00:00:00.000Z',
+    periodEnd: '2026-12-30T12:00:00.000Z',
+    bucket: { name: 'stm-b', storageBytes: 2_000_000_000, objectCount: 100, measuredAt: '2026-12-30T11:50:00.000Z', operations: { classA: 1000, classB: 2000, free: 0, unclassified: 0 } },
+    account: { storageBytes: 8_500_000_000, objectCount: 400, measuredAt: '2026-12-30T11:50:00.000Z', operations: { classA: 50_000, classB: 100_000, free: 0, unclassified: 0 } },
+    freeTier: { storageBytes: 10_000_000_000, classA: 1_000_000, classB: 10_000_000 },
+    warnings: [],
+  };
+  const cfBars = selectUsageBars(makeConfig({ mode: 'cloudflare' }), cfUsage, 'en', en);
+  assert.equal(cfBars.length, 3);
+  assert.equal(cfBars[0]?.warn, true);
+  assert.equal(cfBars[0]?.valueText, '8.5 GB / 10.0 GB');
+
+  assert.equal(matchUploadChoice(5, 6), '5m');
+  assert.equal(matchUploadChoice(15, 12), '15m');
+  assert.equal(matchUploadChoice(60, 24), '1h');
+  assert.equal(matchUploadChoice(10, 6), null);
+
+  assert.equal(matchHistoryChoice(24, 7, 0), '7d');
+  assert.equal(matchHistoryChoice(24, 30, 0), '30d');
+  assert.equal(matchHistoryChoice(24, 14, 13), '3m');
+  assert.equal(matchHistoryChoice(24, 14, 52), '1y');
+  assert.equal(matchHistoryChoice(12, 12, 0), null);
 });

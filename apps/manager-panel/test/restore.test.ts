@@ -276,11 +276,11 @@ test('selectRestoreView handles null summary, fresh machine settings offer, loss
   });
   assert.equal(freshArchive.shouldRestoreSettings, false);
 
-  // Losses: one sentence on replace, hidden on merge.
+  // Losses: one sentence on replace, hidden on merge, plus explicit chat/character loss count.
   const withLosses = selectRestoreView({
-    source: { kind: 'snapshot', snapshot: makeSnapshot() },
+    source: { kind: 'snapshot', snapshot: makeSnapshot({ contents: makeContents({ chats: 129, characters: 45 }) }) },
     preview: makePreview({ losses: { files: 12, bytes: 4_500_000, extensions: ['ext-a', 'ext-b'] } }),
-    summary: makeSummary(),
+    summary: makeSummary({ chats: 132, characters: 48 }),
     merge: false,
     anyway: false,
     trim: false,
@@ -290,11 +290,12 @@ test('selectRestoreView handles null summary, fresh machine settings offer, loss
     locale: 'vi',
     now,
   });
+  assert.equal(withLosses.chatCharLossLine, 'Thay thế sẽ mất 3 chat và 3 nhân vật mới hơn bản này.');
   assert.equal(withLosses.lossLine, 'Dùng bản này sẽ bỏ đi 12 tệp (4,5 MB) và 2 tiện ích đang có.');
   const mergedLosses = selectRestoreView({
-    source: { kind: 'snapshot', snapshot: makeSnapshot() },
+    source: { kind: 'snapshot', snapshot: makeSnapshot({ contents: makeContents({ chats: 129, characters: 45 }) }) },
     preview: makePreview({ losses: { files: 12, bytes: 4_500_000, extensions: ['ext-a'] } }),
-    summary: makeSummary(),
+    summary: makeSummary({ chats: 132, characters: 48 }),
     merge: true,
     anyway: false,
     trim: false,
@@ -304,6 +305,7 @@ test('selectRestoreView handles null summary, fresh machine settings offer, loss
     locale: 'vi',
     now,
   });
+  assert.equal(mergedLosses.chatCharLossLine, null);
   assert.equal(mergedLosses.lossLine, null);
 
   // Unrecognized ZIP locks submit until anyway is enabled.

@@ -31,12 +31,48 @@ function isSameLocalDay(left: Date, right: Date): boolean {
     && left.getDate() === right.getDate();
 }
 
-function formatClock(date: Date, locale: LocaleCode): string {
+export function formatClockDate(date: Date, locale: LocaleCode): string {
   return new Intl.DateTimeFormat(localeTagFor(locale), {
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
   }).format(date);
+}
+
+/** Format an ISO timestamp as local 24-hour clock (e.g. "14:05"). */
+export function formatClock(iso: string, locale: LocaleCode): string {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return iso;
+  return formatClockDate(at, locale);
+}
+
+/** Local calendar day key ("YYYY-MM-DD") for grouping backups by day. */
+export function dayKeyFor(iso: string): string {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return iso;
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+}
+
+/** Day group heading: "Today", "Yesterday", or "28 December" (with year if older). */
+export function formatDayHeading(
+  iso: string,
+  locale: LocaleCode,
+  t: Translate,
+  now: number = Date.now(),
+): string {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return iso;
+  const today = new Date(now);
+  if (isSameLocalDay(at, today)) return t('dataview.today');
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  if (isSameLocalDay(at, yesterday)) return t('dataview.yesterday');
+  const sameYear = at.getFullYear() === today.getFullYear();
+  return new Intl.DateTimeFormat(localeTagFor(locale), {
+    day: 'numeric',
+    month: 'long',
+    ...(sameYear ? {} : { year: 'numeric' }),
+  }).format(at);
 }
 
 /** Format a saved copy timestamp as "Today, 14:05", "Yesterday, 22:10", or "28 December". */
@@ -49,9 +85,9 @@ export function formatPointTime(
   const at = new Date(iso);
   if (Number.isNaN(at.getTime())) return iso;
   const today = new Date(now);
-  if (isSameLocalDay(at, today)) return t('dataview.todayAt', { time: formatClock(at, locale) });
+  if (isSameLocalDay(at, today)) return t('dataview.todayAt', { time: formatClockDate(at, locale) });
   const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
-  if (isSameLocalDay(at, yesterday)) return t('dataview.yesterdayAt', { time: formatClock(at, locale) });
+  if (isSameLocalDay(at, yesterday)) return t('dataview.yesterdayAt', { time: formatClockDate(at, locale) });
   const sameYear = at.getFullYear() === today.getFullYear();
   return new Intl.DateTimeFormat(localeTagFor(locale), {
     day: 'numeric',
@@ -70,9 +106,9 @@ export function formatKeptTime(
   const at = new Date(iso);
   if (Number.isNaN(at.getTime())) return iso;
   const today = new Date(now);
-  if (isSameLocalDay(at, today)) return t('dataview.todayAtLower', { time: formatClock(at, locale) });
+  if (isSameLocalDay(at, today)) return t('dataview.todayAtLower', { time: formatClockDate(at, locale) });
   const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
-  if (isSameLocalDay(at, yesterday)) return t('dataview.yesterdayAtLower', { time: formatClock(at, locale) });
+  if (isSameLocalDay(at, yesterday)) return t('dataview.yesterdayAtLower', { time: formatClockDate(at, locale) });
   const sameYear = at.getFullYear() === today.getFullYear();
   return new Intl.DateTimeFormat(localeTagFor(locale), {
     day: 'numeric',
