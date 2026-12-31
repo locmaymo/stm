@@ -47,7 +47,7 @@
 }
 
 *, *::before, *::after { box-sizing: border-box; }
-html { min-width: 320px; -webkit-text-size-adjust: 100%; }
+html { min-width: 320px; -webkit-text-size-adjust: 100%; scrollbar-gutter: stable; }
 /* `clip` rather than `hidden`: anything a few pixels too wide would otherwise
    let the whole page pan sideways on a phone. */
 body { margin: 0; background: var(--background); color: var(--foreground); font: 14px/1.5 "Noto Sans Variable", "Segoe UI Variable", "Segoe UI", Tahoma, sans-serif; font-synthesis: none; overflow-x: clip; }

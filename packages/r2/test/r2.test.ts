@@ -139,8 +139,12 @@ test('a different bucket gets every chunk, because the ledger described the old 
   await manager.syncProfile({ profile: profile(), sources: [chat, card], fingerprint: 'two' });
   assert.equal(first.requests.put, 8);
 
+  assert.notEqual((await manager.getConfig()).lastUploadAt, null);
   await manager.update({ bucket: 'stm-other-bucket' });
+  assert.equal((await manager.getConfig()).lastUploadAt, null, 'the new bucket has no backup yet, whatever the old one has');
+  assert.equal(await manager.neverUploaded(), true);
   await manager.syncProfile({ profile: profile(), sources: [chat, card], fingerprint: 'three' });
+  assert.notEqual((await manager.getConfig()).lastUploadAt, null);
   assert.equal(second.requests.put, 5, 'both chunks, the index, legacy line guard, and card go to the new bucket');
   assert.equal(first.requests.put, 8, 'and nothing else goes to the old one');
   assert.equal((await manager.getConfig()).usage.snapshotCount, 1);

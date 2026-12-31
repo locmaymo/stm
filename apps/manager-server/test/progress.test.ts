@@ -65,3 +65,12 @@ test('sizes and durations read the same in any language', () => {
   assert.equal(formatDuration(65), '1:05');
   assert.equal(formatDuration(3_725), '1:02:05');
 });
+
+test('the first few bytes of a big transfer do not become a guess of weeks', () => {
+  let now = 0;
+  const meter = new TransferMeter({ now: () => now });
+  now = 11_000;
+  const started = meter.update({ completedBytes: 68, totalBytes: 1.6e9, completedItems: 1, totalItems: 3000 });
+  assert.equal(started.params.rate, '—');
+  assert.equal(started.params.eta, '—');
+});

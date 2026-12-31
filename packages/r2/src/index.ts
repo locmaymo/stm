@@ -1922,7 +1922,21 @@ export class R2Manager {
    * that is ordinary backing up.
    */
   public async neverUploaded(): Promise<boolean> {
-    return (await this.load()).lastUploadAt === null;
+    return await this.lastUploadHere(await this.load()) === null;
+  }
+
+  /**
+   * When the storage in use now last got a backup.
+   *
+   * The recorded time belongs to the storage it was sent to. Just after another
+   * account is connected it still speaks of the old one, and showing it would
+   * say the data is safe in a place that has none of it yet.
+   */
+  private async lastUploadHere(config: StoredR2Config): Promise<string | null> {
+    if (config.lastUploadAt === null || config.ledgerTarget === null) return config.lastUploadAt;
+    // Signed out, there is nothing to compare with, and the time still holds.
+    const target = await this.storageTarget(config).catch(() => null);
+    return target === null || target === canonicalTarget(config.ledgerTarget) ? config.lastUploadAt : null;
   }
 
   /** The offer the reader has answered, as the record's `writtenAt`. */
@@ -2337,7 +2351,7 @@ export class R2Manager {
         : config.mode === 'cloudflare'
         ? cloudflare?.state === 'connected'
         : Boolean(config.endpoint && config.bucket && config.accessKeyId && config.secretAccessKey),
-      lastUploadAt: config.lastUploadAt,
+      lastUploadAt: await this.lastUploadHere(config),
       transfer: this.transfer,
       accessKeyIdMasked: config.accessKeyId ? maskSecret(config.accessKeyId) : null,
       secretAccessKeyConfigured: Boolean(config.secretAccessKey),

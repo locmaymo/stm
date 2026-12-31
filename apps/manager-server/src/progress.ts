@@ -12,6 +12,8 @@ import { formatBytes, type MessageParams, type TransferProgress } from '../../..
 const WINDOW_MS = 10_000;
 /** Below this there is not enough history for a rate to mean anything. */
 const MINIMUM_SAMPLE_MS = 750;
+/** A longer guess than this is the first few bytes talking, not the connection. */
+const LONGEST_ETA_SECONDS = 24 * 60 * 60;
 
 interface Sample {
   readonly at: number;
@@ -44,8 +46,9 @@ export class TransferMeter {
     const oldest = this.samples[0];
     const span = oldest ? at - oldest.at : 0;
     const moved = oldest ? progress.completedBytes - oldest.bytes : 0;
-    const bytesPerSecond = span >= MINIMUM_SAMPLE_MS && moved > 0 ? (moved / span) * 1000 : 0;
     const remaining = Math.max(0, progress.totalBytes - progress.completedBytes);
+    const measured = span >= MINIMUM_SAMPLE_MS && moved > 0 ? (moved / span) * 1000 : 0;
+    const bytesPerSecond = measured > 0 && remaining / measured <= LONGEST_ETA_SECONDS ? measured : 0;
     return {
       percent: progress.totalBytes > 0 ? Math.min(100, (progress.completedBytes / progress.totalBytes) * 100) : 0,
       params: {
