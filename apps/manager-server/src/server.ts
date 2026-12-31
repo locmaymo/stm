@@ -2654,7 +2654,7 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
         ...(trim ? { trim: true } : {}),
         ...(force ? { force: true } : {}),
         initialStep: logEvent('job.preparingRestore', 'Preparing restore'),
-        ...(matchedDevice ? { afterInPlace: async () => { await r2.tookDevice(matchedDevice, snapshot, filtered?.unheld ?? []); } } : {}),
+        ...(matchedDevice ? { afterInPlace: async () => { await r2.tookDevice(matchedDevice, snapshot, filtered?.unheld ?? [], (await backups.kept(profile))?.keptAt ?? null); } } : {}),
       },
     );
     if ('error' in started) { sendError(response, started.error.status, started.error.code, started.error.message); return; }
@@ -2763,7 +2763,7 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
         ...(trim ? { trim: true } : {}),
         ...(force ? { force: true } : {}),
         initialStep: logEvent('device.taking', `Bringing over the data from ${name}`, { name }),
-        afterInPlace: async () => { await r2.tookDevice(device, snapshot, unheld); },
+        afterInPlace: async () => { await r2.tookDevice(device, snapshot, unheld, (await backups.kept(profile))?.keptAt ?? null); },
       },
     );
     if ('error' in started) { sendError(response, started.error.status, started.error.code, started.error.message); return; }
@@ -3152,7 +3152,8 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
       sendError(response, 409, 'backup_busy', 'Another backup or restore is already running');
       return;
     }
-    if (!await backups.kept(profile)) {
+    const before = await backups.kept(profile);
+    if (!before) {
       sendError(response, 404, 'nothing_kept', 'There is no earlier data to put back');
       return;
     }
@@ -3162,7 +3163,7 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
       supervisor,
       onProgress: (progress, step) => jobs.updateOperation(job.id, progress, step),
       swappingStep: logEvent('job.undoing', 'Putting the earlier data back'),
-    }, async (stop) => { await stop(); await backups.exchangeKept(profile); dataSummary.invalidate(); })
+    }, async (stop) => { await stop(); const after = await backups.exchangeKept(profile); await r2.swappedAside(before.keptAt, after.keptAt); dataSummary.invalidate(); })
       .then(() => jobs.finishOperation(job.id, 'succeeded', null))
       .catch((error: unknown) => jobs.finishOperation(job.id, 'failed', error instanceof Error ? error.message : 'Undo failed', restoreFailure(error)))
       .finally(release);
@@ -4899,7 +4900,7 @@ async function refillProfile(
       logger: (line) => jobs.append('backup', line),
       onProgress: (progress, step) => jobs.updateOperation(running.job.id, progress, step),
       safetyNet: saverSafetyNet(profile, backups, r2, runtime, (line) => jobs.append('backup', line)),
-      ...(sourceDevice ? { afterInPlace: async () => { await r2.tookDevice(sourceDevice, snapshot, filtered?.unheld ?? []); } } : {}),
+      ...(sourceDevice ? { afterInPlace: async () => { await r2.tookDevice(sourceDevice, snapshot, filtered?.unheld ?? [], (await backups.kept(profile))?.keptAt ?? null); } } : {}),
       write: (restoreOptions) => restoreSnapshotInPlace({
         profile, r2, backups, snapshot: restoredSnapshot, mode: 'replace', force: true, signal: running.signal,
         ...(restoreOptions.trim ? { trim: true } : {}),

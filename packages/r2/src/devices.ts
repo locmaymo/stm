@@ -72,8 +72,18 @@ export interface LocalDevicesState {
   readonly others: Readonly<Record<string, CachedDevice>>;
   readonly putOff: Readonly<Record<string, EditCounts>>;
   readonly unheld: readonly HashedFile[];
+  /** What the data put aside for an undo stood for, before another device's data took its place. */
+  readonly aside: PutAside | null;
   readonly sweep: string | null;
   readonly legacyLineMarked: boolean;
+}
+
+export interface PutAside {
+  /** Names the data put aside; an undo of anything else leaves this alone. */
+  readonly keptAt: string;
+  readonly edits: EditCounts;
+  readonly contentKey: string | null;
+  readonly unheld: readonly HashedFile[];
 }
 
 export interface DeviceVersion {
@@ -474,6 +484,7 @@ function applyTarget(state: LocalDevicesState, target: string | null): LocalDevi
     others: {},
     putOff: {},
     unheld: [],
+    aside: null,
     sweep: null,
     legacyLineMarked: false,
   };
@@ -496,6 +507,7 @@ function defaultLocalState(deviceId: string): LocalDevicesState {
     others: {},
     putOff: {},
     unheld: [],
+    aside: null,
     sweep: null,
     legacyLineMarked: false,
   };
@@ -550,8 +562,21 @@ function parseLocalState(value: unknown): LocalDevicesState | null {
     others,
     putOff,
     unheld,
+    aside: parseAside(value.aside),
     sweep: typeof value.sweep === 'string' && value.sweep ? value.sweep : null,
     legacyLineMarked: value.legacyLineMarked === true,
+  };
+}
+
+function parseAside(value: unknown): PutAside | null {
+  if (!isRecord(value) || typeof value.keptAt !== 'string') return null;
+  const edits = parseEditCounts(value.edits);
+  if (!edits) return null;
+  return {
+    keptAt: value.keptAt,
+    edits,
+    contentKey: typeof value.contentKey === 'string' ? value.contentKey : null,
+    unheld: Array.isArray(value.unheld) ? parseHashedFiles(value.unheld) : [],
   };
 }
 

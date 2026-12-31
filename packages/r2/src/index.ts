@@ -1834,7 +1834,7 @@ export class R2Manager {
    * `unheld` names the files this device's file system cannot hold: they stay
    * in every recovery point this device sends until it holds them.
    */
-  public async tookDevice(device: OtherDevice, snapshot: R2Snapshot, unheld: readonly string[] = []): Promise<void> {
+  public async tookDevice(device: OtherDevice, snapshot: R2Snapshot, unheld: readonly string[] = [], keptAt: string | null = null): Promise<void> {
     const config = await this.load();
     let target: string | null = null;
     try { target = await this.storageTarget(config); } catch { target = null; }
@@ -1852,11 +1852,47 @@ export class R2Manager {
         contentKey: nextContentKey,
         unheld: nextUnheld,
         putOff: nextPutOff,
+        aside: keptAt === null ? null : { keptAt, edits: latest.edits, contentKey: latest.contentKey, unheld: latest.unheld },
       };
     });
     if (config.lastFingerprint !== null) {
       await this.save({ ...config, lastFingerprint: null });
     }
+  }
+
+  /**
+   * The data put aside has changed places with the data in use: an undo, or its opposite.
+   *
+   * What each of them stood for changes places with it. Otherwise a machine that
+   * took another's chats and then undid it would still claim to hold them, and
+   * the other one would be offered data without them as something newer.
+   */
+  public async swappedAside(before: string, after: string): Promise<void> {
+    const config = await this.load();
+    const target = await this.storageTarget(config).catch(() => null);
+    let swapped = false;
+    await this.devicesStore.update(target, this.installId, (latest) => {
+      const aside = latest.aside;
+      if (!aside || aside.keptAt !== before) return latest;
+      swapped = true;
+      const id = latest.deviceId;
+      const edits: Record<string, number> = { ...aside.edits };
+      const own = Math.max(latest.edits[id] ?? 0, aside.edits[id] ?? 0);
+      // Going back is a change of its own, so it never shares a number with what was sent in between.
+      if (own > 0) edits[id] = own + 1;
+      // The reader has just said no to these; they are offered again once they have something more.
+      const putOff = { ...latest.putOff };
+      for (const [other, { card }] of Object.entries(latest.others)) if (editsAtOrBelow(card.edits, latest.edits)) putOff[other] = { ...card.edits };
+      return {
+        ...latest,
+        edits,
+        contentKey: aside.contentKey,
+        unheld: aside.unheld,
+        putOff,
+        aside: { keptAt: after, edits: latest.edits, contentKey: latest.contentKey, unheld: latest.unheld },
+      };
+    });
+    if (swapped && config.lastFingerprint !== null) await this.save({ ...config, lastFingerprint: null });
   }
 
   /** Stop offering a device until it sends something newer than it has now. */

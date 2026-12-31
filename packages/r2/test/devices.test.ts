@@ -893,3 +893,31 @@ test('what a machine was before the app was installed on it again is not offered
   assert.equal(view?.ahead, null, 'taking the newest one settles it');
   assert.equal(view?.others.length, 2, 'and the older one is still listed');
 });
+
+test('undoing what was taken gives back what this machine stood for, so its smaller data is never offered as newer', async () => {
+  const storage = fakeStorage();
+  const pc = await createDevice(storage, 'pc');
+  const phone = await createDevice(storage, 'phone');
+  const mine = await source(pc.root, 'chats/A/talk.jsonl', 'pc\n');
+  await pc.manager.syncProfile({ profile: pc.profile, sources: [mine], fingerprint: 'pc-1' });
+  await phone.manager.syncProfile({ profile: phone.profile, sources: [await source(phone.root, 'chats/B/talk.jsonl', 'phone\n')], fingerprint: 'phone-1' });
+
+  // PC takes the phone's data, sends the two together, then undoes it.
+  await pc.manager.devices({ atMostEvery: 0 });
+  const theirs = await pc.manager.readDevice('dev-phone');
+  await pc.manager.tookDevice(theirs.device, theirs.snapshot, [], 'kept-1');
+  const both = [mine, await source(pc.root, 'chats/B/talk.jsonl', 'phone\n')];
+  await pc.manager.syncProfile({ profile: pc.profile, sources: both, fingerprint: 'pc-2' });
+  assert.equal((await phone.manager.devices({ atMostEvery: 0 }))?.ahead?.relation, 'newer');
+  await pc.manager.swappedAside('kept-1', 'kept-2');
+  assert.equal((await pc.manager.devices({ atMostEvery: 0 }))?.ahead, null, 'and is not asked again about what it just gave back');
+  await pc.manager.syncProfile({ profile: pc.profile, sources: [mine], fingerprint: 'pc-3' });
+  assert.equal((await phone.manager.devices({ atMostEvery: 0 }))?.ahead?.relation, 'both', 'the phone has chats this one lacks');
+
+  // The undo of something else changes nothing, and going forward again holds everything.
+  await pc.manager.swappedAside('kept-1', 'kept-9');
+  assert.equal((await phone.manager.devices({ atMostEvery: 0 }))?.ahead?.relation, 'both');
+  await pc.manager.swappedAside('kept-2', 'kept-3');
+  await pc.manager.syncProfile({ profile: pc.profile, sources: both, fingerprint: 'pc-4' });
+  assert.equal((await phone.manager.devices({ atMostEvery: 0 }))?.ahead?.relation, 'newer');
+});
