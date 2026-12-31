@@ -85,6 +85,8 @@
 .stm .hero-side { display: flex; flex-direction: column; gap: 14px; padding: 16px; min-width: 0; }
 .stm .hero-state { display: flex; align-items: center; gap: 10px; font-size: 19px; letter-spacing: -.01em; }
 .stm .hero-state .dot { width: 11px; height: 11px; }
+.stm .hero-version { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.stm .hero-version .logo { box-sizing: border-box; padding: 1px; border-radius: 4px; background: #1d1413; }
 .stm .hero-acts { display: flex; gap: 10px; align-items: center; }
 .stm .hero-acts > .btn { padding: 0 8px; }
 .stm .hero-work { display: flex; flex-direction: column; gap: 10px; }

@@ -1,38 +1,33 @@
 /**
- * Top notice cards rendered above the hero on HomeScreen (at most two at once).
+ * The cards above the hero, at most two at once, and the one inside it.
  */
 import { useEffect, useRef, useState } from 'react';
+import { CircleArrowUp } from 'lucide-react';
 import { formatBytes, type Job, type LegalReview, type ManagerRelease } from '../../../../packages/contracts/src/index.js';
 import { legalRevision } from '../../../../packages/legal/src/index.js';
 import { appFeatures, updateApp, type AppUpdateEvent } from '../app-bridge.js';
 import type { CloudProvider } from '../cloud-connect.js';
 import { useConnect } from './connect.js';
-import { providerDisplayName, type HomeNotice } from './home-model.js';
+import { providerDisplayName, type HomeNotice, type InstallWork } from './home-model.js';
 import { Bar, Button, Icon, Notice, useEasedPercent, useTalk } from './kit.js';
 import { Refusal, useAct, useManager } from './manager.js';
+import { Badge } from './parts.js';
 import { useRestore } from './restore.js';
 import type { Place } from './shell.js';
+import { useInstall } from './version.js';
 
 export interface HomeNoticeCardProps {
   readonly notice: HomeNotice;
   readonly go: (place: Place) => void;
-  readonly running: boolean;
   readonly onDismissWentBack: (id: string) => void;
   readonly onDismissManagerRelease: (version: string) => void;
+  readonly onDismissTavern: (version: string) => void;
 }
 
-export function HomeNoticeCard({ notice, go, running, onDismissWentBack, onDismissManagerRelease }: HomeNoticeCardProps) {
+export function HomeNoticeCard({ notice, go, onDismissWentBack, onDismissManagerRelease, onDismissTavern }: HomeNoticeCardProps) {
   switch (notice.kind) {
     case 'reconnect':
       return <ReconnectNotice provider={notice.provider} />;
-    case 'install':
-      return <InstallNotice
-        job={notice.job}
-        target={notice.target}
-        progress={notice.progress}
-        stoppable={notice.stoppable}
-        running={running}
-      />;
     case 'wentBack':
       return <WentBackNotice message={notice.message} onDismiss={() => onDismissWentBack(notice.id)} />;
     case 'operation':
@@ -45,6 +40,8 @@ export function HomeNoticeCard({ notice, go, running, onDismissWentBack, onDismi
       return <LegalNotice legal={notice.legal} />;
     case 'stmUpdate':
       return <StmUpdateNotice release={notice.release} onDismiss={() => onDismissManagerRelease(notice.release.version)} />;
+    case 'tavernUpdate':
+      return <TavernUpdateNotice version={notice.version} onDismiss={() => onDismissTavern(notice.version)} />;
   }
 }
 
@@ -53,6 +50,7 @@ function ReconnectNotice({ provider }: { provider: CloudProvider }) {
   const { connect, waiting } = useConnect();
   return <Notice
     tone="bad"
+    lead={<Badge icon={provider === 'google' ? 'drive' : 'cloudflare'} />}
     title={t('homeview.noticeBackupStopped')}
     note={t('homeview.noticeBackupReconnect', { provider: providerDisplayName(provider) })}
     action={
@@ -63,40 +61,47 @@ function ReconnectNotice({ provider }: { provider: CloudProvider }) {
   />;
 }
 
-function InstallNotice({ job, target, progress, stoppable, running }: {
-  job: Job | null;
-  target: string | null;
-  progress: { readonly step: string; readonly stepCode?: string; readonly stepParams?: Readonly<Record<string, string | number>>; readonly progress: number };
-  stoppable: boolean;
-  running: boolean;
-}) {
+/** A version being made ready, inside the hero. */
+export function InstallProgress({ work, running }: { work: InstallWork; running: boolean }) {
   const { t, call, stepText } = useManager();
   const [stopping, act] = useAct();
+  const { progress, job, target, stoppable } = work;
   const eased = useEasedPercent(Number.isFinite(progress.progress) ? Math.min(100, Math.max(0, progress.progress)) : null);
   const percent = eased === null ? null : Math.round(eased);
-  const detail = stepText(progress);
-  const title = target ? t('homeview.preparingVersion', { version: target }) : t('homeview.preparingUpdate');
-  const stop = () => {
-    if (!job) return;
-    act(async () => {
-      await call('POST', `/api/v1/jobs/${encodeURIComponent(job.id)}/cancel`);
-    });
-  };
-  return <div className="card" style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 10 }} role="status">
+  return <div className="hero-work" role="status">
     <div className="line">
-      <b className="grow">{title}</b>
+      <b className="grow">{target ? t('homeview.preparingVersion', { version: target }) : t('homeview.preparingUpdate')}</b>
       {percent !== null ? <span className="mu nums">{percent}%</span> : null}
-      {stoppable ? <Button size="small" disabled={stopping} onClick={stop}>{t('homeview.cancel')}</Button> : null}
+      {stoppable && job ? <Button size="small" disabled={stopping} onClick={() => act(async () => { await call('POST', `/api/v1/jobs/${encodeURIComponent(job.id)}/cancel`); })}>{t('homeview.cancel')}</Button> : null}
     </div>
     <Bar percent={percent} />
-    <p className="sm mu">{running ? t('homeview.stillUsable') : detail}</p>
+    <span className="sm mu">{running ? t('homeview.stillUsable') : stepText(progress)}</span>
   </div>;
+}
+
+function TavernUpdateNotice({ version, onDismiss }: { version: string; onDismiss: () => void }) {
+  const { t } = useManager();
+  const { say } = useTalk();
+  const install = useInstall();
+  const [busy, act] = useAct();
+  return <Notice
+    lead={<Badge icon="sillytavern" />}
+    title={t('homeview.tavernUpdateTitle', { version })}
+    action={<span className="line" style={{ gap: 4 }}>
+      <Button size="small" tone="go" disabled={busy} onClick={() => act(async () => {
+        await install('latest');
+        say(t('version.preparingOne', { version }));
+      })}><CircleArrowUp size={17} aria-hidden="true" />{t('homeview.update')}</Button>
+      <button type="button" className="btn-icon" aria-label={t('homeview.later')} onClick={onDismiss}><Icon name="close" size={20} /></button>
+    </span>}
+  />;
 }
 
 function WentBackNotice({ message, onDismiss }: { message: string; onDismiss: () => void }) {
   const { t } = useManager();
   return <Notice
     tone="bad"
+    lead={<Badge icon="sillytavern" />}
     title={t('version.wentBackTitle')}
     note={message}
     action={
@@ -248,6 +253,7 @@ function StmUpdateNotice({ release, onDismiss }: { release: ManagerRelease; onDi
           : t('homeview.stmUpdateStarting');
     return <div className="card" style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 10 }} role="status">
       <div className="line">
+        <Badge icon="stm" />
         <b className="grow">{t('homeview.stmUpdateTitle', { version: release.version })}</b>
         {updateEvent.state === 'progress' ? (
           <Button size="small" onClick={() => abort.current?.abort()}>{t('homeview.cancel')}</Button>
@@ -259,6 +265,7 @@ function StmUpdateNotice({ release, onDismiss }: { release: ManagerRelease; onDi
   }
 
   return <Notice
+    lead={<Badge icon="stm" />}
     title={t('homeview.stmUpdateTitle', { version: release.version })}
     action={
       <div className="line" style={{ gap: 4 }}>

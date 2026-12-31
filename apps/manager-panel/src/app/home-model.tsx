@@ -1,6 +1,6 @@
 /**
- * Pure view models for HomeScreen: hero status, summary rows, and the
- * prioritized top notice queue (at most two cards at once).
+ * What the home screen says, worked out apart from how it is drawn: the state of
+ * SillyTavern, whether the chats are safe, and which notices come first.
  */
 import {
   availableUpdate, machineName,
@@ -21,7 +21,7 @@ import type { Resources } from './manager.js';
 /** Never crowd the overview with more than two cards above the hero. */
 export const MAX_HOME_NOTICES = 2;
 
-export type OptimisticProcess = 'starting' | 'stopping' | null;
+export type OptimisticProcess = 'starting' | 'stopping' | 'restarting' | null;
 
 export interface ProcessHeroView {
   readonly status: ProcessStatus;
@@ -36,6 +36,8 @@ export interface ProcessHeroView {
 export function resolveProcessStatus(server: ProcessStatus, optimistic: OptimisticProcess): ProcessStatus {
   if (optimistic === 'stopping' && server !== 'stopped') return 'stopping';
   if (optimistic === 'starting' && (server === 'stopped' || server === 'error')) return 'starting';
+  // Going down is part of coming back up; one word for the whole of it.
+  if (optimistic === 'restarting') return 'starting';
   return server;
 }
 
@@ -73,19 +75,13 @@ export interface RowSummary {
   readonly tone: Tone;
 }
 
-/** Count how many remote-access paths are active right now. */
-export function countAccessWays(status: Pick<ConsoleStatus, 'security' | 'tunnel'>): number {
-  const wifi = status.security.lan === true;
-  const tailscale = status.security.tailscale?.enabled === true && status.security.tailscale.status === 'ready';
-  const link = status.tunnel.mode !== 'off';
-  return [wifi, tailscale, link].filter(Boolean).length;
-}
-
-export function selectAccessRow(status: Pick<ConsoleStatus, 'security' | 'tunnel'>, t: Translate): RowSummary {
-  const count = countAccessWays(status);
-  if (count === 0) return { value: t('homeview.accessOff'), tone: 'mu' };
-  const value = count === 1 ? t('homeview.accessOnOne') : t('homeview.accessOnMany', { count });
-  return { value, tone: 'ok' };
+/** The ways in from another device that are on right now, by name. */
+export function selectAccessWays(status: Pick<ConsoleStatus, 'security' | 'tunnel'>, t: Translate): readonly string[] {
+  return [
+    ...(status.security.lan === true ? ['Wi-Fi'] : []),
+    ...(status.security.tailscale?.enabled === true && status.security.tailscale.status === 'ready' ? ['Tailscale'] : []),
+    ...(status.tunnel.mode !== 'off' ? [t('homeview.wayOnline')] : []),
+  ];
 }
 
 function parseMissingCount(detail: string | null): number | null {
@@ -96,41 +92,41 @@ function parseMissingCount(detail: string | null): number | null {
   return Number.isFinite(count) && count > 0 ? count : null;
 }
 
-/** Summarize backup health for the overview row; null while still loading. */
-export function selectBackupRow(
+export interface SafetyView {
+  readonly title: string;
+  readonly note: string | null;
+  readonly tone: Tone;
+  /** What the one button does: back up again, or go where backing up is turned on. */
+  readonly act: 'backup' | 'setUp' | 'look';
+}
+
+/** Whether the chats are safe, in one line; null while that is not known yet. */
+export function selectSafety(
   health: BackupHealth | null,
-  options: { readonly t: Translate; readonly locale: LocaleCode; readonly fail: Fail; readonly now?: number },
-): RowSummary | null {
+  options: { readonly t: Translate; readonly locale: LocaleCode; readonly now?: number },
+): SafetyView | null {
   if (health === null) return null;
-  const { t, locale, fail, now } = options;
-  if (health.trouble === null) {
-    // The same moment the data page shows. A copy on this very machine is one
-    // too, but losing the machine loses it, so it does not read as safe.
-    const lastAt = health.cloud.on && health.cloud.lastAt ? health.cloud.lastAt : latestBackupAt(health);
-    if (lastAt !== null) {
-      const when = formatRelativeTime(lastAt, locale, now);
-      return health.cloud.on && health.cloud.lastAt
-        ? { value: t('homeview.backupOk', { when }), tone: 'ok' }
-        : { value: t('homeview.backupHereOnly', { when }), tone: 'mu' };
-    }
-    return { value: t('homeview.backupNone'), tone: health.local.on || health.cloud.on ? 'mu' : 'bad' };
-  }
-  switch (health.trouble.code) {
+  const { t, locale, now } = options;
+  const ago = (at: string | null): string | null => at === null ? null : formatRelativeTime(at, locale, now);
+  switch (health.trouble?.code) {
     case 'nowhere':
-      return { value: t('homeview.backupNone'), tone: 'bad' };
+      return { title: t('homeview.backupNone'), note: null, tone: 'bad', act: 'setUp' };
     case 'reconnect_required':
     case 'failing':
-      return { value: t('homeview.backupStopped'), tone: 'bad' };
+      return { title: t('homeview.backupStopped'), note: ago(health.cloud.lastAt ?? health.local.lastAt), tone: 'bad', act: 'look' };
     case 'incomplete': {
-      const count = parseMissingCount(health.trouble.detail);
-      const value = count === 1
-        ? t('homeview.backupMissingOne')
-        : count !== null
-          ? t('homeview.backupMissingMany', { count })
-          : t('homeview.backupMissingSome');
-      return { value, tone: 'bad' };
+      const count = parseMissingCount(health.trouble?.detail ?? null);
+      const note = count === 1 ? t('homeview.backupMissingOne') : count !== null ? t('homeview.backupMissingMany', { count }) : t('homeview.backupMissingSome');
+      return { title: t('homeview.backupPartly'), note, tone: 'bad', act: 'look' };
     }
+    case undefined:
+      break;
   }
+  if (health.cloud.on) return { title: health.cloud.lastAt ? t('homeview.backupOk') : t('homeview.backupNotYet'), note: ago(health.cloud.lastAt), tone: health.cloud.lastAt ? 'ok' : 'mu', act: 'backup' };
+  // A copy on this very machine is one too, but losing the machine loses it, so
+  // it does not read as safe.
+  const here = latestBackupAt(health);
+  return here ? { title: t('homeview.backupHereOnly'), note: ago(here), tone: 'mu', act: 'setUp' } : { title: t('homeview.backupNone'), note: null, tone: 'bad', act: 'setUp' };
 }
 
 /** Strip a leading `v` before numeric release tags (`v1.13.4` -> `1.13.4`). */
@@ -145,20 +141,34 @@ export function readyInstallation(installations: Resources['installations'] | nu
   return active ?? installations.installations.find((item) => item.status === 'ready') ?? null;
 }
 
-/** Summarize the installed SillyTavern version; avoids flashing "up to date" before versions load. */
-export function selectVersionRow(
-  installations: Resources['installations'] | null,
-  versions: readonly VersionOption[] | null,
-  t: Translate,
-): RowSummary | null {
+/** The version of SillyTavern that is in use, as people write it. */
+export function installedVersion(installations: Resources['installations'] | null): string | null {
   const current = readyInstallation(installations);
-  if (!current) return null;
-  const version = formatVersionTag(current.resolvedRef || current.selector);
-  if (versions === null) return { value: version, tone: 'mu' };
-  const update = availableUpdate(versions, current);
-  if (update) return { value: t('homeview.versionUpdate', { version }), tone: 'go' };
-  if (current.selector === 'staging') return { value: version, tone: 'mu' };
-  return { value: t('homeview.versionLatest', { version }), tone: 'mu' };
+  return current ? formatVersionTag(current.resolvedRef || current.selector) : null;
+}
+
+/** A newer SillyTavern than the one in use; null too while either is unknown. */
+export function newerTavern(installations: Resources['installations'] | null, versions: readonly VersionOption[] | null): string | null {
+  const found = versions === null ? null : availableUpdate(versions, readyInstallation(installations));
+  return found ? formatVersionTag(found.label) : null;
+}
+
+export interface InstallWork {
+  readonly job: Job | null;
+  readonly target: string | null;
+  readonly progress: InstallProgressView;
+  readonly stoppable: boolean;
+}
+
+/** A version being made ready, which the hero shows where it is going to run. */
+export function selectInstallWork(status: Pick<ConsoleStatus, 'install'>, installations: Resources['installations'] | null, reachedStartJobId: string | null): InstallWork | null {
+  const pending = installations?.installations.find((item) => item.id === status.install?.installationId)
+    ?? installations?.installations.find((item) => item.status !== 'ready' && item.status !== 'failed');
+  const progress = activeInstallProgress(pending, status.install);
+  if (!progress) return null;
+  const raw = pending?.resolvedRef || pending?.selector || (typeof progress.stepParams?.ref === 'string' ? progress.stepParams.ref : null);
+  const reachedStart = status.install !== null && status.install.id === reachedStartJobId;
+  return { job: status.install, target: raw ? formatVersionTag(raw) : null, progress, stoppable: status.install !== null && isInstallStoppable(progress.stepCode, reachedStart) };
 }
 
 /** Which OAuth cloud provider needs re-authentication, when backup health asks for it. */
@@ -191,25 +201,27 @@ export function formatDeviceAheadSubtitle(
 
 export type HomeNotice =
   | { readonly kind: 'reconnect'; readonly provider: CloudProvider }
-  | { readonly kind: 'install'; readonly job: Job | null; readonly target: string | null; readonly progress: InstallProgressView; readonly stoppable: boolean }
   | { readonly kind: 'wentBack'; readonly id: string; readonly message: string }
   | { readonly kind: 'operation'; readonly job: Job }
   | { readonly kind: 'device'; readonly device: OtherDevice; readonly name: string; readonly subtitle: string }
   | { readonly kind: 'ephemeral'; readonly canConnectDrive: boolean }
   | { readonly kind: 'legal'; readonly legal: LegalReview }
-  | { readonly kind: 'stmUpdate'; readonly release: ManagerRelease };
+  | { readonly kind: 'stmUpdate'; readonly release: ManagerRelease }
+  | { readonly kind: 'tavernUpdate'; readonly version: string };
 
 export interface SelectHomeNoticesInput {
   readonly status: ConsoleStatus;
-  readonly installations: Resources['installations'] | null;
   readonly health: BackupHealth | null;
   readonly r2: Resources['r2'] | null;
   readonly legal: LegalReview | null;
   readonly update: ManagerUpdateStatus | null;
   readonly dismissedManagerRelease: string | null;
+  /** A newer SillyTavern, unless the reader has put that one off. */
+  readonly newerTavern: string | null;
+  /** Making a version ready is shown in the hero and speaks for itself. */
+  readonly installing: boolean;
   readonly archives: readonly BackupManifest[];
   readonly activeProfileId: string | null;
-  readonly reachedStartJobId: string | null;
   readonly wentBackNotice: { readonly id: string; readonly message: string } | null;
   readonly t: Translate;
   readonly locale: LocaleCode;
@@ -218,13 +230,13 @@ export interface SelectHomeNoticesInput {
 
 /**
  * Pick up to two notices for the top of HomeScreen, in strict priority order:
- * (a) backup reconnect, (b) install / wentBack / background operation,
+ * (a) backup reconnect, (b) a switch that was taken back, or work under way,
  * (c) newer device, (d) ephemeral storage without cloud backup,
- * (e) revised terms, (f) newer STM release.
+ * (e) revised terms, (f) newer SillyTavern, (g) newer STM.
  */
 export function selectHomeNotices(input: SelectHomeNoticesInput): readonly HomeNotice[] {
   const notices: HomeNotice[] = [];
-  const { status, installations, health, r2, legal, update, dismissedManagerRelease, archives, activeProfileId, reachedStartJobId, wentBackNotice, t, locale, now } = input;
+  const { status, installing, health, r2, legal, update, dismissedManagerRelease, newerTavern: newer, archives, activeProfileId, wentBackNotice, t, locale, now } = input;
 
   // (a) Backup paused because cloud sign-in expired.
   if (health?.trouble?.code === 'reconnect_required') {
@@ -232,20 +244,11 @@ export function selectHomeNotices(input: SelectHomeNoticesInput): readonly HomeN
     if (provider) notices.push({ kind: 'reconnect', provider });
   }
 
-  // (b) Preparing a SillyTavern version, a just-reverted switch, or a background job.
-  const pendingInstall = installations?.installations.find((item) => item.id === status.install?.installationId)
-    ?? installations?.installations.find((item) => item.status !== 'ready' && item.status !== 'failed');
-  const installProgress = activeInstallProgress(pendingInstall, status.install);
-  if (installProgress) {
-    const rawTarget = pendingInstall?.resolvedRef || pendingInstall?.selector
-      || (typeof installProgress.stepParams?.ref === 'string' ? installProgress.stepParams.ref : null);
-    const target = rawTarget ? formatVersionTag(rawTarget) : null;
-    const reachedStart = status.install !== null && status.install.id === reachedStartJobId;
-    const stoppable = status.install !== null && isInstallStoppable(installProgress.stepCode, reachedStart);
-    notices.push({ kind: 'install', job: status.install, target, progress: installProgress, stoppable });
-  } else if (wentBackNotice) {
+  // (b) A switch that was taken back, or something running that has no place of
+  // its own on the screen. Backing up has one: the line under the buttons.
+  if (!installing && wentBackNotice) {
     notices.push({ kind: 'wentBack', id: wentBackNotice.id, message: wentBackNotice.message });
-  } else if (status.operation && (status.operation.state === 'running' || status.operation.state === 'queued')) {
+  } else if (status.operation && status.operation.kind !== 'r2Upload' && (status.operation.state === 'running' || status.operation.state === 'queued')) {
     notices.push({ kind: 'operation', job: status.operation });
   }
 
@@ -267,7 +270,10 @@ export function selectHomeNotices(input: SelectHomeNoticesInput): readonly HomeN
     notices.push({ kind: 'legal', legal });
   }
 
-  // (f) Newer STM release available and not dismissed.
+  // (f) Newer SillyTavern, which is not offered while one is being made ready.
+  if (newer && !installing) notices.push({ kind: 'tavernUpdate', version: newer });
+
+  // (g) Newer STM release available and not dismissed.
   if (update?.update && shouldShowManagerRelease(update.update, dismissedManagerRelease)) {
     notices.push({ kind: 'stmUpdate', release: update.update });
   }

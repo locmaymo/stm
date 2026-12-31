@@ -7,18 +7,18 @@ import type {
 import { failures, translator } from '../src/i18n.js';
 import {
   MAX_HOME_NOTICES,
-  countAccessWays,
+  installedVersion,
+  newerTavern,
   reconnectProvider,
-  selectAccessRow,
-  selectBackupRow,
+  selectAccessWays,
   selectHomeNotices,
+  selectInstallWork,
   selectProcessHero,
-  selectVersionRow,
+  selectSafety,
 } from '../src/app/home-model.js';
 import type { Resources } from '../src/app/manager.js';
 
 const vi = translator('vi');
-const en = translator('en');
 const viFail = failures('vi');
 
 function makeProcess(overrides: Partial<ProcessState> = {}): ProcessState {
@@ -156,89 +156,54 @@ test('selectProcessHero maps all process states, allows Stop while starting, and
   assert.equal(stopping.markState, 'busy');
   assert.equal(stopping.canStop, false);
 
+  // Restarting is one thing to the reader, and can be stopped half way.
+  const restarting = selectProcessHero(makeProcess({ status: 'stopping' }), 'restarting', { t: vi, fail: viFail });
+  assert.equal(restarting.label, 'Đang khởi động');
+  assert.equal(restarting.canStop, true);
+
   const errored = selectProcessHero(makeProcess({ status: 'error', error: 'SillyTavern exited with code 1' }), null, { t: vi, fail: viFail });
   assert.equal(errored.label, 'Bị lỗi');
   assert.equal(errored.tone, 'bad');
   assert.equal(errored.error, 'SillyTavern exited with code 1');
 });
 
-test('selectAccessRow counts wifi, ready tailscale, and active tunnel link', () => {
+test('the ways in are named, and one that is not ready is not a way in', () => {
   const off = makeStatus();
-  assert.equal(countAccessWays(off), 0);
-  assert.deepEqual(selectAccessRow(off, vi), { value: 'Đang tắt', tone: 'mu' });
-
-  // Tailscale enabled but status off must not count.
-  const tailNotReady = makeStatus({
-    security: { ...off.security, lan: true, tailscale: { status: 'off', enabled: true, url: null } },
-  });
-  assert.equal(countAccessWays(tailNotReady), 1);
-  assert.deepEqual(selectAccessRow(tailNotReady, vi), { value: '1 cách đang bật', tone: 'ok' });
-  assert.deepEqual(selectAccessRow(tailNotReady, en), { value: '1 way on', tone: 'ok' });
-
-  const two = makeStatus({
-    security: { ...off.security, lan: true, tailscale: { status: 'ready', enabled: true, url: 'http://phone:8001' } },
-  });
-  assert.equal(countAccessWays(two), 2);
-  assert.deepEqual(selectAccessRow(two, vi), { value: '2 cách đang bật', tone: 'ok' });
-
-  const allThree = makeStatus({
+  assert.deepEqual(selectAccessWays(off, vi), []);
+  const notReady = makeStatus({ security: { ...off.security, lan: true, tailscale: { status: 'off', enabled: true, url: null } } });
+  assert.deepEqual(selectAccessWays(notReady, vi), ['Wi-Fi']);
+  const all = makeStatus({
     security: { ...off.security, lan: true, tailscale: { status: 'ready', enabled: true, url: 'http://phone:8001' } },
     tunnel: { mode: 'quick', status: 'running', url: 'https://demo.example', startedAt: null, error: null },
   });
-  assert.equal(countAccessWays(allThree), 3);
-  assert.deepEqual(selectAccessRow(allThree, en), { value: '3 ways on', tone: 'ok' });
+  assert.deepEqual(selectAccessWays(all, vi), ['Wi-Fi', 'Tailscale', 'Online']);
 });
 
-test('selectBackupRow returns null while loading and formats ok, missing, stopped, and nowhere states', () => {
+test('the chats are called backed up only when they are somewhere else, and there is always one useful press', () => {
   const now = Date.parse('2026-12-30T12:00:00.000Z');
-  assert.equal(selectBackupRow(null, { t: vi, locale: 'vi', fail: viFail, now }), null);
-
-  assert.deepEqual(
-    selectBackupRow(makeHealth(), { t: vi, locale: 'vi', fail: viFail, now }),
-    { value: 'Đủ, 12 phút trước', tone: 'ok' },
-  );
-  // A copy only on this machine is a copy, and does not pass for a safe one.
-  assert.deepEqual(
-    selectBackupRow(makeHealth({ cloud: { on: false, lastAt: null } }), { t: vi, locale: 'vi', fail: viFail, now }),
-    { value: 'Chỉ trên máy này, 12 phút trước', tone: 'mu' },
-  );
-  assert.deepEqual(
-    selectBackupRow(makeHealth({ trouble: { code: 'nowhere', since: null, detail: null } }), { t: vi, locale: 'vi', fail: viFail, now }),
-    { value: 'Chưa có bản sao', tone: 'bad' },
-  );
-  assert.deepEqual(
-    selectBackupRow(makeHealth({ trouble: { code: 'reconnect_required', since: null, detail: null } }), { t: vi, locale: 'vi', fail: viFail, now }),
-    { value: 'Đang dừng', tone: 'bad' },
-  );
-  assert.deepEqual(
-    selectBackupRow(makeHealth({ trouble: { code: 'incomplete', since: null, detail: '3' } }), { t: vi, locale: 'vi', fail: viFail, now }),
-    { value: 'Thiếu 3 tệp', tone: 'bad' },
-  );
-  assert.deepEqual(
-    selectBackupRow(makeHealth({ trouble: { code: 'incomplete', since: null, detail: '1' } }), { t: en, locale: 'en', fail: viFail, now }),
-    { value: 'Missing 1 file', tone: 'bad' },
-  );
+  const say = (overrides: Partial<BackupHealth>) => selectSafety(makeHealth(overrides), { t: vi, locale: 'vi', now });
+  assert.equal(selectSafety(null, { t: vi, locale: 'vi', now }), null);
+  assert.deepEqual(say({}), { title: 'Đã sao lưu', note: '12 phút trước', tone: 'ok', act: 'backup' });
+  assert.deepEqual(say({ cloud: { on: true, lastAt: null } }), { title: 'Đã bật sao lưu', note: null, tone: 'mu', act: 'backup' });
+  assert.deepEqual(say({ cloud: { on: false, lastAt: null } }), { title: 'Chỉ có ở máy này', note: '12 phút trước', tone: 'mu', act: 'setUp' });
+  assert.deepEqual(say({ trouble: { code: 'nowhere', since: null, detail: null } }), { title: 'Chưa sao lưu', note: null, tone: 'bad', act: 'setUp' });
+  assert.equal(say({ trouble: { code: 'reconnect_required', since: null, detail: null } })?.act, 'look');
+  assert.deepEqual(say({ trouble: { code: 'incomplete', since: null, detail: '3' } }), { title: 'Sao lưu còn thiếu', note: 'Thiếu 3 tệp', tone: 'bad', act: 'look' });
 });
 
-test('selectVersionRow avoids flashing up-to-date before versions load and highlights newer releases', () => {
-  const installed: Resources['installations'] = { installations: [makeInstallation()], activeInstallationId: 'inst-1' };
+test('a newer SillyTavern is claimed only once the versions are known', () => {
+  const at = (selector: Installation['selector'], resolvedRef: string): Resources['installations'] => ({ installations: [makeInstallation({ selector, resolvedRef })], activeInstallationId: 'inst-1' });
   const versions: VersionOption[] = [
     { selector: 'latest', label: '1.14.0', ref: 'v1.14.0', channel: 'release', tag: '1.14.0', publishedAt: null },
     { selector: '1.13.4', label: '1.13.4', ref: 'v1.13.4', channel: 'release', tag: '1.13.4', publishedAt: null },
   ];
-
-  // Before versions arrive, show only the installed version without claiming up to date.
-  assert.deepEqual(selectVersionRow(installed, null, vi), { value: '1.13.4', tone: 'mu' });
-  assert.deepEqual(selectVersionRow(installed, versions, vi), { value: '1.13.4, có bản mới', tone: 'go' });
-
-  const upToDate: Resources['installations'] = {
-    installations: [makeInstallation({ selector: 'latest', resolvedRef: 'v1.14.0' })],
-    activeInstallationId: 'inst-1',
-  };
-  assert.deepEqual(selectVersionRow(upToDate, versions, vi), { value: '1.14.0, mới nhất', tone: 'mu' });
+  assert.equal(installedVersion(at('1.13.4', 'v1.13.4')), '1.13.4');
+  assert.equal(newerTavern(at('1.13.4', 'v1.13.4'), null), null);
+  assert.equal(newerTavern(at('1.13.4', 'v1.13.4'), versions), '1.14.0');
+  assert.equal(newerTavern(at('latest', 'v1.14.0'), versions), null);
 });
 
-test('selectHomeNotices enforces priority order (a)-(f) and caps at 2 cards', () => {
+test('selectHomeNotices enforces priority order and caps at 2 cards', () => {
   const now = Date.parse('2026-12-30T12:00:00.000Z');
   const ahead: OtherDevice = {
     id: 'dev-pc',
@@ -285,10 +250,11 @@ test('selectHomeNotices enforces priority order (a)-(f) and caps at 2 cards', ()
     update: { version: '1.4.0', name: null, notes: 'Fixes', url: 'https://releases.example/v1.4.0', publishedAt: null },
   };
 
-  // All 6 eligible at once -> only (a) reconnect and (b) install survive.
+  // All of them at once: only reconnecting and the newer device survive.
   const topTwo = selectHomeNotices({
     status: makeStatus({ install: installJob, devices: { thisDevice: { id: 'this', label: 'Phone' }, others: [ahead], ahead, checkedAt: null } }),
-    installations: { installations: [makeInstallation()], activeInstallationId: 'inst-1' },
+    installing: false,
+    newerTavern: null,
     health: makeHealth({ trouble: { code: 'reconnect_required', since: null, detail: null } }),
     r2: makeR2({ durable: false, configured: false, googleState: 'reconnect_required', mode: 'google' }),
     legal,
@@ -296,7 +262,6 @@ test('selectHomeNotices enforces priority order (a)-(f) and caps at 2 cards', ()
     dismissedManagerRelease: null,
     archives,
     activeProfileId: 'prof-1',
-    reachedStartJobId: null,
     wentBackNotice: null,
     t: vi,
     locale: 'vi',
@@ -305,37 +270,30 @@ test('selectHomeNotices enforces priority order (a)-(f) and caps at 2 cards', ()
   assert.equal(topTwo.length, MAX_HOME_NOTICES);
   assert.equal(topTwo[0]?.kind, 'reconnect');
   if (topTwo[0]?.kind === 'reconnect') assert.equal(topTwo[0].provider, 'google');
-  assert.equal(topTwo[1]?.kind, 'install');
-  if (topTwo[1]?.kind === 'install') {
-    assert.equal(topTwo[1].stoppable, true);
-    assert.equal(topTwo[1].target, '1.14.0');
-  }
+  assert.equal(topTwo[1]?.kind, 'device');
 
-  // Once install reaches job.startingSillyTavern, Stop is hidden even if stepCode changes later.
-  const nonStoppable = selectHomeNotices({
-    status: makeStatus({ install: { ...installJob, stepCode: 'job.startingSillyTavern' } }),
-    installations: { installations: [makeInstallation()], activeInstallationId: 'inst-1' },
-    health: makeHealth(),
-    r2: makeR2({ durable: true, configured: true }),
-    legal: null,
-    update: null,
-    dismissedManagerRelease: null,
-    archives,
-    activeProfileId: 'prof-1',
-    reachedStartJobId: installJob.id,
-    wentBackNotice: null,
-    t: vi,
-    locale: 'vi',
-    now,
-  });
-  assert.equal(nonStoppable.length, 1);
-  assert.equal(nonStoppable[0]?.kind, 'install');
-  if (nonStoppable[0]?.kind === 'install') assert.equal(nonStoppable[0].stoppable, false);
+  // The version being made ready is shown in the hero, and can be stopped until
+  // it has begun to start SillyTavern, even if the step moves on afterwards.
+  const here: Resources['installations'] = { installations: [makeInstallation()], activeInstallationId: 'inst-1' };
+  const work = selectInstallWork(makeStatus({ install: installJob }), here, null);
+  assert.equal(work?.target, '1.14.0');
+  assert.equal(work?.stoppable, true);
+  assert.equal(selectInstallWork(makeStatus({ install: installJob }), here, installJob.id)?.stoppable, false);
+  assert.equal(selectInstallWork(makeStatus(), here, null), null);
+
+  // Backing up has its own line under the buttons; other work has none.
+  const operation = (kind: Job['kind']) => selectHomeNotices({
+    status: makeStatus({ operation: { ...installJob, kind } }), installing: false, newerTavern: '1.14.0', health: makeHealth(), r2: null, legal: null, update,
+    dismissedManagerRelease: null, archives, activeProfileId: 'prof-1', wentBackNotice: null, t: vi, locale: 'vi', now,
+  }).map((item) => item.kind);
+  assert.deepEqual(operation('r2Upload'), ['tavernUpdate', 'stmUpdate']);
+  assert.deepEqual(operation('restore'), ['operation', 'tavernUpdate']);
 
   // Without (a) and (b), (c) device ahead + (d) ephemeral appear, with "+3 chat" subtitle.
   const cd = selectHomeNotices({
     status: makeStatus({ devices: { thisDevice: { id: 'this', label: 'Phone' }, others: [ahead], ahead, checkedAt: null } }),
-    installations: { installations: [makeInstallation()], activeInstallationId: 'inst-1' },
+    installing: false,
+    newerTavern: null,
     health: makeHealth(),
     r2: makeR2({ durable: false, configured: false }),
     legal,
@@ -343,7 +301,6 @@ test('selectHomeNotices enforces priority order (a)-(f) and caps at 2 cards', ()
     dismissedManagerRelease: null,
     archives,
     activeProfileId: 'prof-1',
-    reachedStartJobId: null,
     wentBackNotice: null,
     t: vi,
     locale: 'vi',
@@ -358,7 +315,8 @@ test('selectHomeNotices enforces priority order (a)-(f) and caps at 2 cards', ()
   // Without (a)-(d), (e) legal + (f) stmUpdate appear; dismissing STM release hides (f).
   const ef = selectHomeNotices({
     status: makeStatus(),
-    installations: { installations: [makeInstallation()], activeInstallationId: 'inst-1' },
+    installing: false,
+    newerTavern: null,
     health: makeHealth(),
     r2: makeR2({ durable: true, configured: true }),
     legal,
@@ -366,7 +324,6 @@ test('selectHomeNotices enforces priority order (a)-(f) and caps at 2 cards', ()
     dismissedManagerRelease: null,
     archives,
     activeProfileId: 'prof-1',
-    reachedStartJobId: null,
     wentBackNotice: null,
     t: vi,
     locale: 'vi',
@@ -376,7 +333,8 @@ test('selectHomeNotices enforces priority order (a)-(f) and caps at 2 cards', ()
 
   const efDismissed = selectHomeNotices({
     status: makeStatus(),
-    installations: { installations: [makeInstallation()], activeInstallationId: 'inst-1' },
+    installing: false,
+    newerTavern: null,
     health: makeHealth(),
     r2: makeR2({ durable: true, configured: true }),
     legal,
@@ -384,7 +342,6 @@ test('selectHomeNotices enforces priority order (a)-(f) and caps at 2 cards', ()
     dismissedManagerRelease: '1.4.0',
     archives,
     activeProfileId: 'prof-1',
-    reachedStartJobId: null,
     wentBackNotice: null,
     t: vi,
     locale: 'vi',
@@ -395,7 +352,8 @@ test('selectHomeNotices enforces priority order (a)-(f) and caps at 2 cards', ()
   // Went-back notice appears in slot (b) when install finished by reverting.
   const reverted = selectHomeNotices({
     status: makeStatus(),
-    installations: { installations: [makeInstallation()], activeInstallationId: 'inst-1' },
+    installing: false,
+    newerTavern: null,
     health: makeHealth(),
     r2: makeR2({ durable: true, configured: true }),
     legal: null,
@@ -403,7 +361,6 @@ test('selectHomeNotices enforces priority order (a)-(f) and caps at 2 cards', ()
     dismissedManagerRelease: null,
     archives,
     activeProfileId: 'prof-1',
-    reachedStartJobId: null,
     wentBackNotice: { id: 'job-inst', message: '1.14.0 không mở được, đã quay về 1.13.4' },
     t: vi,
     locale: 'vi',

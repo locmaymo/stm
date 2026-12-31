@@ -1,12 +1,16 @@
 /**
- * Choosing which SillyTavern version runs, and starting the background switch.
+ * Which SillyTavern runs: the one in use, a newer one, and any other on request.
+ * STM's own version is not here; that is a different program.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
+import { RotateCcw } from 'lucide-react';
 import type { Installation, Job, VersionOption, VersionSelector } from '../../../../packages/contracts/src/index.js';
 import type { Translate } from '../i18n.js';
+import type { LocaleCode } from '../preferences.js';
 import { formatVersionTag, readyInstallation } from './home-model.js';
-import { Button, Options, Sheet, type Option } from './kit.js';
+import { Button, Sheet, useTalk } from './kit.js';
 import { Refusal, useAct, useManager, useResource } from './manager.js';
+import { Badge, Choice, Done, Group, Line } from './parts.js';
 
 /** Maximum versions shown before "Show more" expands the full list. */
 export const MAX_INITIAL_VERSIONS = 5;
@@ -37,6 +41,9 @@ export interface VersionChoice {
   readonly note: string;
   readonly isCurrent: boolean;
   readonly isLatest: boolean;
+  /** One of SillyTavern's own branches, which moves; the rest stay what they are. */
+  readonly branch: 'release' | 'staging' | null;
+  readonly publishedAt: string | null;
 }
 
 export interface VersionChoiceList {
@@ -104,6 +111,8 @@ export function selectVersionChoices(
       note,
       isCurrent,
       isLatest,
+      branch: isBranch ? option.selector as 'release' | 'staging' : null,
+      publishedAt: option.publishedAt,
     };
     if (isBranch) branches.push(choice);
     else releases.push(choice);
@@ -129,6 +138,8 @@ export function selectVersionChoices(
       note: t('version.noteWithCurrent', { note: t('version.stable') }),
       isCurrent: true,
       isLatest: false,
+      branch: null,
+      publishedAt: null,
     };
     // Insert right after latest so it stays near the top.
     all.splice(all.length > 0 && all[0]?.isLatest ? 1 : 0, 0, currentChoice);
@@ -169,68 +180,115 @@ export function useInstall(): (selector: VersionSelector) => Promise<void> {
   }, [call, refresh, t]);
 }
 
-/** Choosing which SillyTavern runs. */
+export type Channel = 'release' | 'staging';
+
+export interface VersionSheetView {
+  readonly current: VersionChoice | null;
+  /** The one version worth a card of its own: newer than what is in use. */
+  readonly featured: VersionChoice | null;
+  readonly others: readonly VersionChoice[];
+}
+
+/**
+ * The same versions, sorted for a reader who has chosen how new they want it.
+ *
+ * On Release, Staging is not offered at all; on Staging, it comes first and
+ * everything released is still there to go back to.
+ */
+export function selectVersionSheet(list: VersionChoiceList, channel: Channel): VersionSheetView {
+  const current = list.all.find((item) => item.isCurrent) ?? null;
+  const staging = list.all.find((item) => item.branch === 'staging') ?? null;
+  const latest = list.all.find((item) => item.isLatest) ?? null;
+  const wanted = channel === 'staging' ? staging : latest;
+  const featured = wanted && !wanted.isCurrent ? wanted : null;
+  const others = list.all.filter((item) => item !== featured && (channel === 'staging' || item.branch !== 'staging' || item.isCurrent));
+  return { current, featured, others };
+}
+
+/** What was in use before this one, for going back in one press. */
+export function previousVersion(installations: readonly Installation[], activeId: string | null): string | null {
+  const active = installations.find((item) => item.id === activeId);
+  if (!active) return null;
+  const before = installations
+    .filter((item) => item.id !== activeId && item.status === 'ready' && item.resolvedRef !== active.resolvedRef)
+    .sort((left, right) => (right.activatedAt ?? '').localeCompare(left.activatedAt ?? ''))[0];
+  return before?.resolvedRef ?? null;
+}
+
+function releasedOn(iso: string | null, locale: LocaleCode): string | null {
+  const at = iso === null ? Number.NaN : Date.parse(iso);
+  return Number.isNaN(at) ? null : new Date(at).toLocaleDateString(locale === 'vi' ? 'vi-VN' : 'en-GB', { day: 'numeric', month: 'numeric', year: 'numeric' });
+}
+
 export function VersionSheet({ onClose }: { onClose: () => void }) {
-  const { t, status } = useManager();
+  const { t, preferences, status } = useManager();
+  const { say } = useTalk();
   const versions = useResource('versions');
   const installations = useResource('installations');
   const install = useInstall();
   const [busy, act] = useAct();
   const [expanded, setExpanded] = useState(false);
+  const [picked, setPicked] = useState<Channel | null>(null);
 
   const installed = useMemo(() => readyInstallation(installations), [installations]);
-  const list = useMemo(
-    () => (versions ? selectVersionChoices(versions.versions, installed, t) : null),
-    [versions, installed, t],
-  );
-  const [selected, setSelected] = useState<VersionSelector | null>(null);
+  const list = useMemo(() => (versions ? selectVersionChoices(versions.versions, installed, t) : null), [versions, installed, t]);
+  const channel = picked ?? (installed?.selector === 'staging' ? 'staging' : 'release');
+  const view = list ? selectVersionSheet(list, channel) : null;
+  const previous = previousVersion(installations?.installations ?? [], installations?.activeInstallationId ?? null);
+  const working = busy || Boolean(status?.install);
 
-  useEffect(() => {
-    if (!list) return;
-    setSelected((current) => (current && list.all.some((item) => item.selector === current) ? current : list.defaultSelector));
-  }, [list]);
+  const use = (selector: VersionSelector, label: string): void => act(async () => {
+    await install(selector);
+    say(t('version.preparingOne', { version: label }));
+    onClose();
+  });
 
-  const installing = status?.install !== null && status?.install !== undefined;
-  const visible = list ? (expanded ? list.all : list.initial) : [];
-  const chosen = list?.all.find((item) => item.selector === selected) ?? null;
-
-  const options: readonly Option[] = visible.map((item) => ({
-    id: item.selector,
-    label: item.label,
-    note: item.note,
-    on: item.selector === selected,
-    disabled: busy || installing,
-    onPick: () => setSelected(item.selector),
-  }));
-
-  const submit = () => {
-    if (!chosen || chosen.isCurrent || installing) return;
-    act(async () => {
-      await install(chosen.selector);
-      onClose();
-    });
-  };
-
+  if (!view) return <Sheet t={t} title={t('version.title')} onClose={onClose}>{null}</Sheet>;
+  const { current, featured, others } = view;
+  const shown = expanded ? others : others.slice(0, MAX_INITIAL_VERSIONS);
   return <Sheet t={t} title={t('version.title')} onClose={onClose}>
-    {list ? <>
-      <Options items={options} />
-      {list.hasMore && !expanded ? (
-        <Button tone="text" full onClick={() => setExpanded(true)}>{t('version.showMore')}</Button>
-      ) : null}
-      <Button
-        tone="go"
-        full
-        disabled={busy || installing || !chosen || chosen.isCurrent}
-        onClick={submit}
-      >
-        {installing
-          ? t('version.preparing')
-          : chosen?.isCurrent
-            ? t('version.usingThis')
-            : chosen
-              ? t('version.switchTo', { version: chosen.label })
-              : t('version.usingThis')}
-      </Button>
-    </> : null}
+    <div className="card rows">
+      <Line
+        icon="sillytavern"
+        title={current ? t('version.usingOne', { version: current.label }) : t('version.none')}
+        {...(status?.install ? { note: t('version.preparing') } : {})}
+        // A branch moves under its name, so being on it is not being up to date.
+        {...(current?.branch ? { end: <Button size="small" disabled={working} onClick={() => use(current.selector, current.label)}>{t('homeview.update')}</Button> } : current?.isLatest ? { value: t('version.latest') } : {})}
+      />
+    </div>
+
+    {featured ? <section className="card set-ver-card" aria-label={featured.label}>
+      <div className="line">
+        <Badge icon="sillytavern" />
+        <b className="grow">{featured.label}</b>
+        <span className="tag tag-go">{featured.branch ? t('version.testing') : t('version.newOne')}</span>
+      </div>
+      <Button tone="go" full disabled={working} onClick={() => use(featured.selector, featured.label)}>{t('version.updateTo', { version: featured.label })}</Button>
+    </section> : null}
+
+    <Choice<Channel>
+      label={t('version.channel')}
+      value={channel}
+      options={[{ id: 'release', label: 'Release' }, { id: 'staging', label: 'Staging' }]}
+      onPick={setPicked}
+    />
+
+    <Group title={t('version.others')}>
+      {previous && !featuredIs(featured, previous) ? <Line icon={RotateCcw} title={t('version.goBack', { version: formatVersionTag(previous) })} end={<Button size="small" disabled={working} onClick={() => use(previous as VersionSelector, formatVersionTag(previous))}>{t('version.goBackAct')}</Button>} /> : null}
+      {shown.map((item) => {
+        const day = releasedOn(item.publishedAt, preferences.locale);
+        return <Line
+          key={item.selector}
+          title={item.label}
+          {...(day ? { note: day } : {})}
+          end={item.isCurrent ? <Done>{t('version.inUse')}</Done> : <Button size="small" disabled={working} onClick={() => use(item.selector, item.label)}>{t('version.useThis')}</Button>}
+        />;
+      })}
+    </Group>
+    {others.length > shown.length ? <Button tone="text" full onClick={() => setExpanded(true)}>{t('version.showMore')}</Button> : null}
   </Sheet>;
+}
+
+function featuredIs(featured: VersionChoice | null, ref: string): boolean {
+  return featured !== null && featured.ref === ref;
 }

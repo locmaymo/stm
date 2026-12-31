@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Installation, VersionOption } from '../../../packages/contracts/src/index.js';
 import { translator } from '../src/i18n.js';
-import { MAX_INITIAL_VERSIONS, selectVersionChoices } from '../src/app/version.js';
+import { MAX_INITIAL_VERSIONS, selectVersionChoices, previousVersion, selectVersionSheet } from '../src/app/version.js';
 
 const vi = translator('vi');
 const en = translator('en');
@@ -78,4 +78,25 @@ test('selectVersionChoices includes an unlisted installed version so the reader 
   assert.ok(current);
   assert.equal(current?.label, '1.10.0');
   assert.equal(current?.note, 'Ổn định, đang dùng');
+});
+
+test('Staging is offered only to who asks for it, and the way back is always there', () => {
+  const list = selectVersionChoices(catalogue, installed('1.13.4', 'v1.13.4'), vi);
+  const release = selectVersionSheet(list, 'release');
+  assert.equal(release.featured?.label, '1.14.0');
+  assert.equal(release.others.some((item) => item.branch === 'staging'), false);
+  const staging = selectVersionSheet(list, 'staging');
+  assert.equal(staging.featured?.branch, 'staging');
+  assert.ok(staging.others.some((item) => item.isLatest));
+  // Whatever is in use is listed even where its channel is not.
+  const onStaging = selectVersionSheet(selectVersionChoices(catalogue, installed('staging', 'staging'), vi), 'release');
+  assert.equal(onStaging.current?.branch, 'staging');
+  assert.ok(onStaging.others.some((item) => item.isCurrent));
+});
+
+test('going back names the version used last, not one that failed or the same one again', () => {
+  const at = (id: string, resolvedRef: string, activatedAt: string | null, status: Installation['status'] = 'ready'): Installation => ({ ...installed('latest', resolvedRef), id, activatedAt, status });
+  const all = [at('now', '1.20.2', '2026-12-30T13:00:00Z'), at('old', '1.18.0', '2026-12-01T00:00:00Z'), at('before', '1.19.0', '2026-12-29T00:00:00Z'), at('bad', '1.20.3', '2026-12-30T12:00:00Z', 'failed'), at('same', '1.20.2', '2026-12-30T11:00:00Z')];
+  assert.equal(previousVersion(all, 'now'), '1.19.0');
+  assert.equal(previousVersion([all[0]!], 'now'), null);
 });

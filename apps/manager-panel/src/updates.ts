@@ -1,6 +1,7 @@
 import type { ManagerRelease } from '../../../packages/contracts/src/index.js';
 /** The same, for the manager's own releases, which are a different question. */
 const MANAGER_SEEN_KEY = 'stm-manager-update-seen';
+const TAVERN_SEEN_KEY = 'stm-update-seen';
 
 type UpdateStorage = Pick<Storage, 'getItem' | 'setItem'>;
 
@@ -36,4 +37,13 @@ export function saveDismissedManagerRelease(version: string, storage?: UpdateSto
   } catch {
     // As above: the notice comes back, which is the harmless way to fail.
   }
+}
+
+/** The SillyTavern version the reader has put off, and only that one. */
+export function readDismissedTavern(storage?: UpdateStorage): string | null {
+  try { return storage?.getItem(TAVERN_SEEN_KEY) ?? null; } catch { return null; }
+}
+
+export function saveDismissedTavern(version: string, storage?: UpdateStorage): void {
+  try { storage?.setItem(TAVERN_SEEN_KEY, version); } catch { /* It is offered again, which is the harmless way to fail. */ }
 }
