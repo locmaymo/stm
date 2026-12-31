@@ -379,6 +379,28 @@ test('starting SillyTavern with the manager is on by default, and stays where it
   assert.equal((await restarted.json() as { startup: { autoStartSillyTavern: boolean } }).startup.autoStartSillyTavern, false);
 });
 
+test('an extra is on until it is turned off, one at a time, and stays off', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'stm-extras-'));
+  const manager = await createServer({ root, bootstrapPassword: 'correct horse battery staple' });
+  const base = serverUrl(manager);
+  const auth = await signIn(base);
+  const headers = { cookie: auth.cookie, 'x-csrf-token': auth.csrfToken, 'content-type': 'application/json' };
+  const put = (body: unknown) => fetch(`${base}/api/v1/extras`, { method: 'PUT', headers, body: JSON.stringify(body) });
+
+  assert.deepEqual(await (await fetch(`${base}/api/v1/extras`, { headers })).json(), { extras: { promptTools: true, button: true, telemetry: true } });
+  assert.deepEqual(await (await put({ button: false })).json(), { extras: { promptTools: true, button: false, telemetry: true } });
+  assert.equal((await put({ telemetry: 'no' })).status, 400);
+  assert.equal((await put({})).status, 400);
+  // The password that guards the rest guards this.
+  assert.equal((await fetch(`${base}/api/v1/extras`)).status, 401);
+
+  await manager.close();
+  const again = await createServer({ root });
+  t.after(() => again.close());
+  const after = await fetch(`${serverUrl(again)}/api/v1/extras`, { headers: { cookie: (await signIn(serverUrl(again))).cookie } });
+  assert.deepEqual(await after.json(), { extras: { promptTools: true, button: false, telemetry: true } });
+});
+
 test('a setup step written down as done stays done across a restart', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'stm-checklist-'));
   const manager = await createServer({ root, bootstrapPassword: 'correct horse battery staple' });

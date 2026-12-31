@@ -10,6 +10,21 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 
 "QR Code" is a registered trademark of DENSO WAVE INCORPORATED.
 
+## In the panel
+
+- Icons are from Lucide (<https://lucide.dev>), licensed under the ISC License,
+  Copyright (c) Lucide Icons and Contributors.
+- The small picture of SillyTavern's first page is drawn with its own icons,
+  Font Awesome Free 6.7.2 by @fontawesome (<https://fontawesome.com>), licensed
+  under CC BY 4.0, and with images that come with SillyTavern
+  (<https://github.com/SillyTavern/SillyTavern>), licensed under the GNU Affero
+  General Public License version 3: its logo, its welcome assistant, its first
+  wallpaper and its default character.
+- The marks of Google, Google Drive, Gemini, Chrome, Android, Cloudflare,
+  Tailscale, Termux, GitHub, Windows, Apple, Safari, OpenAI, Claude and DeepSeek
+  belong to their owners. They name the service a button leads to, and say
+  nothing about its owner standing behind this project.
+
 ## Bundled in the Windows download
 
 The Windows download carries four programs, unmodified, under `resources/`,
