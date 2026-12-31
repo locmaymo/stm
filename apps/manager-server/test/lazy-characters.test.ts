@@ -33,7 +33,7 @@ async function setup(count: number) {
 
 test('a profile with a great many characters has lazy loading turned on, once', async (t) => {
   const { root, profile, loader, updates, lines } = await setup(LAZY_LOAD_MIN_CHARACTERS);
-  t.after(async () => { await rm(root, { recursive: true, force: true }); });
+  t.after(async () => { await rm(root, { recursive: true, force: true, maxRetries: 5 }); });
   assert.equal(await loader.apply(profile, installation), true);
   assert.deepEqual(updates, [{ settings: { lazyLoadCharacters: true } }]);
   assert.ok(lines.some((line) => line.includes(`it has ${LAZY_LOAD_MIN_CHARACTERS} character cards`)), lines.join('\n'));
@@ -43,7 +43,7 @@ test('a profile with a great many characters has lazy loading turned on, once', 
 
 test('turned off again by its owner, it stays off', async (t) => {
   const { root, profile, loader, updates, setLazy } = await setup(LAZY_LOAD_MIN_CHARACTERS + 50);
-  t.after(async () => { await rm(root, { recursive: true, force: true }); });
+  t.after(async () => { await rm(root, { recursive: true, force: true, maxRetries: 5 }); });
   await loader.apply(profile, installation);
   setLazy(false);
   assert.equal(await loader.apply(profile, installation), false);
@@ -52,7 +52,7 @@ test('turned off again by its owner, it stays off', async (t) => {
 
 test('a profile that already had it on is remembered, so turning it off sticks', async (t) => {
   const { root, profile, loader, updates, setLazy } = await setup(LAZY_LOAD_MIN_CHARACTERS);
-  t.after(async () => { await rm(root, { recursive: true, force: true }); });
+  t.after(async () => { await rm(root, { recursive: true, force: true, maxRetries: 5 }); });
   setLazy(true);
   assert.equal(await loader.apply(profile, installation), false);
   setLazy(false);
@@ -62,7 +62,7 @@ test('a profile that already had it on is remembered, so turning it off sticks',
 
 test('a small profile is left alone, and asked again once it has grown', async (t) => {
   const { root, characters, profile, loader, updates } = await setup(10);
-  t.after(async () => { await rm(root, { recursive: true, force: true }); });
+  t.after(async () => { await rm(root, { recursive: true, force: true, maxRetries: 5 }); });
   assert.equal(await loader.apply(profile, installation), false);
   assert.equal(updates.length, 0);
   for (let index = 10; index < LAZY_LOAD_MIN_CHARACTERS; index += 1) await writeFile(join(characters, `card-${index}.png`), 'png');
@@ -71,14 +71,14 @@ test('a small profile is left alone, and asked again once it has grown', async (
 
 test('a few very large cards count as a large profile too', async (t) => {
   const { root, characters, profile, loader } = await setup(3);
-  t.after(async () => { await rm(root, { recursive: true, force: true }); });
+  t.after(async () => { await rm(root, { recursive: true, force: true, maxRetries: 5 }); });
   await truncate(join(characters, 'card-0.png'), 101 * 1024 * 1024);
   assert.equal(await loader.apply(profile, installation), true);
 });
 
 test('only the cards are counted, not the sprite folders beside them', async (t) => {
   const { root, characters } = await setup(2);
-  t.after(async () => { await rm(root, { recursive: true, force: true }); });
+  t.after(async () => { await rm(root, { recursive: true, force: true, maxRetries: 5 }); });
   await writeFile(join(characters, 'imported.json'), '{}');
   await mkdir(join(characters, 'card-0'), { recursive: true });
   await writeFile(join(characters, 'card-0', 'joy.png'), 'sprite');

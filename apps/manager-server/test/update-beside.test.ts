@@ -191,7 +191,7 @@ async function startHarness(t: test.TestContext, options: {
   });
   t.after(async () => {
     await manager.close();
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
   });
   const base = `http://127.0.0.1:${manager.port}`;
   const auth = await signIn(base);
@@ -928,7 +928,7 @@ test('takeOver waits for a held backup lock and releases it before starting Sill
 test('reset removes installations when the runtime folder lives outside profiles', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'stm-reset-outside-'));
   const externalRuntime = await mkdtemp(join(tmpdir(), 'stm-ext-rt-'));
-  t.after(() => rm(externalRuntime, { recursive: true, force: true }));
+  t.after(() => rm(externalRuntime, { recursive: true, force: true, maxRetries: 5 }));
   let removed = 0;
 
   const runtime = {

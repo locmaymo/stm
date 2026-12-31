@@ -358,7 +358,7 @@ async function startTestServer(t: test.TestContext, options: {
   });
   t.after(async () => {
     await manager.close();
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
   });
 
   const base = `http://127.0.0.1:${manager.port}`;

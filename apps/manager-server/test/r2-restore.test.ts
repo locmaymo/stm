@@ -94,7 +94,7 @@ test('a recovery point comes back from R2 as an archive the existing restore acc
   // there - including the multi-chunk file and the non-ASCII name.
   const archivePath = await backups.getArchivePath(fetched.manifest.id);
   assert.ok(archivePath);
-  await rm(dataRoot, { recursive: true, force: true });
+  await rm(dataRoot, { recursive: true, force: true, maxRetries: 5 });
   await backups.restore(profile, archivePath, { mode: 'replace' });
 
   assert.equal(await readFile(join(dataRoot, 'settings.json'), 'utf8'), '{"theme":"dark"}');
@@ -123,7 +123,7 @@ test('a frequent backup can be restored whole, images and all', async () => {
   const fetched = await fetchSnapshotToLibrary({ profile, r2, backups, snapshotId: snapshots[0]!.id });
   const archivePath = await backups.getArchivePath(fetched.manifest.id);
   assert.ok(archivePath);
-  await rm(dataRoot, { recursive: true, force: true });
+  await rm(dataRoot, { recursive: true, force: true, maxRetries: 5 });
   await backups.restore(profile, archivePath, { mode: 'replace' });
 
   assert.deepEqual(await readFile(join(dataRoot, 'user', 'images', 'photo.png')), image);
@@ -155,7 +155,7 @@ test('a machine that came back empty puts its profile back from the bucket by it
   // bucket is the only thing that survived, which is what it is for.
   const second = await createWorld({ objects: first.objects, profileId: 'profile-after-reset' });
   assert.deepEqual(await r2Snapshots(second.r2, 'profile-after-reset'), [], 'the new profile has no recovery points of its own');
-  await rm(second.dataRoot, { recursive: true, force: true });
+  await rm(second.dataRoot, { recursive: true, force: true, maxRetries: 5 });
 
   const restored: string[] = [];
   const manifest = await recoverProfileFromR2({
@@ -201,7 +201,7 @@ test('a newest recovery point that cannot be read falls back to the one before i
   for (const key of first.objects.keys()) if (key.includes('/blobs/') && !good.has(key)) first.objects.delete(key);
 
   const second = await createWorld({ objects: first.objects, profileId: 'profile-after-reset' });
-  await rm(second.dataRoot, { recursive: true, force: true });
+  await rm(second.dataRoot, { recursive: true, force: true, maxRetries: 5 });
   const recovered = await recoverProfileFromR2({
     profile: second.profile, r2: second.r2, backups: second.backups,
     restore: async (archivePath) => { await second.backups.restore(second.profile, archivePath, { mode: 'replace' }); },
@@ -230,7 +230,7 @@ test('recovery leaves a profile that already holds something exactly as it was',
 
 test('an empty profile and an empty bucket is a first run, not a failure', async () => {
   const world = await createWorld();
-  await rm(world.dataRoot, { recursive: true, force: true });
+  await rm(world.dataRoot, { recursive: true, force: true, maxRetries: 5 });
   assert.equal(await recoverProfileFromR2({
     profile: world.profile, r2: world.r2, backups: world.backups,
     restore: () => { throw new Error('there is nothing to restore'); },
@@ -331,7 +331,7 @@ test('in saver mode an unattended recovery writes in place and falls back past a
   for (const key of first.objects.keys()) if (key.includes('/blobs/') && !good.has(key)) first.objects.delete(key);
 
   const second = await createWorld({ objects: first.objects, profileId: 'profile-after-reset' });
-  await rm(second.dataRoot, { recursive: true, force: true });
+  await rm(second.dataRoot, { recursive: true, force: true, maxRetries: 5 });
   second.backups.saving = true;
   const recovered = await recoverProfileFromR2({
     profile: second.profile, r2: second.r2, backups: second.backups, inPlace: true,
@@ -371,7 +371,7 @@ test('a legacy snapshot without contents lists and restores cleanly', async () =
   const fetched = await fetchSnapshotToLibrary({ profile, r2, backups, snapshotId: legacyId });
   const archivePath = await backups.getArchivePath(fetched.manifest.id);
   assert.ok(archivePath);
-  await rm(dataRoot, { recursive: true, force: true });
+  await rm(dataRoot, { recursive: true, force: true, maxRetries: 5 });
   await backups.restore(profile, archivePath, { mode: 'replace' });
   assert.equal(await readFile(join(dataRoot, 'settings.json'), 'utf8'), '{"theme":"classic"}');
 });
@@ -416,7 +416,7 @@ test('recoverProfileFromR2 picks the recovery point from newestForRecovery(profi
   assert.ok(otherPoint);
 
   const target = await createWorld({ objects: source.objects, profileId: 'this-profile' });
-  await rm(target.dataRoot, { recursive: true, force: true });
+  await rm(target.dataRoot, { recursive: true, force: true, maxRetries: 5 });
   await writeFile(join(target.profile.configPath), 'port: 8000\n', 'utf8');
   const otherDevice: OtherDevice = {
     id: 'dev-other',

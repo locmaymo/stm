@@ -70,7 +70,7 @@ test('sessions outlive a restart, and the file holds no token that signs anybody
     now += 31 * 24 * 60 * 60 * 1000;
     assert.equal(new SessionStore({ now: () => now, file }).get(kept.token), null);
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 

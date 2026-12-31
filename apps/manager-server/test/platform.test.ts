@@ -222,7 +222,7 @@ test('a tree is removed whole, a few files at a time', async () => {
   assert.deepEqual(await readdir(root), []);
   // Nothing there is nothing to do.
   await removeTreeGently(join(root, 'tree'));
-  await rm(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true, maxRetries: 5 });
 });
 
 test('a pack with padding after the end of the archive still unpacks', async () => {
@@ -238,7 +238,7 @@ test('a pack with padding after the end of the archive still unpacks', async () 
   await mkdir(join(root, 'out'));
   await unpackTree(padded, 'gz', join(root, 'out'));
   assert.equal(await readFile(join(root, 'out', 'nested', 'chat.jsonl'), 'utf8'), 'a chat');
-  await rm(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true, maxRetries: 5 });
 });
 
 test('profiles already in the vault come back to the temporary directory even when it is in memory', async () => {
@@ -251,7 +251,7 @@ test('profiles already in the vault come back to the temporary directory even wh
     // The packs are the only copy now; the data directory has no tree to fall back on.
     assert.equal(profileDataRoot(root, {}, table, '/tmp'), join('/tmp', 'sillytavern-manager-profiles'));
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -276,7 +276,7 @@ test('a data directory worked on from local disk before stays that way when the 
     assert.equal(runtimeRoot(root, { STM_RUNTIME_DIR: '/srv/runtime' }, early), resolve('/srv/runtime'));
     assert.equal(profileDataRoot(root, { STM_PROFILE_DATA_DIR: '/srv/profiles' }, early), resolve('/srv/profiles'));
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -296,6 +296,6 @@ test('a data directory reached through a link is on whatever the link points at'
     assert.equal(runtimeRoot(dataRoot, {}, table), join(tmpdir(), 'sillytavern-manager-runtime'));
     assert.deepEqual(storageDurability(dataRoot, table), { durable: true, filesystem: 'fuse.remotefs' });
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
   }
 });
