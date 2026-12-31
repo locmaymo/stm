@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import type {
   BackupHealth, BackupManifest, ConsoleStatus, Installation, Job, LegalReview,
   ManagerUpdateStatus, OtherDevice, ProcessState, VersionOption,
 } from '../../../packages/contracts/src/index.js';
 import { failures, translator } from '../src/i18n.js';
+import { TavernPicture } from '../src/app/tavern.js';
 import {
   MAX_HOME_NOTICES,
   installedVersion,
@@ -375,4 +379,62 @@ test('selectHomeNotices enforces priority order and caps at 2 cards', () => {
 test('reconnectProvider selects Cloudflare when Cloudflare is the expired connection', () => {
   assert.equal(reconnectProvider(makeR2({ mode: 'cloudflare', cloudflareState: 'reconnect_required', googleState: 'disconnected' })), 'cloudflare');
   assert.equal(reconnectProvider(makeR2({ mode: 'keys', googleState: 'disconnected' })), null);
+});
+
+test('TavernPicture renders SillyTavern top chrome with no nested interactive buttons', () => {
+  for (const run of ['running', 'stopped', 'starting', 'stopping'] as const) {
+    const html = renderToStaticMarkup(createElement(TavernPicture, { run, version: '1.13.4' }));
+    assert.ok(html.includes(`data-run="${run}"`));
+    assert.ok(html.includes('class="tv-top"'));
+    assert.ok(html.includes('Recent Chats'));
+    assert.ok(html.includes('1.13.4'));
+    assert.doesNotMatch(html, /<button\b/u, 'TavernPicture sits inside hero-window button and must not render nested buttons');
+  }
+});
+
+test('Hero markup keeps preview clickable without nesting buttons and places safety below controls', () => {
+  const source = readFileSync(new URL('../src/app/home.tsx', import.meta.url), 'utf8');
+  const heroMatch = /<section className="card hero"[\s\S]*?<\/section>/u.exec(source);
+  assert.ok(heroMatch, 'Hero section must exist in home.tsx');
+  const heroJsx = heroMatch[0];
+
+  const previewOpen = heroJsx.indexOf('<button type="button" className="hero-window"');
+  const previewClose = heroJsx.indexOf('</button>', previewOpen);
+  const sideOpen = heroJsx.indexOf('<div className="hero-side">');
+  const childrenPos = heroJsx.indexOf('{children}');
+
+  assert.ok(previewOpen > 0 && previewClose > previewOpen, 'hero-window button must close cleanly');
+  assert.ok(sideOpen > previewClose, 'hero-side controls must be a sibling after hero-window, never nested inside it');
+  assert.ok(childrenPos > sideOpen, 'safety children must appear after hero-side');
+  const previewBody = heroJsx.slice(previewOpen + 1, previewClose);
+  assert.doesNotMatch(previewBody, /<button\b|<Button\b/u, 'hero-window must not contain nested buttons');
+
+  // `{children}` sits outside `.hero-side` so mobile places it below the overlaid preview.
+  const betweenSideAndChildren = heroJsx.slice(sideOpen, childrenPos);
+  const openDivs = (betweenSideAndChildren.match(/<div\b/gu) ?? []).length;
+  const closeDivs = (betweenSideAndChildren.match(/<\/div>/gu) ?? []).length;
+  assert.equal(openDivs, closeDivs, 'hero-side must close before {children}');
+  assert.ok(heroJsx.includes('hero-error'), 'error text wraps safely on narrow phones');
+  assert.ok(heroJsx.includes('<InstallProgress'), 'install progress remains inside hero controls');
+});
+
+test('look.css overlays hero controls on mobile with translucent card surface and keeps desktop side-by-side', () => {
+  const css = readFileSync(new URL('../src/app/look.css', import.meta.url), 'utf8');
+  const [mobilePart, desktopPart] = css.split('@media (min-width: 860px)');
+  assert.ok(mobilePart && desktopPart, 'look.css must split mobile and 860px+ desktop rules');
+
+  // Mobile: preview and controls share grid row 1, translucent var(--card) backdrop, no gradient, safety on row 2.
+  assert.match(mobilePart, /\.stm \.hero-window\s*\{[^}]*grid-column:\s*1;\s*grid-row:\s*1;/u);
+  assert.match(mobilePart, /\.stm \.hero-side\s*\{[^}]*grid-column:\s*1;\s*grid-row:\s*1;/u);
+  assert.match(mobilePart, /\.stm \.hero-side\s*\{[^}]*color-mix\(in srgb,\s*var\(--card\)/u);
+  assert.doesNotMatch(mobilePart, /\.stm \.hero-side\s*\{[^}]*gradient\(/u);
+  assert.match(mobilePart, /\.stm \.hero-safety\s*\{[^}]*grid-column:\s*1;\s*grid-row:\s*2;/u);
+  assert.match(mobilePart, /\.stm \.hero-acts > \.btn\s*\{[^}]*flex:\s*1 1 auto;/u);
+  assert.doesNotMatch(css, /\.stm \.hero(?:-side|-acts)?\s*:active/u);
+
+  // Desktop: side-by-side two-column grid with plain card side and 16/10 tavern picture.
+  assert.match(desktopPart, /\.stm \.hero\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1\.5fr\)\s*minmax\(330px,\s*1fr\)/u);
+  assert.match(desktopPart, /\.stm \.hero-window\s*\{[^}]*grid-row:\s*1 \/ 3;/u);
+  assert.match(desktopPart, /\.stm \.hero-side\s*\{[^}]*grid-column:\s*2;\s*grid-row:\s*1;[^}]*background:\s*none;/u);
+  assert.match(desktopPart, /\.stm \.hero-safety\s*\{[^}]*grid-column:\s*2;\s*grid-row:\s*2;/u);
 });
