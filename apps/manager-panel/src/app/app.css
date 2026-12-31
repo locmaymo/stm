@@ -9,7 +9,12 @@
 .stm button { cursor: pointer; background: none; border: 0; padding: 0; text-align: left; }
 .stm button:disabled { cursor: default; opacity: .5; }
 .stm .switch[aria-busy] { opacity: 1; }
-.stm button:focus-visible, .stm input:focus-visible, .stm textarea:focus-visible, .stm a:focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
+/* The ring is for finding your way with keys (main.tsx sets data-keys); a finger already knows what it touched. */
+.stm :is(button, a):focus { outline: none; }
+:root[data-keys] .stm :is(button, a):focus-visible, .stm :is(input, textarea):focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
+/* Android paints a blue box over whatever is touched, and the press already shows. */
+.stm { -webkit-tap-highlight-color: transparent; }
+.stm button { -webkit-user-select: none; user-select: none; }
 /* Takes the focus when it opens so the keyboard starts inside it; it is not a control itself. */
 .sheet:focus { outline: none; }
 .stm h1, .stm h2, .stm p { margin: 0; }

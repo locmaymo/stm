@@ -31,6 +31,12 @@ if (chrome) {
   document.documentElement.lang = chrome.locale;
 }
 
+// Whether the person is moving about with keys, which is when a focus ring helps.
+window.addEventListener('keydown', (event) => {
+  if (event.key === 'Tab' || event.key.startsWith('Arrow')) document.documentElement.dataset.keys = '';
+}, true);
+window.addEventListener('pointerdown', () => { delete document.documentElement.dataset.keys; }, true);
+
 createRoot(root).render(
   <StrictMode>
     {returning

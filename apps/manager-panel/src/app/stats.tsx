@@ -69,7 +69,6 @@ function BreakdownGroup({ title, kind, rows, locale, t }: {
   t: Translate;
 }) {
   const [expanded, setExpanded] = useState(false);
-  useEffect(() => { setExpanded(false); }, [rows]);
 
   const visible = expanded ? rows : rows.slice(0, INITIAL_ROWS);
   const hiddenCount = rows.length - visible.length;

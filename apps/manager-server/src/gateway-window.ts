@@ -275,7 +275,8 @@ const WINDOW_STYLE = String.raw`*{box-sizing:border-box}[hidden]{display:none!im
 @supports (transition-timing-function:linear(0,1)){:root{--spring:linear(0,.069,.233,.437,.641,.818,.955,1.049,1.103,1.125,1.123,1.105,1.081,1.055,1.031,1.011,.998,.989,.985,.984,.986,.989,.992,.995,1);--bounce:linear(0,.105,.361,.676,.971,1.193,1.317,1.345,1.296,1.201,1.091,.993,.922,.886,.882,.903,.938,.976,1.008,1.03,1.041,1.04,1.031,1.019,1.006,.995,.988,.986,.987,.99,.994,.999,1.002,1.004,1);--glide:linear(0,.075,.237,.421,.59,.73,.836,.911,.96,.99,1.006,1.013,1.015,1.014,1.012,1.009,1.006,1.004,1.002,1.001,1)}}
 html,body{height:100%;margin:0;overflow:hidden;background:#111;color:var(--foreground);font:15px/1.45 system-ui,"Segoe UI",Roboto,"Noto Sans",sans-serif}
 button,input,textarea,select{font:inherit;color:inherit}button{cursor:pointer;background:none;border:0;padding:0;text-align:left}button:disabled{cursor:default;opacity:.5}
-button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:3px solid var(--primary);outline-offset:2px}
+html{-webkit-tap-highlight-color:transparent}button{-webkit-user-select:none;user-select:none}button:focus{outline:none}
+:root[data-keys] button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:3px solid var(--primary);outline-offset:2px}
 svg,img{display:block;flex:none}p{margin:0}b{font-weight:600}
 .mu{color:var(--muted-foreground)}.sm{font-size:13px}.grow{flex:1;min-width:0}.center{text-align:center}.nums{font-variant-numeric:tabular-nums}.tone-bad{color:var(--destructive)}
 .line{display:flex;align-items:center;gap:10px}.frame{position:fixed;inset:0;width:100%;height:100%;border:0;background:#111}body[data-dragging] .frame{pointer-events:none}
@@ -351,6 +352,7 @@ svg,img{display:block;flex:none}p{margin:0}b{font-weight:600}
 
 const WINDOW_SCRIPT = String.raw`(function(){
 'use strict';
+window.addEventListener('keydown',function(ev){if(ev.key==='Tab'||ev.key.indexOf('Arrow')===0)document.documentElement.dataset.keys=''},true);window.addEventListener('pointerdown',function(){delete document.documentElement.dataset.keys},true);
 var D=JSON.parse(document.getElementById('stm-cfg').textContent);
 var T=D.text,C=D.cfg;
 var body=document.body,frame=document.getElementById('frame'),fab=document.getElementById('fab'),deck=document.getElementById('deck'),scrim=document.getElementById('scrim'),leavePill=document.getElementById('leave-pill'),toast=document.getElementById('toast'),toastMsg=document.getElementById('toast-msg'),toastUndo=document.getElementById('toast-undo');

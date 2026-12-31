@@ -4,11 +4,10 @@
  * Worker fixed link, default selection, show/hide, and custom domain).
  */
 import type { MouseEvent } from 'react';
-import { Copy, Globe, Link2, Wifi } from 'lucide-react';
+import { Globe, Link2, Wifi } from 'lucide-react';
 import type { AccessLinkKind } from '../../../../packages/contracts/src/index.js';
-import { bareHost } from '../addresses.js';
 import { QrCode } from '../qr-code.js';
-import { AddressLine, Bar, Button, copyText, Hint, useTalk } from './kit.js';
+import { AddressLine, Bar, Button, Hint } from './kit.js';
 import { useManager } from './manager.js';
 import { Choice, SwitchLine } from './parts.js';
 import type { AccessWay, ActiveQrWay, PublicLinkView, VisiblePublicLinks } from './access-model.js';
@@ -35,33 +34,11 @@ export function AccessQrCard({
   onOpenLink?: (event: MouseEvent<HTMLAnchorElement>, url: string) => void;
 }) {
   const { t } = useManager();
-  const { say } = useTalk();
   const options = qrWays.map((way) => ({ id: way.id, label: t(way.labelKey) }));
 
-  const copyCurrent = (): void => {
-    if (!currentQr) return;
-    void copyText(currentQr.url).then((ok) => say(ok ? t('kit.copied') : t('kit.copyFailed')));
-  };
-
-  return <section className="card" aria-label={t('access.qrCardLabel')}>
-    <SwitchLine
-      icon={Wifi}
-      title={t('access.wifi')}
-      {...(!lanUrl ? { note: t('access.wifiOffline') } : {})}
-      hint={t('access.wifiHint')}
-      on={lan}
-      disabled={wifiBusy || (!lan && !lanUrl)}
-      onChange={onToggleWifi}
-    />
-    {lan && lanUrl && !lanError && currentQr?.id !== 'wifi' ? (
-      <AddressLine t={t} url={lanUrl} {...(onOpenLink ? { onOpen: onOpenLink } : {})} />
-    ) : null}
-    {lanError ? (
-      <p className="sm tone-bad con-sub" role="alert">{lanError}</p>
-    ) : null}
-
+  return <section className="card rows" aria-label={t('access.qrCardLabel')}>
     {currentQr ? (
-      <div className="con-qr-card con-foot">
+      <div className="con-qr-card">
         {qrWays.length > 1 ? (
           <div className="con-qr-pick">
             <Choice<AccessWay>
@@ -72,31 +49,33 @@ export function AccessQrCard({
               onPick={onSelectWay}
             />
           </div>
-        ) : null}
+        ) : <span className="sm mu">{t(qrWays[0]?.labelKey ?? 'access.qrPickLabel')}</span>}
         <div className="con-qr-box">
           <QrCode value={currentQr.url} label={currentQr.url} size={196} />
         </div>
         <div className="stack-s">
           <b>{t(currentQr.captionKey)}</b>
         </div>
-        <div className="con-addr">
-          <a
-            className="con-addr-text"
-            href={currentQr.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            title={currentQr.url}
-            {...(onOpenLink ? { onClick: (event) => onOpenLink(event, currentQr.url) } : {})}
-          >
-            {bareHost(currentQr.url)}
-          </a>
-          <Button size="small" onClick={copyCurrent}>
-            <Copy size={16} aria-hidden="true" />
-            {t('kit.copy')}
-          </Button>
-        </div>
       </div>
     ) : null}
+
+    <div>
+      <SwitchLine
+        icon={Wifi}
+        title={t('access.wifi')}
+        {...(!lanUrl ? { note: t('access.wifiOffline') } : {})}
+        hint={t('access.wifiHint')}
+        on={lan}
+        disabled={wifiBusy || (!lan && !lanUrl)}
+        onChange={onToggleWifi}
+      />
+      {lan && lanUrl && !lanError ? (
+        <AddressLine t={t} url={lanUrl} {...(onOpenLink ? { onOpen: onOpenLink } : {})} />
+      ) : null}
+      {lanError ? (
+        <p className="sm tone-bad con-sub" role="alert">{lanError}</p>
+      ) : null}
+    </div>
   </section>;
 }
 
