@@ -16,6 +16,8 @@ export interface LiveLogs {
   readonly loadOlder: () => void;
   readonly hasOlder: boolean;
   readonly loadingOlder: boolean;
+  /** True once at least one response for the active source has arrived. */
+  readonly loaded: boolean;
 }
 
 /**
@@ -37,6 +39,7 @@ export function useLiveLogs(source: LogSourceFilter): LiveLogs {
   const [entries, setEntries] = useState<LogEntry[]>([]);
   const [hasOlder, setHasOlder] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   // The follow request and the history request both mutate `entries`, so the
   // oldest id lives in a ref rather than being read from stale state.
   const oldestId = useRef<number | null>(null);
@@ -72,6 +75,7 @@ export function useLiveLogs(source: LogSourceFilter): LiveLogs {
     // given; after that the answer comes from the history endpoint.
     if (first) setHasOlder((page.entries[0]?.id ?? 1) > 1);
     cursor.current = Math.max(cursor.current, page.nextCursor);
+    setLoaded(true);
   }, []);
 
   /*
@@ -88,6 +92,7 @@ export function useLiveLogs(source: LogSourceFilter): LiveLogs {
     inFlight.current = false;
     setEntries([]);
     setHasOlder(false);
+    setLoaded(false);
     let cancelled = false;
     void (async () => {
       try {
@@ -127,5 +132,5 @@ export function useLiveLogs(source: LogSourceFilter): LiveLogs {
 
   const readCursor = useCallback(() => cursor.current, []);
 
-  return { entries, cursor: readCursor, accept, loadOlder, hasOlder, loadingOlder };
+  return { entries, cursor: readCursor, accept, loadOlder, hasOlder, loadingOlder, loaded };
 }

@@ -1,57 +1,150 @@
-import { useState } from 'react';
+/**
+ * Use on another device: big QR card for active ways (Wi-Fi, Tailscale, Online),
+ * online toggles with Cloudflare Worker fixed links and Named Tunnel custom
+ * domains, synced devices, host address, PIN, and remote sign-out.
+ */
+import { useMemo, useState } from 'react';
+import { ExternalLink, Globe, LogOut } from 'lucide-react';
+import type { AccessLinkKind } from '../../../../packages/contracts/src/index.js';
+import { browserStorage } from '../preferences.js';
 import { useConnect } from './connect.js';
-import { AddressLine, Bar, Button, Hint, LinkRow, Row, SwitchRow, useTalk } from './kit.js';
+import { AddressLine, Bar, Button, Hint, Switch, useTalk } from './kit.js';
 import { useAct, useManager, useResource } from './manager.js';
-import { Page } from './parts.js';
+import { Badge, Group, Line, Page } from './parts.js';
 import { PinSheet } from './password.js';
-import { resolvePublicLinks, shownHostAddress, tailscaleView, wifiAddress, type AccessWay } from './access-model.js';
+import { CustomDomainSheet, DevicesGroup } from './access-domain.js';
+import { AccessQrCard, OnlineLinksDetails } from './access-online.js';
+import {
+  activeQrWays,
+  pickQrWay,
+  readHideDirectLink,
+  readSavedCustomDomain,
+  resolvePublicLinks,
+  saveCustomDomain,
+  saveHideDirectLink,
+  shownHostAddress,
+  tailscaleView,
+  visiblePublicLinks,
+  wifiAddress,
+  type AccessWay,
+} from './access-model.js';
 
 const TAILSCALE_DOWNLOAD_URL = 'https://tailscale.com/download';
 
 export function AccessScreen() {
-  const { t, status, call } = useManager();
+  const { t, fail, status, call } = useManager();
   const { say, ask } = useTalk();
   const { connect, waiting } = useConnect();
   const online = useResource('online');
   const r2 = useResource('r2');
-  // Each way on its own: a link takes seconds to open, and the others need not wait for it.
+
+  // Each way runs on its own action lock so a slow tunnel start never blocks Wi-Fi or Tailscale.
   const [wifiBusy, actWifi] = useAct();
   const [tailscaleBusy, actTailscale] = useAct();
   const [linkBusy, actLink] = useAct();
-  const [opening, setOpening] = useState(false);
   const [busy, act] = useAct();
+  const [opening, setOpening] = useState(false);
+
+  const [selectedWay, setSelectedWay] = useState<AccessWay | null>(null);
   const [pinOpen, setPinOpen] = useState(false);
   const [pendingWay, setPendingWay] = useState<AccessWay | null>(null);
+  const [domainSheetOpen, setDomainSheetOpen] = useState(false);
+  const [customDomain, setCustomDomain] = useState(() => readSavedCustomDomain(browserStorage()));
+  const [hideDirect, setHideDirect] = useState(() => readHideDirectLink(browserStorage()));
 
-  if (!status) return null;
-  const { security, tunnel } = status;
-  const lanUrl = wifiAddress(security);
-  const tailscale = tailscaleView(security.tailscale);
-  const pub = resolvePublicLinks(tunnel);
+  const security = status?.security ?? null;
+  const tunnel = status?.tunnel ?? null;
+  const lanUrl = security ? wifiAddress(security) : null;
+  const tailscale = tailscaleView(security?.tailscale);
+  const pub = tunnel ? resolvePublicLinks(tunnel) : null;
+  const pubLinks = pub ? visiblePublicLinks(pub, hideDirect) : null;
+
+  const qrWays = useMemo(() => {
+    if (!security || !pub || !pubLinks) return [];
+    return activeQrWays({
+      lan: security.lan,
+      lanUrl,
+      tailscale,
+      pub,
+      publicPrimaryUrl: pubLinks.primaryUrl,
+      customDomain,
+    });
+  }, [security, lanUrl, tailscale, pub, pubLinks, customDomain]);
+
+  if (!status || !security || !tunnel || !pub || !pubLinks) return null;
+
+  const currentQr = pickQrWay(qrWays, selectedWay);
   const hostAddress = shownHostAddress(online?.hostAddress);
   const canConnectCloudflare = r2 !== null && r2.config.cloudflare !== null;
 
   const setWifi = (lan: boolean) => actWifi(async () => {
     await call('PUT', '/api/v1/access/network', { lan });
-  });
-  const setTailscale = (enabled: boolean) => actTailscale(async () => {
-    await call('PUT', '/api/v1/access/tailscale', { enabled });
-  });
-  const setTunnel = (on: boolean) => actLink(async () => {
-    setOpening(on);
-    try { await call('PUT', '/api/v1/tunnel', { mode: on ? 'quick' : 'off' }); } finally { setOpening(false); }
-  });
-  const showFixedLink = () => act(async () => {
-    await call('PUT', '/api/v1/access/links', { target: 'sillyTavern', showFixed: true });
+    say(t(lan ? 'access.wifiOnDone' : 'access.wifiOffDone'));
   });
 
-  const requirePinThen = (way: AccessWay, run: () => void) => {
+  const setTailscale = (enabled: boolean) => actTailscale(async () => {
+    await call('PUT', '/api/v1/access/tailscale', { enabled });
+    say(t(enabled ? 'access.tailscaleOnDone' : 'access.tailscaleOffDone'));
+  });
+
+  const setTunnel = (on: boolean) => actLink(async () => {
+    setOpening(on);
+    try {
+      await call('PUT', '/api/v1/tunnel', { mode: on ? 'quick' : 'off' });
+      say(t(on ? 'access.onlineOnDone' : 'access.onlineOffDone'));
+    } finally {
+      setOpening(false);
+    }
+  });
+
+  const startNamedTunnel = (token: string, domain: string) => actLink(async () => {
+    setOpening(true);
+    try {
+      await call('PUT', '/api/v1/tunnel', { mode: 'named', token });
+      saveCustomDomain(domain, browserStorage());
+      setCustomDomain(domain);
+      setDomainSheetOpen(false);
+      say(t('access.customDomainSaved'));
+    } finally {
+      setOpening(false);
+    }
+  });
+
+  const switchToAutoLink = () => actLink(async () => {
+    setOpening(true);
+    try {
+      await call('PUT', '/api/v1/tunnel', { mode: 'quick' });
+      setDomainSheetOpen(false);
+      say(t('access.customDomainCleared'));
+    } finally {
+      setOpening(false);
+    }
+  });
+
+  const setPreferredLink = (preferred: AccessLinkKind) => act(async () => {
+    await call('PUT', '/api/v1/access/links', {
+      target: 'sillyTavern',
+      preferred,
+      ...(preferred === 'fixed' ? { showFixed: true } : {}),
+    });
+  });
+
+  const setShowFixedLink = (showFixed: boolean) => act(async () => {
+    await call('PUT', '/api/v1/access/links', { target: 'sillyTavern', showFixed });
+  });
+
+  const toggleHideDirect = (next: boolean): void => {
+    setHideDirect(next);
+    saveHideDirectLink(next, browserStorage());
+  };
+
+  const requirePinThen = (way: AccessWay, run: () => void): void => {
     if (security.passwordConfigured) { run(); return; }
     setPendingWay(way);
     setPinOpen(true);
   };
 
-  const onPinSaved = () => {
+  const onPinSaved = (): void => {
     const next = pendingWay;
     setPendingWay(null);
     setPinOpen(false);
@@ -60,7 +153,7 @@ export function AccessScreen() {
     else if (next === 'tunnel') setTunnel(true);
   };
 
-  const signOutAll = () => {
+  const signOutAll = (): void => {
     ask({
       title: t('access.signOutAllTitle'),
       text: <p>{t('access.signOutAllBody')}</p>,
@@ -73,113 +166,182 @@ export function AccessScreen() {
     });
   };
 
+  const tunnelErrorText = pub.error ? fail.of(null, pub.error, t('access.linkFailed')) : null;
+
   return <Page title={t('access.title')}>
-    <div className="two">
-      <section className="card">
-        <SwitchRow
-          t={t}
-          tall
-          label={t('access.wifi')}
-          note={lanUrl ? t('access.wifiWho') : t('access.wifiOffline')}
-          hint={t('access.wifiHint')}
-          on={security.lan}
-          disabled={wifiBusy || (!security.lan && !lanUrl)}
-          onChange={(next) => {
+    <div className="cols cols-even cols-fill">
+      <div className="col">
+        <AccessQrCard
+          qrWays={qrWays}
+          currentQr={currentQr}
+          onSelectWay={setSelectedWay}
+          lan={security.lan}
+          lanUrl={lanUrl}
+          lanError={security.error}
+          wifiBusy={wifiBusy}
+          onToggleWifi={(next) => {
             if (next) requirePinThen('wifi', () => setWifi(true));
             else setWifi(false);
           }}
+          pubWanted={pub.wanted}
+          linkBusy={linkBusy}
+          onTurnOnOnline={() => requirePinThen('tunnel', () => setTunnel(true))}
         />
-        {security.lan && lanUrl ? <AddressLine t={t} url={lanUrl} /> : null}
-        {security.error ? <p className="sm tone-bad" role="alert" style={{ padding: '0 16px 14px' }}>{security.error}</p> : null}
-      </section>
 
-      <section className="card">
-        <SwitchRow
-          t={t}
-          tall
-          label={t('access.tailscale')}
-          note={t('access.tailscaleWho')}
-          hint={t('access.tailscaleHint')}
-          on={tailscale.enabled}
-          disabled={tailscaleBusy}
-          onChange={(next) => {
-            if (next) requirePinThen('tailscale', () => setTailscale(true));
-            else setTailscale(false);
-          }}
-        />
-        {tailscale.enabled ? (
-          tailscale.ready && tailscale.url
-            ? <AddressLine t={t} url={tailscale.url} />
-            : <div className="stack-s" style={{ padding: '0 16px 14px' }}>
-              <p className="sm mu">{t('access.tailscaleSetup')}</p>
-              <a className="sm" href={TAILSCALE_DOWNLOAD_URL} target="_blank" rel="noopener noreferrer">{t('access.tailscaleDownload')}</a>
+        {hostAddress ? (
+          <Group title={t('access.hostAddress')}>
+            <div>
+              <Line icon={Globe} title={t('access.hostAddress')} />
+              <AddressLine t={t} url={hostAddress} />
             </div>
+          </Group>
         ) : null}
-      </section>
 
-      <section className="card">
-        <SwitchRow
-          t={t}
-          tall
-          label={t('access.public')}
-          note={t('access.publicWho')}
-          hint={t('access.publicHint')}
-          on={pub.wanted}
-          disabled={linkBusy}
-          onChange={(next) => {
-            if (next) requirePinThen('tunnel', () => setTunnel(true));
-            else setTunnel(false);
-          }}
-        />
-        {pub.wanted && pub.tempUrl ? <AddressLine t={t} url={pub.tempUrl} /> : null}
-        {pub.opening || opening ? <div className="stack-s" style={{ padding: '0 16px 14px' }}>
-          <Bar percent={null} />
-          <p className="sm mu">{t('access.openingLink')}</p>
-        </div> : null}
-        {pub.error && !opening ? <div className="line" style={{ padding: '0 16px 14px' }}>
-          <p className="sm tone-bad grow" role="alert">{t('access.linkFailed')}</p>
-          <Button size="small" disabled={linkBusy} onClick={() => requirePinThen('tunnel', () => setTunnel(true))}>{t('access.retry')}</Button>
-        </div> : null}
-        {pub.wanted ? <div style={{ position: 'relative', borderTop: '1px solid var(--border)' }}>
-          <div className="row" style={{ minHeight: 52, paddingRight: 12 }}>
-            <span style={{ fontWeight: 500 }}>{t('access.fixedLink')}</span>
-            <Hint text={t('access.fixedLinkHint')} t={t} />
-            <span className="grow" />
-            {pub.hiddenFixedUrl && !pub.fixedUrl ? (
-              <Button size="small" disabled={busy} onClick={showFixedLink}>{t('access.showFixedLink')}</Button>
-            ) : !pub.fixedUrl && !pub.fixedPending && canConnectCloudflare ? (
-              <Button size="small" disabled={waiting === 'cloudflare'} onClick={() => connect('cloudflare', 'links')}>{t('access.connectCloudflare')}</Button>
+        <Group title={t('access.securityTitle')}>
+          <Line
+            icon="sillytavern"
+            title={t('access.pin')}
+            value={security.passwordConfigured ? t('access.pinSet') : t('access.pinNotSet')}
+            onPress={() => { setPendingWay(null); setPinOpen(true); }}
+          />
+          <Line
+            icon={LogOut}
+            danger
+            title={t('access.signOutAll')}
+            disabled={busy}
+            onPress={signOutAll}
+          />
+        </Group>
+      </div>
+
+      <div className="col">
+        <Group title={t('access.onlineGroup')}>
+          <div>
+            <div className="row line2">
+              <Badge icon="tailscale" />
+              <span className="line2-words">
+                <span className="con-inline-tag">
+                  <span className="line2-title">{t('access.tailscale')}</span>
+                  <span className="tag tag-go">{t('access.recommended')}</span>
+                </span>
+              </span>
+              <Hint text={t('access.tailscaleHint')} t={t} />
+              <span className="grow" />
+              <Switch
+                label={t('access.tailscale')}
+                on={tailscale.enabled}
+                disabled={tailscaleBusy}
+                onChange={(next) => {
+                  if (next) requirePinThen('tailscale', () => setTailscale(true));
+                  else setTailscale(false);
+                }}
+              />
+            </div>
+            {tailscale.enabled ? (
+              tailscale.ready && tailscale.url ? (
+                <AddressLine t={t} url={tailscale.url} />
+              ) : (
+                <div className="con-sub">
+                  <ol className="con-steps">
+                    <li>{t('access.tailscaleStepDownload')}</li>
+                    <li>{t('access.tailscaleStepSignIn')}</li>
+                  </ol>
+                  <div className="con-step-actions">
+                    <a
+                      className="btn btn-small con-link-btn"
+                      href={TAILSCALE_DOWNLOAD_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <ExternalLink size={15} aria-hidden="true" />
+                      {t('access.tailscaleDownload')}
+                    </a>
+                  </div>
+                </div>
+              )
             ) : null}
           </div>
-          {pub.fixedUrl ? <AddressLine t={t} url={pub.fixedUrl} /> : null}
-          {pub.fixedPending ? <div className="stack-s" style={{ padding: '0 16px 14px' }}>
-            <Bar percent={null} />
-            <p className="sm mu">{t('access.creatingFixedLink')}</p>
-          </div> : null}
-        </div> : null}
-      </section>
 
-      {hostAddress ? <section className="card">
-        <Row t={t} label={t('access.hostAddress')} />
-        <AddressLine t={t} url={hostAddress} />
-      </section> : null}
+          <div>
+            <div className="row line2">
+              <Badge icon="cloudflare" />
+              <span className="line2-words">
+                <span className="line2-title">{t('access.online')}</span>
+                {pub.mode === 'named' && pub.running ? (
+                  <span className="sm tone-ok line2-note">{customDomain || t('access.customDomainRunning')}</span>
+                ) : null}
+              </span>
+              <Hint text={t('access.onlineHint')} t={t} />
+              <span className="grow" />
+              <Switch
+                label={t('access.online')}
+                on={pub.wanted || opening}
+                disabled={linkBusy}
+                onChange={(next) => {
+                  if (next) requirePinThen('tunnel', () => setTunnel(true));
+                  else setTunnel(false);
+                }}
+              />
+            </div>
 
-      <section className="card rows">
-        <LinkRow
-          label={t('access.pin')}
-          value={security.passwordConfigured ? t('access.pinSet') : t('access.pinNotSet')}
-          onPress={() => { setPendingWay(null); setPinOpen(true); }}
-        />
-        <LinkRow
-          label={t('access.signOutAll')}
-          danger
-          chevron={false}
-          disabled={busy}
-          onPress={signOutAll}
-        />
-      </section>
+            {pub.opening || opening ? (
+              <div className="con-sub" role="status">
+                <Bar percent={null} />
+                <span className="sm mu">{t('access.openingLink')}</span>
+              </div>
+            ) : null}
+
+            {tunnelErrorText && !opening ? (
+              <div className="line con-sub">
+                <p className="sm tone-bad grow" role="alert">{tunnelErrorText}</p>
+                <Button
+                  size="small"
+                  disabled={linkBusy}
+                  onClick={() => requirePinThen('tunnel', () => setTunnel(true))}
+                >
+                  {t('access.retry')}
+                </Button>
+              </div>
+            ) : null}
+
+            <OnlineLinksDetails
+              pub={pub}
+              pubLinks={pubLinks}
+              customDomain={customDomain}
+              canConnectCloudflare={canConnectCloudflare}
+              waitingCloudflare={waiting === 'cloudflare'}
+              busy={busy}
+              linkBusy={linkBusy}
+              onSetPreferred={setPreferredLink}
+              onSetShowFixed={setShowFixedLink}
+              onToggleHideDirect={toggleHideDirect}
+              onConnectCloudflare={() => connect('cloudflare', 'links')}
+              onOpenDomainSheet={() => setDomainSheetOpen(true)}
+            />
+          </div>
+        </Group>
+
+        <DevicesGroup liveDevices={status.devices} r2Config={r2?.config ?? null} />
+      </div>
     </div>
 
-    {pinOpen ? <PinSheet onClose={() => { setPendingWay(null); setPinOpen(false); }} onSaved={onPinSaved} /> : null}
+    {pinOpen ? (
+      <PinSheet
+        onClose={() => { setPendingWay(null); setPinOpen(false); }}
+        onSaved={onPinSaved}
+        {...(pendingWay ? { title: t('access.pinRequiredTitle'), submitLabel: t('access.pinRequiredSave') } : {})}
+      />
+    ) : null}
+
+    {domainSheetOpen ? (
+      <CustomDomainSheet
+        isNamed={pub.mode === 'named'}
+        initialDomain={customDomain}
+        busy={linkBusy}
+        onClose={() => setDomainSheetOpen(false)}
+        onStartNamed={startNamedTunnel}
+        onUseAuto={switchToAutoLink}
+      />
+    ) : null}
   </Page>;
 }
