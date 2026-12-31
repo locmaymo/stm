@@ -1622,7 +1622,7 @@ export class ZipWriter {
   private offset = 0;
 
   /** `forceZip64` writes every entry and the end of the archive in ZIP64, so tests need not write gigabytes. */
-  public constructor(path: string, private readonly options: { readonly forceZip64?: boolean } = {}) {
+  public constructor(private readonly path: string, private readonly options: { readonly forceZip64?: boolean } = {}) {
     this.output = createWriteStream(path, { mode: 0o600 });
   }
 

@@ -33,9 +33,10 @@ export interface ProcessSupervisorOptions {
   readonly port?: () => number;
   /** Test hook; production waits for HTTP on the port above. */
   readonly readinessCheck?: (child: ChildProcess, port: number, signal: AbortSignal) => Promise<void>;
-  /** Runtime loader and reply file destination for reply notifications. */
+  /** Runtime loader and JSONL destination for privacy-safe usage metrics. */
   readonly instrumentationPath?: string;
-  /** Where the observer puts the last finished reply, for reply notifications. */
+  readonly metricsFile?: string;
+  /** Where the observer puts the start of the last finished reply, for reply notifications. */
   readonly replyFile?: string;
   /** How much JavaScript memory SillyTavern may use, in MiB, read at each start; null for Node's default. See heap.ts. */
   readonly heapMb?: () => number | null;
@@ -104,6 +105,7 @@ export class ProcessSupervisor {
   private readonly port: () => number;
   private readonly readinessCheck: (child: ChildProcess, port: number, signal: AbortSignal) => Promise<void>;
   private readonly instrumentationPath: string | undefined;
+  private readonly metricsFile: string | undefined;
   private readonly replyFile: string | undefined;
   private readonly heapMb: () => number | null;
   /** The memory the running SillyTavern was given, in MiB, for saying so if it runs out. */
@@ -122,6 +124,7 @@ export class ProcessSupervisor {
   private closed = false;
   /** What a start that was called off is still finishing with the profile. */
   private leftover: Promise<void> = Promise.resolve();
+  private buffer = '';
   private current: ProcessState = { status: 'stopped', installationId: null, profileId: null, pid: null, startedAt: null, error: null };
   public constructor(options: ProcessSupervisorOptions) {
     this.runtime = options.runtime;
@@ -136,6 +139,7 @@ export class ProcessSupervisor {
     this.port = options.port ?? (() => SILLYTAVERN_PORT);
     this.readinessCheck = options.readinessCheck ?? ((child, port, signal) => waitForHttpReady(`http://127.0.0.1:${port}/`, child, this.startupTimeoutMs, signal));
     this.instrumentationPath = options.instrumentationPath;
+    this.metricsFile = options.metricsFile;
     this.replyFile = options.replyFile;
     this.heapMb = options.heapMb ?? (() => null);
   }
@@ -258,6 +262,7 @@ export class ProcessSupervisor {
       env: {
         ...process.env,
         STM_VERSION: MANAGER_VERSION,
+        ...(this.metricsFile ? { STM_METRICS_FILE: this.metricsFile } : {}),
         ...(this.replyFile ? { STM_REPLY_FILE: this.replyFile } : {}),
       },
     });

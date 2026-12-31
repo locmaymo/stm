@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { POLL_EASED_MS, POLL_LIVE_MS, POLL_LOG_MS, POLL_SETTLED_MS, inMotion, statusIntervalMs } from '../src/polling.js';
+import { CONSOLE_GAP_MS } from '../../manager-server/src/activity.js';
+
 test('a console with nothing happening asks rarely', () => {
   const settled = {
     process: { status: 'running' },
@@ -55,4 +57,15 @@ test('the console asks less often when the manager says the allowance is running
   // the allowance being protected is a day.
   assert.equal(statusIntervalMs({ easePolling: true, working: true }), POLL_LIVE_MS);
   assert.equal(statusIntervalMs({ easePolling: true, readingLog: true }), POLL_LOG_MS);
+});
+
+test('every clock stays inside the gap the manager counts attention by', () => {
+  // ActivityMeter.seen() stops counting a gap longer than CONSOLE_GAP_MS as
+  // somebody being in front of the console, so a clock slower than it would
+  // leave the hours-used figure silently stuck at zero - and would do it on
+  // the busy account where easing off is exactly what has just happened.
+  // Imported rather than copied, so moving either one has to face the other.
+  for (const clock of [POLL_LIVE_MS, POLL_LOG_MS, POLL_SETTLED_MS, POLL_EASED_MS]) {
+    assert.ok(clock < CONSOLE_GAP_MS, `${clock}ms is not inside the ${CONSOLE_GAP_MS}ms attention gap`);
+  }
 });

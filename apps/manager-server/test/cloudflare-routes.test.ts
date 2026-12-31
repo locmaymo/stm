@@ -65,7 +65,7 @@ interface ConfigBody { config: { mode: string; enabled: boolean; configured: boo
 test('signing in to Cloudflare connects the backup bucket end to end, and disconnecting switches R2 off', async (t) => {
   const { manager, base, state } = await start();
   t.after(() => manager.close());
-  assert.equal((await fetch(`${base}/api/v1/r2`)).status, 401);
+  assert.equal((await fetch(`${base}/api/v1/r2/cloudflare`)).status, 401);
   const auth = await signIn(base);
 
   const before = await (await fetch(`${base}/api/v1/r2`, { headers: { cookie: auth.cookie } })).json() as ConfigBody;
@@ -93,8 +93,12 @@ test('signing in to Cloudflare connects the backup bucket end to end, and discon
   assert.equal(connected.config.configured, true);
   assert.equal(connected.config.cloudflare?.bucket, 'sillytavern-manager-backup');
 
+  const objects = await fetch(`${base}/api/v1/r2/objects`, { headers: { cookie: auth.cookie } });
+  assert.equal(objects.status, 200);
+  const listed = (await objects.json() as { objects: { key: string }[] }).objects.map((object) => object.key);
+  assert.deepEqual(listed, [], 'connecting no longer writes an owner.json claim');
   assert.equal(state?.deployed, 'sillytavern-manager-backup');
-  assert.equal((connected.config.cloudflare as { dataPath?: string } | null)?.dataPath, 'worker');
+  assert.equal((await (await fetch(`${base}/api/v1/r2/cloudflare`, { headers: { cookie: auth.cookie } })).json() as { cloudflare: { dataPath: string } }).cloudflare.dataPath, 'worker');
 
   let forgot = 0;
   manager.r2.forgetThisDevice = async () => { forgot += 1; return true; };
@@ -222,8 +226,8 @@ test('with several accounts the panel is sent to choose, and choosing connects',
   const auth = await signIn(base);
   const landed = await callback(base, { state: await beginConnect(base, auth), code: 'good-code' }, auth.cookie);
   assert.equal(landed.headers.get('location'), '/?cloudflare=choose_account#data');
-  const status = await (await fetch(`${base}/api/v1/r2`, { headers: { cookie: auth.cookie } })).json() as { config: { cloudflare: { accounts: Array<{ name: string }> } } };
-  assert.deepEqual(status.config.cloudflare.accounts.map((account) => account.name), ['Personal', 'Team']);
+  const status = await (await fetch(`${base}/api/v1/r2/cloudflare`, { headers: { cookie: auth.cookie } })).json() as { cloudflare: { accounts: Array<{ name: string }> } };
+  assert.deepEqual(status.cloudflare.accounts.map((account) => account.name), ['Personal', 'Team']);
 
   const invalid = await fetch(`${base}/api/v1/r2/cloudflare/account`, { method: 'POST', headers: { cookie: auth.cookie, 'x-csrf-token': auth.csrf, origin: base, 'content-type': 'application/json' }, body: JSON.stringify({ accountId: '../x' }) });
   assert.equal(invalid.status, 400);
@@ -241,6 +245,7 @@ test('a manager without a Cloudflare client keeps to keys and says so', async (t
   const auth = await signIn(base);
   const config = await (await fetch(`${base}/api/v1/r2`, { headers: { cookie: auth.cookie } })).json() as ConfigBody;
   assert.equal(config.config.cloudflare, null);
+  assert.equal((await fetch(`${base}/api/v1/r2/cloudflare`, { headers: { cookie: auth.cookie } })).status, 404);
   const refused = await fetch(`${base}/api/v1/r2`, { method: 'PUT', headers: { cookie: auth.cookie, 'x-csrf-token': auth.csrf, origin: base, 'content-type': 'application/json' }, body: JSON.stringify({ mode: 'cloudflare' }) });
   assert.equal(refused.status, 400);
   assert.equal((await callback(base, { state: 'x', code: 'y' }, auth.cookie)).headers.get('location'), '/?cloudflare=error&cloudflare_error=cloudflare_not_available#data');

@@ -23,6 +23,24 @@ const REGENERABLE = ['backups/', 'thumbnails/', 'vectors/', '_webpack/', '_cache
 const UNREADABLE_RETRIES = 2;
 const UNREADABLE_RETRY_BASE_MS = 25;
 
+/**
+ * How often the usage log is allowed to go up, at the most.
+ *
+ * It used to ride the slow clock, six hours by default, on the reasoning that
+ * it is appended to on every request SillyTavern makes and would otherwise be
+ * the only thing ever sent. That reasoning was about how often it *changes*,
+ * not about what sending it costs - and sending it costs a hash of a local
+ * file, plus one chunk and one small index when the file has actually grown.
+ * A few operations every quarter of an hour is a rounding error against a free
+ * month, and six hours of metrics is six hours of somebody's history that a
+ * wipe takes with it.
+ *
+ * So it gets a clock of its own, floored here and otherwise following whatever
+ * the reader chose for the frequent tier: somebody who moved that to an hour
+ * to save quota gets the same answer for this.
+ */
+const METRICS_MIN_INTERVAL_MINUTES = 15;
+
 export interface BackupSchedulerOptions {
   readonly backups: BackupStore;
   readonly profiles: ProfileStore;
@@ -38,6 +56,13 @@ export interface BackupSchedulerOptions {
    * backups. It does nothing when the settings have not moved.
    */
   readonly saveSettings?: () => Promise<unknown>;
+  /**
+   * Where the log of what was asked of each provider is, so it goes up too.
+   *
+   * It is not profile data and does not belong in a recovery point, but it is
+   * the one other thing on the machine that cannot be made again.
+   */
+  readonly metricsFile?: string;
   /**
    * The machine whose setup this bucket is holding, when nobody here has said
    * what to do about it yet; null when there is nothing waiting.
@@ -92,7 +117,10 @@ export class BackupScheduler {
   /** Standing handover wait, kept separate from failures so neither masks the other. */
   /** When the frequent tier last went up, so its clock survives a tick that did nothing. */
   private lastHotUploadAt: number | null = null;
+  /** The same, for the usage log, which now has a clock rather than a tier. */
+  private lastMetricsUploadAt: number | null = null;
   private readonly saveSettings: () => Promise<unknown>;
+  private readonly metricsFile: string | null;
   private readonly handoverPending: () => Promise<string | null>;
   private readonly sillyTavernVersion: () => Promise<string | null>;
   /** Set when something asked for the next run not to wait for the clock. */
@@ -110,6 +138,7 @@ export class BackupScheduler {
     this.now = options.now ?? (() => new Date());
     this.tickIntervalMs = options.tickIntervalMs ?? 60_000;
     this.saveSettings = options.saveSettings ?? (async () => undefined);
+    this.metricsFile = options.metricsFile ?? null;
     this.handoverPending = options.handoverPending ?? (async () => null);
     this.sillyTavernVersion = options.sillyTavernVersion ?? (async () => null);
   }
@@ -220,6 +249,7 @@ export class BackupScheduler {
        */
       const waiting = remote ? await this.waitingOnHandover(config) : false;
       if (remote && !waiting) await this.saveSettings();
+      if (remote) await this.syncMetrics(config);
       const profile = await this.profiles.getActive();
       /*
        * A profile still waiting for SillyTavern holds nothing, and a copy of
@@ -293,6 +323,33 @@ export class BackupScheduler {
     const manifest = await this.backups.create(profile, { kind: 'scheduled' });
     this.logger(logEvent('backup.scheduledSnapshot', `[backup] scheduled local snapshot ${manifest.name}`, { name: manifest.name }));
     return manifest;
+  }
+
+  /**
+   * The usage log, on its own clock.
+   *
+   * The first one goes up as soon as there is anything to send, whatever the
+   * clock says: until it has been up once there is nothing in the bucket for a
+   * wiped machine to come back to, so a machine wiped before its first tick
+   * lost every figure it had ever recorded and came back reading zero - which
+   * is the state every new installation starts in, on an account that is also
+   * new.
+   *
+   * After that it is the interval above. A tick where the file has not grown
+   * costs one stat and no request at all, which is what makes a quarter of an
+   * hour affordable.
+   */
+  private async syncMetrics(config: Awaited<ReturnType<R2Manager['getConfig']>>): Promise<void> {
+    if (!this.metricsFile) return;
+    const intervalMs = Math.max(config.schedule.hotIntervalMinutes, METRICS_MIN_INTERVAL_MINUTES) * 60 * 1000;
+    const due = this.lastMetricsUploadAt === null
+      ? true
+      : this.now().getTime() - this.lastMetricsUploadAt >= intervalMs;
+    if (!due) return;
+    // Recorded whether or not anything was sent: the clock is about how often
+    // the question is asked, and asking it is the part that has a cost.
+    this.lastMetricsUploadAt = this.now().getTime();
+    await this.r2.syncMetricsFile(this.metricsFile).catch(() => null);
   }
 
   private async runRemoteSync(profile: Profile, fingerprint: string, config: Awaited<ReturnType<R2Manager['getConfig']>>): Promise<void> {

@@ -163,6 +163,14 @@ export function legalRevision(locale: LegalLocale): LegalRevision {
   const bundle = raw[locale].revision;
   return { summary: bundle.summary, changes: [...bundle.changes] };
 }
+
+/** One document, for a page or a dialog tab that shows a single one. */
+export function legalDocument(locale: LegalLocale, id: LegalDocumentId): LegalDocument {
+  const document = legalBundle(locale).documents.find((candidate) => candidate.id === id);
+  if (!document) throw new Error(`The ${locale} legal bundle is missing the ${id} document`);
+  return document;
+}
+
 /**
  * Roughly how long a document takes to read, in whole minutes, never below one.
  *

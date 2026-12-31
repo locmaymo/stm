@@ -1,11 +1,11 @@
-import { randomBytes, randomUUID } from 'node:crypto';
-import { copyFile, lstat, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { chmod, copyFile, lstat, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { logEvent, logLineText, type LogSink, type Profile, type ProfileLayout } from '../../contracts/src/index.js';
 import { createIoLimiter, ioConcurrency, runPooled } from '../../platform/src/index.js';
-import type { PlatformPaths } from '../../platform/src/index.js';
+import type { IoLimiter, PlatformPaths } from '../../platform/src/index.js';
 
 const PROFILE_STATE_FILE = 'profiles.json';
 const PROFILE_SCHEMA_VERSION = 1 as const;

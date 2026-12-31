@@ -123,6 +123,20 @@ export function compareDefined(
   if (Number.isNaN(leftNumber) || Number.isNaN(rightNumber)) return 0;
   return leftNumber === rightNumber ? 0 : leftNumber < rightNumber ? -1 : 1;
 }
+
+/** The query as search parameters, for a table whose rows the server owns. */
+export function queryToSearchParams(query: TableQuery): URLSearchParams {
+  const params = new URLSearchParams();
+  params.set('page', String(query.page));
+  params.set('pageSize', String(query.pageSize));
+  if (query.search.trim() !== '') params.set('q', query.search.trim());
+  if (query.sort !== null) {
+    params.set('sort', query.sort);
+    params.set('direction', query.direction);
+  }
+  return params;
+}
+
 /**
  * Read a query back off a request, or decide there is not one.
  *

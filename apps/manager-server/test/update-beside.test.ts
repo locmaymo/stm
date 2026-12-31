@@ -136,13 +136,6 @@ async function signIn(base: string): Promise<{ cookie: string; csrf: string; hea
   return { cookie, csrf, headers: { cookie, 'x-csrf-token': csrf, 'content-type': 'application/json' } };
 }
 
-async function installationById(h: { readonly base: string; readonly auth: { readonly cookie: string } }, id: string): Promise<Installation> {
-  const { installations } = await (await fetch(`${h.base}/api/v1/installations`, { headers: { cookie: h.auth.cookie } })).json() as { installations: Installation[] };
-  const found = installations.find((installation) => installation.id === id);
-  assert.ok(found);
-  return found;
-}
-
 async function waitForJob(base: string, cookie: string, jobId: string): Promise<Job> {
   for (let attempt = 0; attempt < 200; attempt += 1) {
     const response = await fetch(`${base}/api/v1/jobs/${jobId}`, { headers: { cookie } });
@@ -329,7 +322,7 @@ test('beside update follows copy -> stop -> rebind -> handOver -> start -> keep,
   assert.equal(midList.activeJob?.id, job.id);
   assert.equal(midList.activeJob?.state, 'running');
 
-  const midInstall = await installationById(h, newInstall.id);
+  const midInstall = await (await fetch(`${h.base}/api/v1/installations/${newInstall.id}`, { headers: { cookie: h.auth.cookie } })).json() as Installation;
   assert.notEqual(midInstall.status, 'ready');
   assert.equal(midInstall.progress, 96);
   assert.equal(midInstall.stepCode, 'job.startingSillyTavern');
@@ -485,7 +478,7 @@ test('a new version that fails to start reverts, rebinds back, restarts the old 
   assert.deepEqual(done.stepParams, { version: '2.0.0', previous: '1.0.0' });
   assert.match(done.error ?? '', /2\.0\.0.*1\.0\.0/u);
 
-  const projected = await installationById(h, newInstall.id);
+  const projected = await (await fetch(`${h.base}/api/v1/installations/${newInstall.id}`, { headers: { cookie: h.auth.cookie } })).json() as Installation;
   assert.equal(projected.status, 'failed');
   assert.equal(projected.stepCode, 'install.wentBack');
 

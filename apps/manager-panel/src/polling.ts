@@ -35,7 +35,10 @@ export const POLL_LIVE_MS = 1_500;
  * While everything is settled, and the answer is expected to be the same one.
  *
  * Fifteen seconds rather than eight, now that one answer carries what four
- * used to.
+ * used to. It must stay under the manager's own CONSOLE_GAP_MS, which is
+ * thirty seconds: that is the gap past which the manager stops counting this
+ * poll as somebody being in front of the console, and a settled clock slower
+ * than it would quietly stop the hours-used figure.
  */
 export const POLL_SETTLED_MS = 15_000;
 /**

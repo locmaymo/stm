@@ -386,6 +386,7 @@ test('a network failure followed by a clean no-op tick clears health and emits e
       if (offline) throw new Error('network unreachable');
       return false;
     },
+    syncMetricsFile: async () => null,
     pruneDue: async () => false,
     reconcileDue: async () => false,
   } as unknown as R2Manager;

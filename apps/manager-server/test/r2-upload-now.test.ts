@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getPlatformPaths } from '../../../packages/platform/src/index.js';
 import { R2Manager } from '../../../packages/r2/src/index.js';
+import { MetricsStore } from '../src/metrics.js';
 import { startManagerServer, type ManagerServer } from '../src/server.js';
 import type { Installation, Job } from '../../../packages/contracts/src/index.js';
 import type { RuntimeManager } from '../../../packages/sillytavern-runtime/src/index.js';
@@ -49,7 +50,7 @@ async function waitFor(base: string, cookie: string, jobId: string): Promise<Job
  * be somewhere other than this machine, so what it sends is the whole of what
  * that promise is worth.
  */
-test('Back up now sends the settings along with the chats', async (t) => {
+test('Back up now sends the settings and the usage log, not only the chats', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'stm-upload-now-'));
   const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
   const runtimePath = join(root, 'runtime');
@@ -72,9 +73,16 @@ test('Back up now sends the settings along with the chats', async (t) => {
     endpoint: 'https://account.r2.cloudflarestorage.com', bucket: 'stm-test-bucket',
     accessKeyId: 'access-key-1234', secretAccessKey: 'secret-key-5678', enabled: true,
   });
+  // Something in the usage log, because an empty one is nothing to send.
+  const metrics = new MetricsStore(paths);
+  await metrics.append({
+    schemaVersion: 1, timestamp: at, provider: 'openai', model: 'gpt-4',
+    endpointHost: 'api.openai.com', stream: false, maxTokens: null,
+    inputTokens: 10, outputTokens: 5, totalTokens: 15, status: 200, durationMs: 120,
+  });
 
   const manager = await startManagerServer({
-    host: '127.0.0.1', port: 0, paths, secureCookies: false, accessPort: 0, runtime, r2,
+    host: '127.0.0.1', port: 0, paths, secureCookies: false, accessPort: 0, runtime, r2, metrics,
     env: { STM_ADMIN_PASSWORD: 'correct horse battery staple' }, cloudflare: null, logger: () => undefined,
   });
   t.after(() => manager.close());
@@ -107,7 +115,7 @@ test('Back up now sends the settings along with the chats', async (t) => {
    * schedules and a usage page reading zero.
    */
   assert.ok(keys.some((key) => /\/settings\/[^/]+\.json$/u.test(key)), 'the manager settings went up');
-  assert.equal(keys.some((key) => /\/metrics\/[^/]+\.json$/u.test(key)), false, 'no metrics archive is uploaded');
+  assert.ok(keys.some((key) => /\/metrics\/[^/]+\.json$/u.test(key)), `the usage log went up; bucket holds ${keys.join(', ')}`);
 });
 
 function serverUrl(manager: ManagerServer): string {

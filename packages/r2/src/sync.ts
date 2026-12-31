@@ -223,6 +223,14 @@ export function referencedHashes(snapshots: readonly R2Snapshot[]): Set<string> 
   for (const snapshot of snapshots) for (const file of snapshot.files) for (const chunk of file.chunks) hashes.add(chunk.hash);
   return hashes;
 }
+
+/** What one snapshot would occupy if nothing else shared its chunks. */
+export function snapshotBytes(snapshot: R2Snapshot): number {
+  let total = 0;
+  for (const file of snapshot.files) total += file.sizeBytes;
+  return total;
+}
+
 async function readFully(handle: FileHandle, buffer: Buffer, position: number): Promise<number> {
   let filled = 0;
   while (filled < buffer.byteLength) {
