@@ -309,8 +309,10 @@ export function DataScreen() {
 
             {meter ? (
               <div className="data-meter-box">
-                <div className="line">
-                  <span className="sm mu grow">{t('dataview.storageUsed')}</span>
+                <div className="line data-meter-head">
+                  <span className="sm mu">{t('dataview.storageUsed')}</span>
+                  <Hint t={t} text={t('dataview.storageHint')} />
+                  <span className="grow" />
                   <span className="sm nums">
                     {meter.limitText
                       ? t('dataview.storageSpace', { used: meter.usedText, limit: meter.limitText })

@@ -3,12 +3,14 @@
  * active sharing ways) and the Online Cloudflare link controls (direct link,
  * Worker fixed link, default selection, show/hide, and custom domain).
  */
+import type { MouseEvent } from 'react';
 import { Copy, Globe, Link2, Wifi } from 'lucide-react';
 import type { AccessLinkKind } from '../../../../packages/contracts/src/index.js';
+import { bareHost } from '../addresses.js';
 import { QrCode } from '../qr-code.js';
 import { AddressLine, Bar, Button, copyText, Hint, useTalk } from './kit.js';
 import { useManager } from './manager.js';
-import { Badge, Choice, SwitchLine } from './parts.js';
+import { Choice, SwitchLine } from './parts.js';
 import type { AccessWay, ActiveQrWay, PublicLinkView, VisiblePublicLinks } from './access-model.js';
 
 export function AccessQrCard({
@@ -20,9 +22,7 @@ export function AccessQrCard({
   lanError,
   wifiBusy,
   onToggleWifi,
-  pubWanted,
-  linkBusy,
-  onTurnOnOnline,
+  onOpenLink,
 }: {
   qrWays: readonly ActiveQrWay[];
   currentQr: ActiveQrWay | null;
@@ -32,9 +32,7 @@ export function AccessQrCard({
   lanError: string | null;
   wifiBusy: boolean;
   onToggleWifi: (next: boolean) => void;
-  pubWanted: boolean;
-  linkBusy: boolean;
-  onTurnOnOnline: () => void;
+  onOpenLink?: (event: MouseEvent<HTMLAnchorElement>, url: string) => void;
 }) {
   const { t } = useManager();
   const { say } = useTalk();
@@ -46,8 +44,24 @@ export function AccessQrCard({
   };
 
   return <section className="card" aria-label={t('access.qrCardLabel')}>
+    <SwitchLine
+      icon={Wifi}
+      title={t('access.wifi')}
+      {...(!lanUrl ? { note: t('access.wifiOffline') } : {})}
+      hint={t('access.wifiHint')}
+      on={lan}
+      disabled={wifiBusy || (!lan && !lanUrl)}
+      onChange={onToggleWifi}
+    />
+    {lan && lanUrl && !lanError && currentQr?.id !== 'wifi' ? (
+      <AddressLine t={t} url={lanUrl} {...(onOpenLink ? { onOpen: onOpenLink } : {})} />
+    ) : null}
+    {lanError ? (
+      <p className="sm tone-bad con-sub" role="alert">{lanError}</p>
+    ) : null}
+
     {currentQr ? (
-      <div className="con-qr-card">
+      <div className="con-qr-card con-foot">
         {qrWays.length > 1 ? (
           <div className="con-qr-pick">
             <Choice<AccessWay>
@@ -72,8 +86,9 @@ export function AccessQrCard({
             target="_blank"
             rel="noopener noreferrer"
             title={currentQr.url}
+            {...(onOpenLink ? { onClick: (event) => onOpenLink(event, currentQr.url) } : {})}
           >
-            {currentQr.url}
+            {bareHost(currentQr.url)}
           </a>
           <Button size="small" onClick={copyCurrent}>
             <Copy size={16} aria-hidden="true" />
@@ -81,43 +96,7 @@ export function AccessQrCard({
           </Button>
         </div>
       </div>
-    ) : (
-      <div className="card-pad">
-        <div className="line">
-          <Badge icon={lanUrl ? Wifi : 'cloudflare'} />
-          <div className="grow">
-            <b>{lanUrl ? t('access.wifiOffTitle') : t('access.noNetworkTitle')}</b>
-          </div>
-        </div>
-        {lanUrl ? (
-          <Button tone="go" full disabled={wifiBusy} onClick={() => onToggleWifi(true)}>
-            {t('access.wifiTurnOn')}
-          </Button>
-        ) : !pubWanted ? (
-          <Button tone="go" full disabled={linkBusy} onClick={onTurnOnOnline}>
-            {t('access.onlineTurnOn')}
-          </Button>
-        ) : null}
-      </div>
-    )}
-
-    <div className="con-foot">
-      <SwitchLine
-        icon={Wifi}
-        title={t('access.wifi')}
-        {...(!lanUrl ? { note: t('access.wifiOffline') } : {})}
-        hint={t('access.wifiHint')}
-        on={lan}
-        disabled={wifiBusy || (!lan && !lanUrl)}
-        onChange={onToggleWifi}
-      />
-      {lan && lanUrl && currentQr?.id !== 'wifi' ? (
-        <AddressLine t={t} url={lanUrl} />
-      ) : null}
-      {lanError ? (
-        <p className="sm tone-bad con-sub" role="alert">{lanError}</p>
-      ) : null}
-    </div>
+    ) : null}
   </section>;
 }
 
@@ -125,6 +104,7 @@ export function OnlineLinksDetails({
   pub,
   pubLinks,
   customDomain,
+  opening,
   canConnectCloudflare,
   waitingCloudflare,
   busy,
@@ -134,10 +114,12 @@ export function OnlineLinksDetails({
   onToggleHideDirect,
   onConnectCloudflare,
   onOpenDomainSheet,
+  onOpenLink,
 }: {
   pub: PublicLinkView;
   pubLinks: VisiblePublicLinks;
   customDomain: string;
+  opening: boolean;
   canConnectCloudflare: boolean;
   waitingCloudflare: boolean;
   busy: boolean;
@@ -147,16 +129,17 @@ export function OnlineLinksDetails({
   onToggleHideDirect: (hidden: boolean) => void;
   onConnectCloudflare: () => void;
   onOpenDomainSheet: () => void;
+  onOpenLink?: (event: MouseEvent<HTMLAnchorElement>, url: string) => void;
 }) {
   const { t } = useManager();
-  const namedUrl = pub.mode === 'named' && pub.running && customDomain ? `https://${customDomain}` : null;
+  const onlineLive = pub.wanted && pub.running && !opening && !pub.error;
+  const namedUrl = onlineLive && pub.mode === 'named' && customDomain ? `https://${customDomain}` : null;
   const showDirectHeader = pub.mode === 'quick'
     && (pubLinks.showFixed || pub.fixedPending || Boolean(pub.hiddenFixedUrl));
+  const linkProps = onOpenLink ? { onOpen: onOpenLink } : {};
 
   return <>
-    {namedUrl ? <AddressLine t={t} url={namedUrl} /> : null}
-
-    {pub.wanted && pub.mode === 'quick' ? <>
+    {pub.wanted && pub.mode === 'quick' && !opening ? <>
       {pubLinks.showDirect && pub.tempUrl ? (
         <div className="con-link-block">
           {showDirectHeader ? (
@@ -181,7 +164,7 @@ export function OnlineLinksDetails({
               </span>
             </div>
           ) : null}
-          <AddressLine t={t} url={pub.tempUrl} />
+          <AddressLine t={t} url={pub.tempUrl} {...linkProps} />
         </div>
       ) : pub.tempUrl && pubLinks.showFixed ? (
         <div className="con-link-head">
@@ -199,11 +182,11 @@ export function OnlineLinksDetails({
           <Link2 size={18} className="mu" aria-hidden="true" />
           <span className="con-inline-tag">
             <b>{t('access.fixedLink')}</b>
+            <Hint text={t('access.fixedLinkHint')} t={t} />
             {pubLinks.showFixed && pubLinks.showDirect && pubLinks.preferred === 'fixed' ? (
               <span className="tag tag-go">{t('access.linkDefault')}</span>
             ) : null}
           </span>
-          <Hint text={t('access.fixedLinkHint')} t={t} />
           <span className="grow" />
           {pub.fixedUrl ? (
             <span className="con-link-actions">
@@ -228,7 +211,7 @@ export function OnlineLinksDetails({
             </Button>
           ) : null}
         </div>
-        {pub.fixedUrl ? <AddressLine t={t} url={pub.fixedUrl} /> : null}
+        {pub.fixedUrl ? <AddressLine t={t} url={pub.fixedUrl} {...linkProps} /> : null}
         {pub.fixedPending ? (
           <div className="con-sub" role="status">
             <Bar percent={null} />
@@ -242,17 +225,21 @@ export function OnlineLinksDetails({
       <div className="con-sub-sep">
         <div className="con-sub-head">
           <Globe size={18} className="mu" aria-hidden="true" />
-          <span className="grow">
-            <b>{t('access.customDomain')}</b>
-            {pub.mode === 'named' && customDomain ? (
-              <><br /><span className="sm mu">{customDomain}</span></>
+          <span className="line2-words">
+            <span className="con-inline-tag">
+              <b>{t('access.customDomain')}</b>
+              <Hint text={t('access.customDomainHint')} t={t} />
+            </span>
+            {pub.mode === 'named' && customDomain && !namedUrl ? (
+              <span className="sm mu line2-note">{customDomain}</span>
             ) : null}
           </span>
-          <Hint text={t('access.customDomainHint')} t={t} />
+          <span className="grow" />
           <Button size="small" disabled={linkBusy} onClick={onOpenDomainSheet}>
             {pub.mode === 'named' ? t('access.customDomainEdit') : t('access.customDomainSet')}
           </Button>
         </div>
+        {namedUrl ? <AddressLine t={t} url={namedUrl} {...linkProps} /> : null}
       </div>
     ) : null}
   </>;

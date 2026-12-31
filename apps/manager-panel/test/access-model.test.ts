@@ -3,6 +3,7 @@ import test from 'node:test';
 import type { DevicesStatus, R2Config, TunnelState } from '../../../packages/contracts/src/index.js';
 import {
   activeQrWays,
+  isLocalTavernLink,
   mergeDevicesStatus,
   normalizeCustomDomain,
   pickQrWay,
@@ -101,6 +102,43 @@ test('resolvePublicLinks handles quick, worker fixed, hidden fixed, pending, nam
   const failed = resolvePublicLinks({ ...baseTunnel, mode: 'quick', status: 'error', error: 'cloudflared failed' });
   assert.equal(failed.opening, false);
   assert.equal(failed.error, 'cloudflared failed');
+
+  // Links that are still starting, redeploying, or errored must not be offered as live.
+  const startingWithStaleWorker = resolvePublicLinks({
+    ...baseTunnel,
+    mode: 'quick',
+    status: 'starting',
+    url: null,
+    proxyUrl: 'https://st.acme.workers.dev',
+    proxyPending: false,
+  });
+  assert.equal(startingWithStaleWorker.opening, true);
+  assert.equal(startingWithStaleWorker.tempUrl, null);
+  assert.equal(startingWithStaleWorker.fixedUrl, null);
+
+  const redeployingWorker = resolvePublicLinks({
+    ...baseTunnel,
+    mode: 'quick',
+    status: 'running',
+    url: 'https://quick.trycloudflare.com',
+    proxyUrl: 'https://st.acme.workers.dev',
+    proxyPending: true,
+    linkPreference: { preferred: 'tunnel', showFixed: true, chosen: false },
+  });
+  assert.equal(redeployingWorker.tempUrl, 'https://quick.trycloudflare.com');
+  assert.equal(redeployingWorker.fixedPending, true);
+  assert.equal(redeployingWorker.fixedUrl, null);
+
+  const erroredWithStale = resolvePublicLinks({
+    ...baseTunnel,
+    mode: 'quick',
+    status: 'error',
+    url: 'https://stale.trycloudflare.com',
+    proxyUrl: 'https://st.acme.workers.dev',
+    error: 'tunnel stopped',
+  });
+  assert.equal(erroredWithStale.tempUrl, null);
+  assert.equal(erroredWithStale.fixedUrl, null);
 });
 
 test('visiblePublicLinks allows hiding either link when both exist, but never hides the only link', () => {
@@ -173,6 +211,31 @@ test('activeQrWays and pickQrWay order active ways and preserve selection while 
     customDomain: 'st.hosted.example',
   });
   assert.deepEqual(namedWays.map((w) => w.url), ['https://st.hosted.example']);
+
+  // Opening or errored links are excluded from QR ways until live.
+  assert.deepEqual(
+    activeQrWays({
+      lan: true,
+      lanUrl: 'http://192.168.1.20:8001',
+      lanError: 'bind failed',
+      tailscale: { enabled: false, ready: false, url: null },
+      pub: named,
+      publicPrimaryUrl: null,
+      customDomain: 'st.hosted.example',
+      opening: true,
+    }),
+    [],
+  );
+});
+
+test('isLocalTavernLink matches only loopback SillyTavern and gateway URLs', () => {
+  assert.equal(isLocalTavernLink('http://127.0.0.1:8002/', 8002, 8001), true);
+  assert.equal(isLocalTavernLink('http://localhost:8001', 8002, 8001), true);
+  assert.equal(isLocalTavernLink('http://127.0.0.1:7860', 8002, 8001), false);
+  assert.equal(isLocalTavernLink('http://192.168.1.20:8001', 8002, 8001), false);
+  assert.equal(isLocalTavernLink('https://quick.trycloudflare.com', 8002, 8001), false);
+  assert.equal(isLocalTavernLink('https://st.hosted.example', 8002, 8001), false);
+  assert.equal(isLocalTavernLink('not-a-url', 8002, 8001), false);
 });
 
 test('normalizeCustomDomain and storage helpers validate and persist custom domains', () => {

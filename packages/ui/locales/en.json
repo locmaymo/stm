@@ -431,7 +431,9 @@
     "cfRestSlow": "Using slower fallback transfer because Cloudflare Worker access is unavailable.",
     "removeLegacy": "Remove old ZIP backups",
     "legacyRemoved": "Removed old backups",
-    "changeStore": "Change account or storage"
+    "changeStore": "Change account or storage",
+    "storageHint": "Storage compresses data and only saves what changed, so keeping many backups takes little space.",
+    "copyDataSize": "Data {size}"
   },
   "connecting": {
     "title": "Continue in the browser",
@@ -536,8 +538,6 @@
     "signOutAllBody": "Every other device will need the PIN again to open SillyTavern.",
     "signOutAllAct": "Sign out all",
     "signedOutAll": "Signed out all other devices",
-    "wifiOffTitle": "Same Wi-Fi is off",
-    "wifiTurnOn": "Turn on same Wi-Fi",
     "wifiOnDone": "Same Wi-Fi turned on",
     "wifiOffDone": "Same Wi-Fi turned off",
     "qrCardLabel": "QR code to open on another device",
@@ -545,7 +545,6 @@
     "qrWifiCaption": "Scan with the other device's camera, same Wi-Fi",
     "qrTailscaleCaption": "Scan with another device on your Tailscale",
     "qrOnlineCaption": "Scan to open from any device",
-    "noNetworkTitle": "No sharing way is on",
     "onlineGroup": "Use online",
     "recommended": "Recommended",
     "tailscaleStepDownload": "1. Download and install Tailscale on both devices.",
@@ -553,7 +552,6 @@
     "tailscaleOnDone": "Tailscale turned on",
     "tailscaleOffDone": "Tailscale turned off",
     "online": "Cloudflare",
-    "onlineTurnOn": "Turn on online access",
     "onlineHint": "Runs through Cloudflare. Anyone with the link and PIN can open it. The direct link changes each time you turn it off and on.",
     "onlineOnDone": "Online access turned on",
     "onlineOffDone": "Online access turned off",

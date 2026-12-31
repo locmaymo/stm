@@ -8,6 +8,9 @@
 .stm .con-addr { width: 100%; display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 14px; border-radius: 14px; background: var(--muted); text-align: left; }
 .stm .con-addr-text { flex: 1; min-width: 0; font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--primary); text-decoration: none; }
 .stm .con-addr-text:hover { text-decoration: underline; }
+.stm a.url { text-decoration: none; }
+.stm a.url:hover { text-decoration: underline; }
+.stm .url[aria-disabled=true] { color: var(--muted-foreground); cursor: default; }
 .stm .con-foot { border-top: 1px solid var(--border); }
 .stm .con-sub { padding: 0 16px 14px; display: flex; flex-direction: column; gap: 10px; }
 .stm .con-sub-sep { position: relative; border-top: 1px solid var(--border); display: flex; flex-direction: column; }
