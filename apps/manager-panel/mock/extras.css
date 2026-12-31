@@ -23,6 +23,7 @@
 }
 
 .stm .extra-head {
+  min-height: 40px;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -32,18 +33,6 @@
   font-size: 16px;
   font-weight: 600;
   line-height: 1.3;
-}
-
-.stm .extra-note {
-  margin: 0;
-}
-
-.stm .extra-foot {
-  margin-top: auto;
-  padding-top: 2px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 
 /* Miniature feature previews: drawn with theme variables only, no gradients. */
@@ -663,20 +652,7 @@
   color: var(--destructive);
 }
 
-.stm .log-src {
-  flex: none;
-  padding: 1px 5px;
-  border-radius: 5px;
-  font-size: 10.5px;
-  font-weight: 600;
-  background: var(--muted);
-  color: var(--muted-foreground);
-}
-
-.stm .log-line[data-level=error] .log-src {
-  background: color-mix(in srgb, var(--destructive) 16%, transparent);
-  color: var(--destructive);
-}
+.stm .log-src { flex: none; align-self: flex-start; }
 
 .stm .log-msg {
   flex: 1;
@@ -724,10 +700,9 @@
   .stm .log-advice { flex-direction: row; align-items: center; }
   .stm .log-advice > .line { flex: 1; }
   /* An odd one at the end lies down across both columns. */
-  .stm .extra-card:last-child:nth-child(odd) { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: 1fr auto auto 1fr; column-gap: 24px; }
-  .stm .extra-card:last-child:nth-child(odd) > .extra-art { grid-row: 1 / -1; }
-  .stm .extra-card:last-child:nth-child(odd) > .extra-head { grid-row: 1; align-self: end; }
+  .stm .extra-card:last-child:nth-child(odd) { grid-column: 1 / -1; }
 }
 @media (max-width: 859px) {
   .stm .log-page .log-box { max-height: 70dvh; }
 }
+.stm .log-src .logo[data-brand=sillytavern] { background: #1d1413; border-radius: 5px; padding: 1px; }

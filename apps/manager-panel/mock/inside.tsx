@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
-import { ArrowLeft, Cloud, Languages, LifeBuoy, LogOut, Maximize2, Palette, Pencil, RefreshCw, ScrollText, Search, Zap } from 'lucide-react';
-import { Bar, Button, Field, Icon, Mark, useTalk } from '../src/app/kit.js';
+import { ArrowLeft, Cloud, Languages, LifeBuoy, LogOut, Maximize2, Palette, Pencil, Power, RefreshCw, ScrollText, Search, Zap } from 'lucide-react';
+import { Bar, Button, Field, Icon, Mark as StmMark, useTalk } from '../src/app/kit.js';
 import seraphina from './assets/seraphina.webp';
 import tavern from './assets/tavern.webp';
 import { LogLines } from './logs.js';
-import { Line, SwitchLine, type Glyph } from './ui.js';
+import { Logo } from './brands.js';
+import { Line, storeMark, SwitchLine, type Glyph, type Mark } from './ui.js';
 import { useWorld } from './world.js';
 
 const SIZE = 48;
@@ -102,31 +103,30 @@ function PromptsTab() {
     <Button tone={state === 'done' ? 'plain' : 'go'} full disabled={state === 'busy'} onClick={() => { if (state === 'done') { setState('raw'); return; } setState('busy'); window.setTimeout(() => setState('done'), 1100); }}><Languages size={19} aria-hidden="true" />{state === 'raw' ? 'Dịch sang tiếng Việt' : state === 'busy' ? 'Đang dịch...' : 'Xem lại bản gốc'}</Button>
     {state === 'busy' ? <Bar percent={null} /> : null}
     <div className="card rows">{shown.map((prompt) => <div key={prompt.id}>
-      <Line title={state === 'done' ? prompt.vi : prompt.name} note={state === 'done' ? prompt.name : prompt.on ? 'Đang bật' : 'Đang tắt'} onPress={() => setOpen((now) => now === prompt.id ? null : prompt.id)} />
+      <Line title={state === 'done' ? prompt.vi : prompt.name} {...(state === 'done' ? { note: prompt.name } : prompt.on ? {} : { value: 'Đang tắt' })} onPress={() => setOpen((now) => now === prompt.id ? null : prompt.id)} />
       {open === prompt.id ? <PromptBody text={prompt.text} textVi={prompt.textVi} done={state === 'done'} /> : null}
     </div>)}</div>
     {shown.length === 0 ? <p className="center mu">Không thấy prompt nào</p> : null}
-    <p className="sm mu">Preset chỉ đổi khi bạn sửa và bấm lưu.</p>
   </>;
 }
 
-function QuickTab({ onLogs, onReload }: { onLogs: () => void; onReload: () => void }) {
+function QuickTab({ onReload }: { onReload: () => void }) {
   const { closeTavern, backup, backingUp, store, extras, setExtra, pin } = useWorld();
   const { say } = useTalk();
   const full = (): void => { void (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => say('Máy này không cho toàn màn hình')); };
-  const acts: readonly { icon: Glyph; label: string; run: () => void; disabled?: boolean }[] = [
+  const acts: readonly { icon: Mark; label: string; run: () => void; disabled?: boolean }[] = [
     { icon: ArrowLeft, label: 'Về STM', run: closeTavern },
-    { icon: Cloud, label: backingUp ? 'Đang lưu...' : 'Sao lưu ngay', run: () => { backup(); say(store ? 'Đang gửi lên kho của bạn' : 'Đang lưu trên máy này'); }, disabled: backingUp },
+    { icon: storeMark(store ?? 's3'), label: backingUp ? 'Đang lưu...' : 'Sao lưu ngay', run: () => { backup(); say(store ? 'Đang gửi lên kho của bạn' : 'Đang lưu trên máy này'); }, disabled: backingUp },
     { icon: RefreshCw, label: 'Tải lại', run: onReload },
     { icon: Maximize2, label: 'Toàn màn hình', run: full },
-    { icon: ScrollText, label: 'Nhật ký', run: onLogs },
+    { icon: Power, label: 'Chạy lại', run: () => { say('Đang chạy lại SillyTavern'); onReload(); } },
     { icon: LifeBuoy, label: 'Mở không tiện ích', run: () => { say('Đã mở lại, tạm tắt mọi tiện ích của SillyTavern'); onReload(); } },
   ];
   return <>
-    <div className="quick">{acts.map(({ icon: Glyph, label, run, disabled }) => <button key={label} type="button" disabled={disabled} onClick={run}><Glyph size={24} aria-hidden="true" />{label}</button>)}</div>
+    <div className="quick">{acts.map(({ icon: Glyph, label, run, disabled }) => <button key={label} type="button" disabled={disabled} onClick={run}>{typeof Glyph === 'string' ? <Logo id={Glyph} size={26} /> : <Glyph size={24} aria-hidden="true" />}{label}</button>)}</div>
     <div className="card rows">
-      <SwitchLine title="Báo khi nhân vật trả lời" note="Kể cả khi bạn sang app khác" on={extras.replies} onChange={(on) => setExtra('replies', on)} />
-      <SwitchLine title="Hiện nút này" note="Bật lại trong STM, mục Tiện ích" on={extras.button} onChange={(on) => setExtra('button', on)} />
+      <SwitchLine title="Thông báo đẩy" on={extras.replies} onChange={(on) => setExtra('replies', on)} />
+      <SwitchLine title="Nút nổi" hint="Bật lại trong STM, mục Tiện ích." on={extras.button} onChange={(on) => setExtra('button', on)} />
       {pin ? <Line title="Đăng xuất máy này" end={<Button size="small" onClick={() => say('Đã đăng xuất máy này')}><LogOut size={16} aria-hidden="true" />Đăng xuất</Button>} /> : null}
     </div>
   </>;
@@ -152,10 +152,10 @@ function Deck({ onClose, onReload }: { onClose: () => void; onReload: () => void
     return () => document.removeEventListener('keydown', key);
   }, [onClose]);
   return <aside className="deck" role="dialog" aria-label="Bảng điều khiển STM">
-    <div className="deck-head"><Mark size={30} /><b className="grow" style={{ fontSize: 17 }}>STM</b><button type="button" className="btn-icon" aria-label="Đóng" onClick={onClose}><Icon name="close" /></button></div>
+    <div className="deck-head"><StmMark size={30} /><b className="grow" style={{ fontSize: 17 }}>STM</b><button type="button" className="btn-icon" aria-label="Đóng" onClick={onClose}><Icon name="close" /></button></div>
     <div className="deck-tabs" role="tablist">{tabs.map(({ id, label, icon: Glyph }) => <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}><Glyph size={21} aria-hidden="true" />{label}</button>)}</div>
     <div className="deck-body">
-      {tab === 'quick' ? <QuickTab onLogs={() => setTab('logs')} onReload={onReload} /> : null}
+      {tab === 'quick' ? <QuickTab onReload={onReload} /> : null}
       {tab === 'prompts' ? <PromptsTab /> : null}
       {tab === 'theme' ? <SoonTab text="Đổi màu, phông chữ, ảnh nền và bố cục khung chat ngay tại đây." /> : null}
       {tab === 'logs' ? <LogLines /> : null}

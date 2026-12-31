@@ -3,13 +3,9 @@
  * inspecting one backup copy, and adjusting storage settings.
  */
 import { useEffect, useRef, useState } from 'react';
-import {
-  ArrowLeftRight, Check, ChevronDown, ChevronUp, Cloud, CloudOff, Download,
-  FileArchive, HardDrive, Pencil, Pin, QrCode, Server, SlidersHorizontal,
-  Smartphone, Terminal, Trash2, Wifi,
-} from 'lucide-react';
+import { ArrowLeftRight, Check, ChevronDown, ChevronUp, CloudOff, Database, Download, FileArchive, Pencil, Pin, QrCode, SlidersHorizontal, Trash2, Wifi } from 'lucide-react';
 import { Bar, Button, Field, Sheet, useTalk } from '../src/app/kit.js';
-import { Badge, Choice, Done, Line, Meter, Places, SwitchLine, t } from './ui.js';
+import { Badge, Choice, Done, Line, Meter, Places, SignInButton, storeMark, SwitchLine, t } from './ui.js';
 import { agoText, dayOf, STORES, useWorld, type Copy, type StoreKind } from './world.js';
 
 export type BackupInterval = '15m' | '1h' | '1d';
@@ -198,25 +194,19 @@ export function ConnectSheet({ initial, onClose, onBucket }: {
 
   return <Sheet t={t} title={title} onClose={onClose}>
     {step === 'pick' ? <div className="card rows">
-      <Line icon={Cloud} tint="blue" title="Google Drive" note="Miễn phí 15 GB, đăng nhập là xong" {...(store === 'drive' ? { value: 'Đang dùng' } : {})} onPress={() => pickKind('drive')} />
-      <Line icon={HardDrive} tint="amber" title="Cloudflare R2" note="Miễn phí 10 GB" {...(store === 'r2' ? { value: 'Đang dùng' } : {})} onPress={() => pickKind('r2')} />
-      <Line icon={Server} tint="grey" title="Kho S3 khác" note="Nhập khoá truy cập" {...(store === 's3' ? { value: 'Đang dùng' } : {})} onPress={() => pickKind('s3')} />
+      <Line icon="drive" title="Google Drive" note="Miễn phí 15 GB" {...(store === 'drive' ? { value: 'Đang dùng' } : {})} onPress={() => pickKind('drive')} />
+      <Line icon="cloudflare" title="Cloudflare R2" note="Miễn phí 10 GB" {...(store === 'r2' ? { value: 'Đang dùng' } : {})} onPress={() => pickKind('r2')} />
+      <Line icon={Database} title="Kho S3 khác" {...(store === 's3' ? { value: 'Đang dùng' } : {})} onPress={() => pickKind('s3')} />
     </div> : null}
 
     {step === 'auth' && kind ? <>
       <p className="mu">
         {kind === 'drive'
-          ? 'Đăng nhập tài khoản Google của bạn. STM chỉ đọc và ghi trong thư mục sao lưu riêng, không đụng tới tệp khác trên Drive.'
-          : 'Đăng nhập tài khoản Cloudflare để tự sao lưu lên kho R2 miễn phí 10 GB.'}
+          ? 'STM chỉ thấy thư mục sao lưu của chính nó, không thấy tệp khác của bạn.'
+          : 'Miễn phí 10 GB.'}
       </p>
-      <div className="well">
-        <b>{STORES[kind].name}</b>
-        <br />
-        <span className="mu">{kind === 'drive' ? 'Tài khoản: ban@example.com' : 'Miễn phí 10 GB mỗi tháng'}</span>
-      </div>
-      <Button tone="go" size="big" full onClick={startOauth}>
-        {kind === 'drive' ? 'Tiếp tục với Google' : 'Tiếp tục với Cloudflare'}
-      </Button>
+      <div className="pair" aria-hidden="true"><Badge icon="stm" /><i /><Badge icon={storeMark(kind)} /></div>
+      <SignInButton brand={kind === 'drive' ? 'google' : 'cloudflare'} onClick={startOauth}>{kind === 'drive' ? 'Tiếp tục với Google' : 'Tiếp tục với Cloudflare'}</SignInButton>
       {initial === 'pick' ? <Button tone="text" full onClick={() => setStep('pick')}>Chọn kho khác</Button> : null}
     </> : null}
 
@@ -232,11 +222,10 @@ export function ConnectSheet({ initial, onClose, onBucket }: {
     {step === 'linking' ? <div className="data-work" role="status">
       <b>{kind === 'r2' ? 'Đang nối Cloudflare R2 và kiểm tra dữ liệu...' : kind === 's3' ? 'Đang kiểm tra kết nối kho S3...' : 'Đang kết nối Google Drive...'}</b>
       <Bar percent={null} />
-      <span className="sm mu">Chỉ mất vài giây.</span>
     </div> : null}
 
     {step === 'conflict' ? <>
-      <p className="mu">Kho Cloudflare R2 này đang có bản sao lưu của một máy khác. Bạn muốn dùng bên nào? Bên còn lại vẫn còn trong danh sách bản sao lưu.</p>
+      <p className="mu">Bạn muốn dùng bên nào? Bên còn lại vẫn được giữ.</p>
       <div className="data-compare">
         <div className="data-side">
           <b>Dữ liệu trong kho</b>
@@ -255,7 +244,7 @@ export function ConnectSheet({ initial, onClose, onBucket }: {
 
     {step === 'done' && kind ? <>
       <Done>Đã nối {STORES[kind].name}</Done>
-      <p className="mu">Tự sao lưu đã bật. Các bản sao lưu mới sẽ được gửi lên {STORES[kind].name} để bạn không mất chat khi đổi máy.</p>
+      <p className="mu">Từ giờ chat tự lưu lên {STORES[kind].name}.</p>
       <Button tone="go" full onClick={() => { say(`Đã nối ${STORES[kind].name}`); onClose(); }}>Xong</Button>
     </> : null}
   </Sheet>;
@@ -355,33 +344,31 @@ export function ImportSheet({ onClose }: { onClose: () => void }) {
 
   return <Sheet t={t} title={title} onClose={onClose}>
     {step === 'source' ? <>
-      <p className="mu">Chọn nơi đang giữ dữ liệu SillyTavern của bạn.</p>
       <div className="card rows">
-        <Line icon={FileArchive} tint="blue" title="Tệp ZIP" note="Từ STM hoặc SillyTavern" onPress={() => setStep('zip')} />
-        <Line icon={Terminal} tint="green" title="Termux trên máy này" note="Chép từ SillyTavern trong Termux" onPress={() => setStep('termux')} />
-        <Line icon={Smartphone} tint="amber" title="Máy khác đang chạy STM" note="Nhập địa chỉ hoặc quét mã QR" onPress={() => setStep('remote')} />
+        <Line icon={FileArchive} title="Tệp ZIP" onPress={() => setStep('zip')} />
+        <Line icon="termux" title="Termux trên máy này" onPress={() => setStep('termux')} />
+        <Line icon="stm" title="Máy khác đang chạy STM" onPress={() => setStep('remote')} />
       </div>
     </> : null}
 
     {step === 'zip' ? <>
-      <p className="mu">Chọn tệp ZIP sao lưu trên máy để STM kiểm tra nội dung trước khi đưa vào.</p>
       <Button tone="go" size="big" full onClick={() => startReading('sillytavern-backup.zip')}>
         <FileArchive size={19} aria-hidden="true" />Chọn tệp ZIP
       </Button>
       <div className="card rows">
-        <Line icon={FileArchive} tint="grey" title="sillytavern-backup.zip" note="412 MB, chọn nhanh tệp mẫu" onPress={() => startReading('sillytavern-backup.zip')} />
+        <Line icon={FileArchive} title="sillytavern-backup.zip" value="412 MB" onPress={() => startReading('sillytavern-backup.zip')} />
       </div>
       <Button tone="text" full onClick={() => setStep('source')}>Chọn nguồn khác</Button>
     </> : null}
 
     {step === 'termux' ? <>
-      <p className="mu">Chép dữ liệu SillyTavern đang có trong Termux sang STM. Bản trong Termux giữ nguyên, không bị thay đổi.</p>
+      <p className="mu">Bản trong Termux vẫn giữ nguyên.</p>
       <Button tone="go" size="big" full onClick={() => startReading('Termux')}>Đọc dữ liệu trong Termux</Button>
       <Button tone="text" full onClick={() => setStep('source')}>Chọn nguồn khác</Button>
     </> : null}
 
     {step === 'remote' ? <>
-      <p className="mu">Mở STM trên máy kia để xem địa chỉ hoặc mã QR, rồi nhập vào đây.</p>
+      <p className="mu">Trên máy kia, mở STM, vào Dùng trên máy khác.</p>
       <Field
         label="Địa chỉ máy kia"
         placeholder="http://192.168.1.20:3000 hoặc stm.example.com"
@@ -399,7 +386,6 @@ export function ImportSheet({ onClose }: { onClose: () => void }) {
     {step === 'reading' ? <div className="data-work" role="status">
       <div className="line"><b className="grow">Đang đọc {sourceLabel}...</b><span className="mu nums">{progress}%</span></div>
       <Bar percent={progress} />
-      <span className="sm mu">Chưa thay đổi gì trên máy này.</span>
     </div> : null}
 
     {step === 'preview' ? <>
@@ -417,16 +403,16 @@ export function ImportSheet({ onClose }: { onClose: () => void }) {
         onPick={setMode}
       />
       {mode === 'parts' ? <div className="card rows">
-        <SwitchLine title="Chat" note="128 cuộc trò chuyện" on={parts.chats} onChange={togglePart('chats')} />
-        <SwitchLine title="Nhân vật" note="24 nhân vật và ảnh đại diện" on={parts.characters} onChange={togglePart('characters')} />
-        <SwitchLine title="Preset và cài đặt" note="3 preset và thiết lập chung" on={parts.presets} onChange={togglePart('presets')} />
-        <SwitchLine title="Tiện ích" note="6 tiện ích đã cài" on={parts.extras} onChange={togglePart('extras')} />
-        <SwitchLine title="Ảnh nền" note="Ảnh nền và giao diện chat" on={parts.wallpapers} onChange={togglePart('wallpapers')} />
-        <SwitchLine title="Khoá API" hint="Bỏ chọn nếu bạn muốn giữ nguyên các khoá kết nối AI đang dùng trên máy này." on={parts.apiKeys} onChange={togglePart('apiKeys')} />
+        <SwitchLine title="128 chat" on={parts.chats} onChange={togglePart('chats')} />
+        <SwitchLine title="24 nhân vật" on={parts.characters} onChange={togglePart('characters')} />
+        <SwitchLine title="3 preset và cài đặt" on={parts.presets} onChange={togglePart('presets')} />
+        <SwitchLine title="6 tiện ích" on={parts.extras} onChange={togglePart('extras')} />
+        <SwitchLine title="Ảnh nền" on={parts.wallpapers} onChange={togglePart('wallpapers')} />
+        <SwitchLine title="Khoá API" hint="Tắt để giữ các khoá đang dùng trên máy này." on={parts.apiKeys} onChange={togglePart('apiKeys')} />
       </div> : null}
       {mode === 'parts' && !anyPart ? <span className="sm tone-bad center">Hãy bật ít nhất một mục để nhập.</span> : null}
       <Button tone="go" size="big" full disabled={mode === 'parts' && !anyPart} onClick={applyImport}>Dùng dữ liệu này</Button>
-      <p className="sm mu center">Dữ liệu cũ được giữ lại, bấm Hoàn tác là về như trước</p>
+      <p className="sm mu center">Dữ liệu cũ được giữ lại để hoàn tác</p>
     </> : null}
   </Sheet>;
 }
@@ -463,19 +449,17 @@ export function ExportSheet({ onClose }: { onClose: () => void }) {
 
   return <Sheet t={t} title="Xuất dữ liệu" onClose={onClose}>
     <p className="mu">
-      Đóng gói {latest ? `${latest.chats} chat, ${latest.characters} nhân vật (khoảng ${latest.sizeMb} MB)` : 'toàn bộ dữ liệu SillyTavern'} thành một tệp ZIP duy nhất.
+      {latest ? `${latest.chats} chat, ${latest.characters} nhân vật, khoảng ${latest.sizeMb} MB` : 'Toàn bộ dữ liệu SillyTavern'}
     </p>
     <div className="card rows">
       <Line
         title="Tất cả"
-        note="Gồm chat, nhân vật, cài đặt và khoá API"
         end={scope === 'all' ? <Check size={18} className="tone-go" aria-hidden="true" /> : <span className="data-check-empty" aria-hidden="true" />}
         onPress={() => { if (state !== 'packing') { setScope('all'); setState('idle'); } }}
       />
       <Line
         title="Không kèm khoá API"
-        note="Giữ chat, nhân vật và cài đặt, bỏ khoá kết nối AI"
-        hint="Gửi cho người khác thì nên bỏ khoá API để tránh lộ tài khoản AI của bạn."
+        hint="Chọn mục này khi gửi tệp cho người khác."
         end={scope === 'no-keys' ? <Check size={18} className="tone-go" aria-hidden="true" /> : <span className="data-check-empty" aria-hidden="true" />}
         onPress={() => { if (state !== 'packing') { setScope('no-keys'); setState('idle'); } }}
       />
@@ -618,7 +602,6 @@ export function CopySheet({ copyId, onClose }: { copyId: string; onClose: () => 
         onChange={(event) => setDraftName(event.target.value)}
         autoFocus
       />
-      <span className="sm mu">Để trống để hiện lại giờ sao lưu như cũ.</span>
       <Button tone="go" full onClick={saveName}>Lưu tên</Button>
       <Button tone="text" full onClick={() => setView('main')}>Huỷ</Button>
     </> : null}
@@ -633,7 +616,7 @@ export function CopySheet({ copyId, onClose }: { copyId: string; onClose: () => 
     {view === 'main' ? <>
       <div className="stack-s">
         <div className="line">
-          <span className="sm mu">{day}, {time} ({agoText(copy.ago)})</span>
+          <span className="sm mu">{copy.name ? `${day}, ${time}, ${agoText(copy.ago)}` : agoText(copy.ago)}</span>
           {why ? <span className="tag">{why}</span> : null}
         </div>
         <div className="data-stats">
@@ -655,9 +638,9 @@ export function CopySheet({ copyId, onClose }: { copyId: string; onClose: () => 
       {zipState === 'done' ? <Done>Đã tải tệp ZIP của bản này</Done> : null}
 
       <div className="card rows">
-        <Line icon={Pencil} tint="blue" title="Đặt tên" note={copy.name ?? 'Chưa đặt'} onPress={() => { setDraftName(copy.name ?? ''); setView('rename'); }} />
-        <SwitchLine icon={Pin} tint="amber" title="Giữ mãi" note="Không tự dọn khi có bản mới hơn" on={Boolean(copy.kept)} onChange={toggleKept} />
-        <Line icon={Download} tint="green" title="Tải thành ZIP" note={`${copy.sizeMb} MB`} onPress={startCopyZip} />
+        <Line icon={Pencil} title="Đặt tên" {...(copy.name ? { value: copy.name } : {})} onPress={() => { setDraftName(copy.name ?? ''); setView('rename'); }} />
+        <SwitchLine icon={Pin} title="Giữ mãi" hint="Không bị dọn khi có bản mới hơn." on={Boolean(copy.kept)} onChange={toggleKept} />
+        <Line icon={Download} title="Tải thành ZIP" value={`${copy.sizeMb} MB`} onPress={startCopyZip} />
         <Line icon={Trash2} danger title="Xoá" onPress={pressDelete} />
       </div>
     </> : null}
@@ -706,7 +689,7 @@ export function StoreSheet({ prefs, onPrefs, onChangeStore, onClose }: {
   return <Sheet t={t} title="Kho lưu trữ" onClose={onClose}>
     <div className="card card-pad">
       <div className="line">
-        <Badge icon={store === 'drive' ? Cloud : store === 'r2' ? HardDrive : Server} tint="blue" />
+        <Badge icon={storeMark(store)} ok />
         <div className="grow">
           <b>{STORES[store].name}</b>
           <br />
@@ -748,24 +731,19 @@ export function StoreSheet({ prefs, onPrefs, onChangeStore, onClose }: {
           ]}
           onPick={(keepCount) => { onPrefs({ keepCount }); say(`Sẽ giữ lại ${keepCount} bản tự động gần nhất`); }}
         />
-        <span className="sm mu">Các bản bạn bật Giữ mãi sẽ không bị dọn.</span>
       </div>
     </div>
 
     <div className="card rows">
       <SwitchLine
         icon={Wifi}
-        tint="blue"
         title="Chỉ gửi khi có Wi-Fi"
-        note="Tiết kiệm dữ liệu di động khi sao lưu"
         on={prefs.wifiOnly}
         onChange={(wifiOnly) => { onPrefs({ wifiOnly }); say(wifiOnly ? 'Chỉ gửi sao lưu khi có Wi-Fi' : 'Cho phép gửi sao lưu qua mọi mạng'); }}
       />
       <Line
         icon={SlidersHorizontal}
-        tint="grey"
         title="Nâng cao"
-        note="Thông tin kho và lượt dùng tháng này"
         end={advanced ? <ChevronUp size={18} className="mu" aria-hidden="true" /> : <ChevronDown size={18} className="mu" aria-hidden="true" />}
         onPress={() => setAdvanced((now) => !now)}
       />
@@ -778,7 +756,7 @@ export function StoreSheet({ prefs, onPrefs, onChangeStore, onClose }: {
     </div> : null}
 
     <div className="card rows">
-      <Line icon={ArrowLeftRight} tint="grey" title="Đổi sang kho khác" note="Google Drive, Cloudflare R2 hoặc kho S3" onPress={onChangeStore} />
+      <Line icon={ArrowLeftRight} title="Đổi sang kho khác" onPress={onChangeStore} />
       <Line icon={CloudOff} danger title="Ngắt kết nối" onPress={confirmDisconnect} />
     </div>
   </Sheet>;

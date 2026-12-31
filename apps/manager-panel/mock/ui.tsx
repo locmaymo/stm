@@ -3,28 +3,45 @@
  * mock.css; a screen only composes.
  */
 import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
-import { Check, ChevronRight, Cloud, MoreHorizontal, Smartphone, type LucideProps } from 'lucide-react';
+import { Check, ChevronRight, Database, MoreHorizontal, Smartphone, type LucideProps } from 'lucide-react';
 import { translator } from '../src/i18n.js';
 import { Hint, Switch } from '../src/app/kit.js';
 import seraphina from './assets/seraphina.webp';
 import tavern from './assets/tavern.webp';
-import type { RunState } from './world.js';
+import { Logo, type BrandId } from './brands.js';
+import { STORES, useWorld, type RunState, type StoreKind } from './world.js';
 
 export const t = translator('vi');
 export type Glyph = ComponentType<LucideProps>;
-export type Tint = 'blue' | 'green' | 'amber' | 'red' | 'grey';
+export type Mark = Glyph | BrandId;
+export type Tint = 'blue' | 'green' | 'amber' | 'red';
 
-/** A small coloured square with a drawing in it; one per row, never two. */
-export function Badge({ icon: Icon, tint = 'blue' }: { icon: Glyph; tint?: Tint }) {
-  return <span className="badge" data-tint={tint}><Icon size={20} strokeWidth={2} aria-hidden="true" /></span>;
+/** How large each maker's mark sits in the square; one that is a square itself fills it. */
+const FIT: Partial<Record<BrandId, number>> = { tailscale: 40, stm: 38, sillytavern: 34, termux: 36, cloudflare: 28 };
+
+/**
+ * The square at the start of a row; one per row, never two. A brand keeps its
+ * own colours and everything else is plain, so colour here always means
+ * either whose it is or how it is doing.
+ */
+export function Badge({ icon: Icon, tint, ok }: { icon: Mark; tint?: Tint; ok?: boolean }) {
+  return <span className="badge" data-tint={tint} data-of={typeof Icon === 'string' ? Icon : undefined}>
+    {typeof Icon === 'string' ? <Logo id={Icon} size={FIT[Icon] ?? 24} /> : <Icon size={20} strokeWidth={2} aria-hidden="true" />}
+    {ok ? <i className="badge-ok"><Check size={11} strokeWidth={3.5} aria-hidden="true" /></i> : null}
+  </span>;
+}
+
+/** Whose store the copies go to. Any other S3 store has no single maker. */
+export function storeMark(store: StoreKind): Mark {
+  return store === 'drive' ? 'drive' : store === 'r2' ? 'cloudflare' : Database;
 }
 
 /** The one kind of list line: drawing, words, and what sits at the end. */
 export function Line({ icon, tint, title, note, hint, end, onPress, danger, value, soon }: {
-  icon?: Glyph; tint?: Tint; title: string; note?: ReactNode; hint?: string; end?: ReactNode; onPress?: () => void; danger?: boolean; value?: ReactNode; soon?: boolean;
+  icon?: Mark; tint?: Tint; title: string; note?: ReactNode; hint?: string; end?: ReactNode; onPress?: () => void; danger?: boolean; value?: ReactNode; soon?: boolean;
 }) {
   return <div className="row line2" data-soon={soon || undefined}>
-    {icon ? <Badge icon={icon} tint={danger ? 'red' : tint ?? 'blue'} /> : null}
+    {icon ? <Badge icon={icon} {...(danger ? { tint: 'red' as const } : tint ? { tint } : {})} /> : null}
     <span className="line2-words">
       {onPress ? <button type="button" className={`row-press line2-title${danger ? ' tone-bad' : ''}`} onClick={onPress}>{title}</button> : <span className="line2-title">{title}</span>}
       {note ? <span className="sm mu line2-note">{note}</span> : null}
@@ -37,14 +54,14 @@ export function Line({ icon, tint, title, note, hint, end, onPress, danger, valu
   </div>;
 }
 
-export function SwitchLine({ on, onChange, disabled, ...line }: { icon?: Glyph; tint?: Tint; title: string; note?: ReactNode; hint?: string; on: boolean; onChange: (on: boolean) => void; disabled?: boolean }) {
+export function SwitchLine({ on, onChange, disabled, ...line }: { icon?: Mark; tint?: Tint; title: string; note?: ReactNode; hint?: string; on: boolean; onChange: (on: boolean) => void; disabled?: boolean }) {
   return <Line {...line} end={<Switch label={line.title} on={on} onChange={onChange} {...(disabled ? { disabled } : {})} />} />;
 }
 
 /** Rows under one plain heading. */
-export function Group({ title, end, children }: { title?: string; end?: ReactNode; children: ReactNode }) {
+export function Group({ title, hint, end, children }: { title?: string; hint?: string; end?: ReactNode; children: ReactNode }) {
   return <section className="group">
-    {title ? <div className="line group-head"><h2 className="grow">{title}</h2>{end}</div> : null}
+    {title ? <div className="line group-head"><h2>{title}</h2>{hint ? <Hint text={hint} t={t} /> : null}<span className="grow" />{end}</div> : null}
     <div className="card rows">{children}</div>
   </section>;
 }
@@ -80,10 +97,18 @@ export function More({ label, items }: { label: string; items: readonly MenuItem
 
 /** Where a copy is kept. One copy in two places is still one line. */
 export function Places({ here, cloud }: { here: boolean; cloud: boolean }) {
-  const words = [here && 'máy này', cloud && 'đám mây'].filter(Boolean).join(' và ');
+  const { store } = useWorld();
+  const words = [cloud && (store ? STORES[store].name : 'kho lưu trữ'), here && 'máy này'].filter(Boolean).join(' và ');
+  const mark = storeMark(store ?? 'drive');
+  const Shape = typeof mark === 'string' ? null : mark;
   return <span className="places" role="img" aria-label={`Có ở ${words}`} title={`Có ở ${words}`}>
-    {cloud ? <Cloud size={16} aria-hidden="true" /> : null}{here ? <Smartphone size={16} aria-hidden="true" /> : null}
+    {cloud ? typeof mark === 'string' ? <Logo id={mark} size={18} /> : Shape ? <Shape size={16} aria-hidden="true" /> : null : null}{here ? <Smartphone size={16} aria-hidden="true" /> : null}
   </span>;
+}
+
+/** Signing in somewhere else: their name, their mark, on a plain button. */
+export function SignInButton({ brand, children, onClick }: { brand: BrandId; children: ReactNode; onClick: () => void }) {
+  return <button type="button" className="btn btn-big btn-full sign-in" onClick={onClick}><Logo id={brand} size={brand === 'cloudflare' ? 28 : 22} />{children}</button>;
 }
 
 export function Meter({ percent, tone }: { percent: number; tone?: 'bad' }) {

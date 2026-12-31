@@ -1,16 +1,20 @@
 import { useState, type ReactNode } from 'react';
-import { BarChart3, Bell, ExternalLink, Trash2 } from 'lucide-react';
+import { Trash2 } from 'lucide-react';
 import { Button, Page, Switch, useTalk } from '../src/app/kit.js';
 import seraphina from './assets/seraphina.webp';
 import './extras.css';
+import { Logo, type BrandId } from './brands.js';
 import { Choice, Group, Line, Meter, t } from './ui.js';
 import { useWorld, type ExtraId } from './world.js';
 
 interface ExtraItem {
   readonly id: ExtraId;
   readonly title: string;
-  readonly note: string;
   readonly art: () => ReactNode;
+}
+
+function modelMark(name: string): BrandId {
+  return name.startsWith('Claude') ? 'claude' : name.startsWith('Gemini') ? 'gemini' : name.startsWith('DeepSeek') ? 'deepseek' : 'openai';
 }
 
 function PromptsArt() {
@@ -116,16 +120,16 @@ function ThemeArt() {
 }
 
 const ACTIVE_EXTRAS: readonly ExtraItem[] = [
-  { id: 'prompts', title: 'Dịch prompt', note: 'Đọc preset tiếng Trung, tiếng Anh bằng tiếng Việt', art: PromptsArt },
-  { id: 'button', title: 'Nút STM trong SillyTavern', note: 'Kéo đi đâu cũng được, để yên thì nép vào cạnh', art: ButtonArt },
-  { id: 'replies', title: 'Báo khi nhân vật trả lời', note: 'Hiện thông báo khi nhân vật viết xong, kể cả lúc sang app khác', art: RepliesArt },
-  { id: 'bubbles', title: 'Bong bóng chat', note: 'Chat nổi trên app khác, chỉ có trên Android', art: BubblesArt },
-  { id: 'stats', title: 'Số liệu', note: 'Xem lượt trả lời, token và thời gian chờ theo ngày', art: StatsArt },
+  { id: 'prompts', title: 'Dịch prompt', art: PromptsArt },
+  { id: 'button', title: 'Nút nổi', art: ButtonArt },
+  { id: 'replies', title: 'Thông báo đẩy', art: RepliesArt },
+  { id: 'bubbles', title: 'Bong bóng chat', art: BubblesArt },
+  { id: 'stats', title: 'Thống kê', art: StatsArt },
 ];
 
-const SOON_EXTRAS: readonly { readonly id: string; readonly title: string; readonly note: string; readonly art: () => ReactNode }[] = [
-  { id: 'smooth', title: 'Chế độ mượt', note: 'SillyTavern cuộn và gõ nhẹ hơn trên máy yếu', art: SmoothArt },
-  { id: 'theme', title: 'Thiết kế giao diện', note: 'Đổi màu, phông, ảnh nền và bố cục chat', art: ThemeArt },
+const SOON_EXTRAS: readonly { readonly id: string; readonly title: string; readonly art: () => ReactNode }[] = [
+  { id: 'smooth', title: 'Chế độ mượt', art: SmoothArt },
+  { id: 'theme', title: 'Thiết kế giao diện', art: ThemeArt },
 ];
 
 export function Extras() {
@@ -141,19 +145,18 @@ export function Extras() {
   const secondaryAction = (id: ExtraId): ReactNode => {
     if (!extras[id]) return null;
     if (id === 'prompts') {
-      return <Button size="small" onClick={openTavern}><ExternalLink size={18} aria-hidden="true" />Mở trong SillyTavern</Button>;
+      return <Button size="small" onClick={openTavern}>Mở</Button>;
     }
     if (id === 'replies') {
-      return <Button size="small" onClick={() => say('Seraphina đã trả lời: “Bạn tỉnh rồi. Mình đã lo lắm đấy.”')}><Bell size={18} aria-hidden="true" />Thử</Button>;
+      return <Button size="small" onClick={() => say('Seraphina đã trả lời: “Bạn tỉnh rồi. Mình đã lo lắm đấy.”')}>Thử</Button>;
     }
     if (id === 'stats') {
-      return <Button size="small" onClick={() => go('extras', 'stats')}><BarChart3 size={18} aria-hidden="true" />Xem số liệu</Button>;
+      return <Button size="small" onClick={() => go('extras', 'stats')}>Xem</Button>;
     }
     return null;
   };
 
   return <Page t={t} title="Tiện ích">
-    <p className="mu">Bật thứ bạn cần. Tắt thì app gọn lại, bật lại lúc nào cũng được</p>
 
     <div className="extra-grid">
       {ACTIVE_EXTRAS.map((item) => {
@@ -162,11 +165,12 @@ export function Extras() {
         return <section key={item.id} className="card extra-card" data-off={!on || undefined}>
           <div className="extra-art" aria-hidden="true">{item.art()}</div>
           <div className="extra-head">
-            <span className="extra-title grow">{item.title}</span>
+            <span className="extra-title">{item.title}</span>
+            {item.id === 'prompts' ? <Logo id="google" size={18} /> : item.id === 'bubbles' ? <Logo id="android" size={20} /> : null}
+            <span className="grow" />
+            {action}
             <Switch label={item.title} on={on} onChange={(next) => toggle(item, next)} />
           </div>
-          <p className="sm mu extra-note">{item.note}</p>
-          {action ? <div className="extra-foot">{action}</div> : null}
         </section>;
       })}
     </div>
@@ -181,7 +185,6 @@ export function Extras() {
               <span className="extra-title grow">{item.title}</span>
               <span className="tag">Sắp có</span>
             </div>
-            <p className="sm mu extra-note">{item.note}</p>
           </section>
         ))}
       </div>
@@ -359,7 +362,7 @@ export function Stats() {
     });
   };
 
-  return <Page t={t} title="Số liệu" back={() => go('extras')}>
+  return <Page t={t} title="Thống kê" back={() => go('extras')}>
     <Choice label="Khoảng thời gian" value={range} options={RANGES} onPick={switchRange} />
 
     <div className="cols cols-even">
@@ -431,7 +434,6 @@ export function Stats() {
               </div>
             </div>
           </div>
-          <p className="sm mu">Chạm hoặc rê chuột vào từng cột để xem chi tiết</p>
         </section>
       </div>
 
@@ -442,7 +444,7 @@ export function Stats() {
           ) : models.map((item) => (
             <div key={item.name} className="stat-row">
               <div className="stat-row-top">
-                <span className="stat-row-name">{item.name}</span>
+                <span className="stat-row-name brand-name"><Logo id={modelMark(item.name)} size={18} />{item.name}</span>
                 <span className="stat-row-meta nums">{item.replies} lượt · {formatTokensInline(item.tokensK)}</span>
               </div>
               <Meter percent={(item.tokensK / topModel) * 100} />
@@ -471,7 +473,6 @@ export function Stats() {
         icon={Trash2}
         danger
         title="Xoá số liệu"
-        note="Số liệu chỉ nằm trên máy này, không gửi lên mạng"
         onPress={confirmClear}
       />
     </Group>

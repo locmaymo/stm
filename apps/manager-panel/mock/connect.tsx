@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Copy, Globe, Laptop, Link2, RefreshCw, Shield, Smartphone, Wifi } from 'lucide-react';
+import { Check, Copy, Link2, RefreshCw, Wifi } from 'lucide-react';
 import { AddressLine, Bar, Button, Field, Hint, Page, Sheet, Switch, useTalk, copyText } from '../src/app/kit.js';
 import { QrCode } from '../src/qr-code.js';
-import { Badge, Done, Group, Line, SwitchLine, t } from './ui.js';
+import { Badge, Group, Line, SwitchLine, t } from './ui.js';
 import { STORES, useWorld } from './world.js';
 import './settings.css';
 
@@ -12,7 +12,7 @@ const TEMP_PUBLIC_URL = 'https://chat-nhanh.stm.example.com';
 
 const MY_DEVICES = [
   { id: 'd1', name: 'Laptop ở nhà', kind: 'laptop' as const, seen: '12 phút trước' },
-  { id: 'd2', name: 'Điện thoại Android', kind: 'phone' as const, seen: '3 giờ trước' },
+  { id: 'd2', name: 'Điện thoại', kind: 'phone' as const, seen: '3 giờ trước' },
 ];
 
 /** Persisted across page visits in the mock session. */
@@ -78,7 +78,7 @@ function FixedDomainSheet({ initial, onClose, onSave }: { initial: string; onClo
     onSave(cleaned);
   };
 
-  return <Sheet t={t} title="Giữ nguyên một link" onClose={onClose}>
+  return <Sheet t={t} title="Tên miền riêng" onClose={onClose}>
     <p className="mu">Nếu bạn có tên miền riêng, nhập vào đây để link không đổi mỗi lần bật lại.</p>
     <form className="stack" onSubmit={submit}>
       <Field
@@ -183,8 +183,7 @@ export function Connect() {
               <QrCode value={WIFI_URL} label={WIFI_URL} size={196} />
             </div>
             <div className="stack-s">
-              <b>Quét bằng máy kia. Hai máy cùng Wi-Fi</b>
-              <p className="sm mu">Mở camera trên điện thoại để vào thẳng SillyTavern, nhanh nhất trong nhà</p>
+              <b>Quét bằng camera của máy kia, cùng Wi-Fi</b>
             </div>
             <div className="set-addr">
               <span className="set-addr-text">{WIFI_URL}</span>
@@ -195,11 +194,9 @@ export function Connect() {
             </div>
           </div> : <div className="card-pad">
             <div className="line">
-              <Badge icon={Wifi} tint="grey" />
+              <Badge icon={Wifi} />
               <div className="grow">
                 <b>Mở cùng Wi-Fi đang tắt</b>
-                <br />
-                <span className="sm mu">Bật lại để quét mã QR từ điện thoại trong nhà</span>
               </div>
             </div>
             <Button tone="go" full onClick={() => { set({ wifi: true }); say('Đã bật mở qua Wi-Fi'); }}>Bật mở cùng Wi-Fi</Button>
@@ -207,9 +204,8 @@ export function Connect() {
           <div style={{ borderTop: '1px solid var(--border)' }}>
             <SwitchLine
               icon={Wifi}
-              tint="blue"
-              title="Cho phép máy cùng Wi-Fi"
-              note={pin ? 'Cần nhập mã PIN ở lần đầu' : 'Đang mở không cần mã PIN'}
+              title="Cùng Wi-Fi"
+              {...(pin ? {} : { note: <span className="tone-bad">Đang mở không cần mã PIN</span> })}
               on={wifi}
               onChange={(next) => { set({ wifi: next }); say(next ? 'Đã bật mở cùng Wi-Fi' : 'Đã tắt mở cùng Wi-Fi'); }}
             />
@@ -221,15 +217,14 @@ export function Connect() {
         <Group title="Ở ngoài nhà">
           <div>
             <div className="row line2">
-              <Badge icon={Shield} tint="green" />
+              <Badge icon="tailscale" />
               <span className="line2-words">
                 <span className="set-inline-tag">
                   <span className="line2-title">Tailscale</span>
                   <span className="tag tag-go">Nên dùng</span>
                 </span>
-                <span className="sm mu line2-note">Riêng tư, chỉ máy của bạn vào được</span>
               </span>
-              <Hint text="Cả hai máy cài Tailscale và đăng nhập cùng tài khoản. Địa chỉ riêng, không đổi và không mở công khai ra mạng ngoài." t={t} />
+              <Hint text="Riêng tư, chỉ máy của bạn vào được. Cả hai máy cài Tailscale và đăng nhập cùng tài khoản." t={t} />
               <span className="grow" />
               <Switch label="Tailscale" on={tailscale || tsStep !== null} disabled={tsStep !== null} onChange={toggleTailscale} />
             </div>
@@ -242,12 +237,12 @@ export function Connect() {
 
           <div>
             <div className="row line2">
-              <Badge icon={Globe} tint="blue" />
+              <Badge icon="cloudflare" />
               <span className="line2-words">
                 <span className="line2-title">Link công khai</span>
-                <span className="sm mu line2-note">{pin ? 'Mở từ trình duyệt máy lạ, hỏi mã PIN' : 'Cần đặt mã PIN trước khi bật'}</span>
+                {pin ? null : <span className="sm mu line2-note">Cần đặt mã PIN trước khi bật</span>}
               </span>
-              <Hint text="Ai có link và mã PIN đều vào được. Link tự động sẽ đổi mỗi lần bạn tắt rồi bật lại." t={t} />
+              <Hint text="Đi qua Cloudflare. Ai có link và mã PIN đều vào được. Link đổi mỗi lần tắt rồi bật lại." t={t} />
               <span className="grow" />
               <Switch label="Link công khai" on={publicLink || pubOpening} disabled={pubOpening} onChange={togglePublicLink} />
             </div>
@@ -261,11 +256,10 @@ export function Connect() {
                 <div className="line">
                   <Link2 size={18} className="mu" aria-hidden="true" />
                   <span className="grow">
-                    <b>Giữ nguyên một link</b>
-                    <br />
-                    <span className="sm mu">{domain ? `Đang dùng: ${domain}` : 'Dành cho bạn đã có tên miền riêng'}</span>
+                    <b>Tên miền riêng</b>
+                    {domain ? <><br /><span className="sm mu">{domain}</span></> : null}
                   </span>
-                  <Hint text="Gắn tên miền của bạn để địa chỉ không đổi sau mỗi lần khởi động lại." t={t} />
+                  <Hint text="Dành cho bạn đã có tên miền riêng." t={t} />
                   <Button size="small" onClick={() => setDomainSheetOpen(true)}>{domain ? 'Sửa' : 'Đặt tên miền'}</Button>
                 </div>
               </div>
@@ -275,6 +269,7 @@ export function Connect() {
 
         <Group
           title="Các máy của bạn"
+          hint={`Chat của các máy tự khớp nhau qua ${storeName || 'Google Drive khi bạn bật sao lưu'}.`}
           end={<Button size="small" tone="text" disabled={checkingDevices} onClick={checkDevices}>
             <RefreshCw size={16} aria-hidden="true" />
             {checkingDevices ? 'Đang xem...' : 'Kiểm tra'}
@@ -283,20 +278,12 @@ export function Connect() {
           {MY_DEVICES.map((device) => (
             <Line
               key={device.id}
-              icon={device.kind === 'laptop' ? Laptop : Smartphone}
-              tint="blue"
+              icon={device.kind === 'laptop' ? 'windows' : 'android'}
               title={device.name}
-              note={`Lần cuối dùng: ${device.seen}`}
-              end={<Done>Đã khớp</Done>}
+              value={device.seen}
+              end={<Check className="tone-ok" size={18} role="img" aria-label="Đã khớp" />}
             />
           ))}
-          <div className="set-card-foot">
-            <span className="sm mu">
-              {storeName
-                ? `Chat của các máy tự khớp nhau qua ${storeName}`
-                : 'Chat của các máy tự khớp nhau qua Google Drive khi bạn bật sao lưu'}
-            </span>
-          </div>
         </Group>
       </div>
     </div>

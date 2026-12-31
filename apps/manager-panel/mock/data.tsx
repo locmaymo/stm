@@ -1,10 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ChevronRight, Cloud, CloudOff, DatabaseBackup, Download, HardDrive, Pin,
-  Search, Server, Upload, X,
-} from 'lucide-react';
+import { ChevronRight, CloudOff, Database, Download, Pin, Search, Settings2, Upload, X } from 'lucide-react';
 import { Bar, Button, Hint, Notice, Page, Switch, useTalk } from '../src/app/kit.js';
-import { Badge, Choice, Group, Line, Meter, Places, t } from './ui.js';
+import { Badge, Choice, Group, Line, Meter, Places, storeMark, t } from './ui.js';
 import { agoText, dayOf, STORES, useWorld, type Copy, type StoreKind } from './world.js';
 import {
   ConnectSheet, CopySheet, ExportSheet, formatGb, ImportSheet, StoreSheet,
@@ -39,7 +36,7 @@ function AutoBackupCard({ onConnect, onOpenStore, onBackup }: {
   onOpenStore: () => void;
   onBackup: () => void;
 }) {
-  const { store, account, usedGb, limitGb, autoBackup, backingUp, copies, set } = useWorld();
+  const { store, usedGb, limitGb, autoBackup, backingUp, copies, set } = useWorld();
   const { say } = useTalk();
   const latest = copies[0];
 
@@ -49,42 +46,40 @@ function AutoBackupCard({ onConnect, onOpenStore, onBackup }: {
         <Badge icon={CloudOff} tint="amber" />
         <div className="grow">
           <b>Bật tự sao lưu</b>
-          <br />
-          <span className="sm mu">Lưu chat ra ngoài để hỏng hay đổi máy không bị mất</span>
         </div>
       </div>
 
       <button type="button" className="data-pick-main" onClick={() => onConnect('drive')}>
-        <Badge icon={Cloud} tint="blue" />
+        <Badge icon="drive" />
         <span className="grow">
           <span className="data-pick-title">Google Drive<span className="tag tag-go">Nên dùng</span></span>
-          <span className="sm mu">Miễn phí 15 GB, đăng nhập là xong</span>
+          <span className="sm mu">Miễn phí 15 GB</span>
         </span>
         <ChevronRight size={18} className="mu" aria-hidden="true" />
       </button>
 
       <div className="data-pick-sub">
         <button type="button" className="data-pick-tile" onClick={() => onConnect('r2')}>
+          <Badge icon="cloudflare" />
           <b>Cloudflare R2</b>
           <span className="sm mu">Miễn phí 10 GB</span>
         </button>
         <button type="button" className="data-pick-tile" onClick={() => onConnect('s3')}>
+          <Badge icon={Database} />
           <b>Kho S3 khác</b>
-          <span className="sm mu">Nhập khoá truy cập</span>
         </button>
       </div>
     </section>;
   }
 
   const percent = limitGb > 0 ? (usedGb / limitGb) * 100 : 0;
-  const StoreIcon = store === 'drive' ? Cloud : store === 'r2' ? HardDrive : Server;
   const baseStatus = latest ? `${STORES[store].name}, ${agoText(latest.ago)}` : `${STORES[store].name}, chưa có bản lưu`;
   const statusLine = autoBackup ? baseStatus : `Đang tắt · ${baseStatus}`;
 
   return <section className="card" aria-label="Tự sao lưu">
     <div className="data-card-body">
       <div className="line">
-        <Badge icon={DatabaseBackup} tint={autoBackup ? 'green' : 'grey'} />
+        <Badge icon={storeMark(store)} {...(autoBackup ? { ok: true } : {})} />
         <div className="grow">
           <b>Tự sao lưu</b>
           <br />
@@ -112,7 +107,7 @@ function AutoBackupCard({ onConnect, onOpenStore, onBackup }: {
     </div>
 
     <div className="data-card-foot">
-      <Line icon={StoreIcon} tint="grey" title="Kho lưu trữ" note={account} onPress={onOpenStore} />
+      <Line icon={Settings2} title="Kho lưu trữ" onPress={onOpenStore} />
     </div>
   </section>;
 }
@@ -162,7 +157,7 @@ function CopiesColumn({ onPick, onBackup }: { onPick: (id: string) => void; onBa
 
     <div className="data-list">
       <div className="data-section-head">
-        <h2>Bản sao lưu</h2><Hint t={t} text="Mỗi dòng là một lần lưu. Hình đám mây: có trên kho lưu trữ của bạn. Hình điện thoại: có trên máy này. Có cả hai là an toàn nhất." /><span className="grow" />
+        <h2>Bản sao lưu</h2><Hint t={t} text="Logo của kho: bản đó có trên kho lưu trữ. Hình điện thoại: có trên máy này." /><span className="grow" />
         {showAll && ordered.length > 5 ? <Button size="small" tone="text" onClick={() => { setShowAll(false); setFilter('all'); setQuery(''); }}>Thu gọn</Button> : null}
       </div>
 
@@ -253,11 +248,11 @@ export function Data() {
         <div className="duo">
           <button type="button" className="card big-act" onClick={() => setSheet({ kind: 'import' })}>
             <Badge icon={Download} tint="blue" />
-            <span><b>Nhập dữ liệu</b><br /><span className="sm mu">Từ máy khác hoặc tệp ZIP</span></span>
+            <b>Nhập dữ liệu</b>
           </button>
           <button type="button" className="card big-act" onClick={() => setSheet({ kind: 'export' })}>
-            <Badge icon={Upload} tint="green" />
-            <span><b>Xuất dữ liệu</b><br /><span className="sm mu">Lưu thành một tệp ZIP</span></span>
+            <Badge icon={Upload} tint="blue" />
+            <b>Xuất dữ liệu</b>
           </button>
         </div>
       </div>

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Copy, Download } from 'lucide-react';
 import { Button, copyText, Field, Notice, Page, useTalk } from '../src/app/kit.js';
 import './extras.css';
+import { Logo } from './brands.js';
 import { Badge, Choice, t } from './ui.js';
 import { useWorld } from './world.js';
 
@@ -231,7 +232,7 @@ function LogListBody({ stream, compact }: { stream: LogStream; compact: boolean 
       ) : stream.filtered.map((entry) => (
         <div key={entry.id} className="log-line" data-level={entry.level}>
           <span className="log-time nums">{entry.time}</span>
-          <span className="log-src">{entry.source === 'sillytavern' ? 'ST' : 'STM'}</span>
+          <span className="log-src" title={entry.source === 'sillytavern' ? 'SillyTavern' : 'STM'}><Logo id={entry.source === 'sillytavern' ? 'sillytavern' : 'stm'} size={18} /></span>
           <span className="log-msg">{entry.text}</span>
         </div>
       ))}

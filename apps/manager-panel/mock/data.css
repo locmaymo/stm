@@ -13,6 +13,7 @@
 .stm .data-pick-sub { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .stm .data-pick-tile { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border-radius: 16px; border: 1px solid var(--border); background: var(--muted); transition: border-color .15s; }
 .stm .data-pick-tile:hover { border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); }
+.stm .data-pick-tile .badge { margin-bottom: 4px; background: var(--card); }
 .stm .data-pick-tile b { font-size: 14px; }
 
 /* Undo notice action buttons wrap cleanly on narrow phone screens. */

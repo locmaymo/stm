@@ -3,13 +3,11 @@
  * stages, then hand straight over to SillyTavern once the lamps light up.
  */
 import { useEffect, useRef, useState } from 'react';
-import {
-  Check, ChevronRight, CircleDot, Cloud, DatabaseBackup, FileArchive,
-  Loader2, MessageCircle, MonitorSmartphone, Smartphone, Terminal, Wifi, WifiOff,
-} from 'lucide-react';
+import { Check, ChevronRight, CircleDot, Cloud, FileArchive, Loader2, MessageCircle, Smartphone, Wifi, WifiOff } from 'lucide-react';
 import { Bar, Button, Field, Icon, Mark, Notice, Sheet, useTalk } from '../src/app/kit.js';
 import { translator } from '../src/i18n.js';
-import { Badge, Choice, Done, Group, Line, t as viT, TavernPicture, type Glyph } from './ui.js';
+import { Badge, Choice, Done, type Glyph, Group, Line, SignInButton, t as viT, TavernPicture } from './ui.js';
+import { Logo } from './brands.js';
 import { useWorld, type Copy, type RunState } from './world.js';
 import './welcome.css';
 
@@ -335,7 +333,6 @@ export function Welcome() {
           : 'installing'
       : 'missing';
 
-  const activeStage = stages.find((item) => percent < item.end) ?? lightStage;
   const activeTip = TIPS[tipIndex % TIPS.length] ?? TIPS[0];
   const TipIcon = activeTip ? activeTip.icon : Cloud;
   const compactVisual = step !== 'greet';
@@ -361,9 +358,6 @@ export function Welcome() {
         {step === 'greet' ? <>
           <div className="w-head">
             <h1 className="w-title">{vi ? 'Cài SillyTavern trên máy này' : 'Install SillyTavern on this device'}</h1>
-            <p className="w-sub">{vi
-              ? 'STM lo tải, cài và giữ an toàn cho mọi cuộc chat của bạn.'
-              : 'STM downloads, sets up, and keeps all your chats safe.'}</p>
           </div>
           <div className="w-actions">
             <Button tone="go" size="big" full onClick={() => startInstall(null)}>
@@ -390,18 +384,13 @@ export function Welcome() {
               </button>
               <h1 className="w-title">{vi ? 'Dữ liệu đang ở đâu?' : 'Where is your data?'}</h1>
             </div>
-            <p className="w-sub">{vi
-              ? 'Chọn nơi lưu cũ, STM sẽ cài SillyTavern rồi đưa chat và nhân vật vào.'
-              : 'Pick where your backup lives. STM will install SillyTavern and bring your chats in.'}</p>
           </div>
 
           <div className="w-sources">
             <Group>
               <Line
-                icon={Cloud}
-                tint="blue"
-                title={vi ? 'Từ Google Drive' : 'From Google Drive'}
-                note={vi ? 'Đã dùng STM trước đây' : 'Used STM before'}
+                icon="drive"
+                title={vi ? 'Google Drive' : 'Google Drive'}
                 end={<span className="w-source-end">
                   <span className="tag tag-go">{vi ? 'Nhanh nhất' : 'Fastest'}</span>
                   <ChevronRight className="mu" size={18} aria-hidden="true" />
@@ -410,23 +399,17 @@ export function Welcome() {
               />
               <Line
                 icon={FileArchive}
-                tint="amber"
                 title={vi ? 'Tệp ZIP' : 'ZIP file'}
-                note={vi ? 'Bản sao lưu từ STM hoặc SillyTavern' : 'Backup from STM or SillyTavern'}
                 onPress={() => openSource('zip')}
               />
               <Line
-                icon={Terminal}
-                tint="green"
+                icon="termux"
                 title={vi ? 'Termux trên máy này' : 'Termux on this device'}
-                note={vi ? 'SillyTavern đang cài sẵn trong Termux' : 'Existing SillyTavern in Termux'}
                 onPress={() => openSource('termux')}
               />
               <Line
-                icon={MonitorSmartphone}
-                tint="grey"
+                icon="stm"
                 title={vi ? 'Máy khác đang chạy STM' : 'Another device running STM'}
-                note={vi ? 'Chép qua Wi-Fi hoặc địa chỉ STM' : 'Transfer over Wi-Fi or STM address'}
                 onPress={() => openSource('machine')}
               />
             </Group>
@@ -450,12 +433,12 @@ export function Welcome() {
 
           {source === 'drive' ? (
             sourceBusy ? <section className="card card-pad" role="status">
-              <div className="line"><Badge icon={Cloud} tint="blue" /><div className="grow"><b>{vi ? 'Đang kết nối Google Drive' : 'Connecting to Google Drive'}</b><br /><span className="sm mu">{vi ? 'Tìm bản sao lưu gần nhất của bạn...' : 'Looking for your latest backup...'}</span></div></div>
+              <div className="line"><Badge icon="drive" /><div className="grow"><b>{vi ? 'Đang kết nối Google Drive' : 'Connecting to Google Drive'}</b><br /><span className="sm mu">{vi ? 'Tìm bản sao lưu gần nhất của bạn...' : 'Looking for your latest backup...'}</span></div></div>
               <Bar percent={null} />
             </section> : sourceReady ? <>
               <section className="card card-pad">
                 <div className="line">
-                  <Badge icon={Cloud} tint="green" />
+                  <Badge icon="drive" />
                   <div className="grow">
                     <b>{driveAccount}</b><br />
                     <span className="sm mu">Google Drive · 412 MB</span>
@@ -464,7 +447,6 @@ export function Welcome() {
                 </div>
                 <div className="well w-preview-meta">
                   <span className="w-preview-main">{vi ? '128 chat, 24 nhân vật, lưu 4 phút trước' : '128 chats, 24 characters, saved 4 minutes ago'}</span>
-                  <span className="sm mu">{vi ? 'Tự sao lưu lên Google Drive sẽ được bật sẵn.' : 'Automatic backup to Google Drive will stay on.'}</span>
                 </div>
               </section>
               <div className="w-actions">
@@ -474,25 +456,20 @@ export function Welcome() {
                 </Button>
               </div>
             </> : <section className="card card-pad">
-              <div className="line">
-                <Badge icon={Cloud} tint="blue" />
-                <div className="grow">
-                  <b>{vi ? 'Đăng nhập Google' : 'Sign in with Google'}</b><br />
-                  <span className="sm mu">{vi ? 'STM chỉ đọc thư mục sao lưu của chính STM.' : 'STM only reads its own backup folder.'}</span>
-                </div>
-              </div>
-              <Button tone="go" size="big" full onClick={() => simulateDriveSignIn()}>{vi ? 'Đăng nhập Google' : 'Sign in with Google'}</Button>
+              <div className="pair" aria-hidden="true"><Badge icon="stm" /><i /><Badge icon="drive" /></div>
+              <span className="sm mu center">{vi ? 'STM chỉ thấy thư mục sao lưu của chính nó.' : 'STM only sees its own backup folder.'}</span>
+              <SignInButton brand="google" onClick={() => simulateDriveSignIn()}>{vi ? 'Đăng nhập bằng Google' : 'Sign in with Google'}</SignInButton>
             </section>
           ) : null}
 
           {source === 'zip' ? (
             sourceBusy ? <section className="card card-pad" role="status">
-              <div className="line"><Badge icon={FileArchive} tint="amber" /><div className="grow"><b>{vi ? 'Đang kiểm tra tệp ZIP' : 'Checking ZIP file'}</b><br /><span className="sm mu">{vi ? 'Đọc số lượng chat và nhân vật...' : 'Reading chats and characters...'}</span></div></div>
+              <div className="line"><Badge icon={FileArchive} /><div className="grow"><b>{vi ? 'Đang kiểm tra tệp ZIP' : 'Checking ZIP file'}</b><br /><span className="sm mu">{vi ? 'Đọc số lượng chat và nhân vật...' : 'Reading chats and characters...'}</span></div></div>
               <Bar percent={null} />
             </section> : sourceReady ? <>
               <section className="card card-pad">
                 <div className="line">
-                  <Badge icon={FileArchive} tint="green" />
+                  <Badge icon={FileArchive} />
                   <div className="grow">
                     <b>{zipFileName}</b><br />
                     <span className="sm mu">412 MB</span>
@@ -501,7 +478,6 @@ export function Welcome() {
                 </div>
                 <div className="well w-preview-meta">
                   <span className="w-preview-main">{vi ? '128 chat, 24 nhân vật, lưu 4 phút trước' : '128 chats, 24 characters, saved 4 minutes ago'}</span>
-                  <span className="sm mu">{vi ? 'Tệp gốc trên máy bạn vẫn được giữ nguyên.' : 'Your original file stays untouched.'}</span>
                 </div>
               </section>
               <div className="w-actions">
@@ -512,10 +488,9 @@ export function Welcome() {
               </div>
             </> : <section className="card card-pad">
               <div className="line">
-                <Badge icon={FileArchive} tint="amber" />
+                <Badge icon={FileArchive} />
                 <div className="grow">
                   <b>{vi ? 'Chọn tệp sao lưu trên máy' : 'Pick a backup file on this device'}</b><br />
-                  <span className="sm mu">{vi ? 'Hỗ trợ tệp ZIP tải từ STM hoặc nén từ SillyTavern.' : 'Works with ZIP files from STM or SillyTavern.'}</span>
                 </div>
               </div>
               <Button tone="go" size="big" full onClick={() => simulateZipPick('sillytavern-backup.zip')}>
@@ -526,12 +501,12 @@ export function Welcome() {
 
           {source === 'termux' ? (
             sourceBusy ? <section className="card card-pad" role="status">
-              <div className="line"><Badge icon={Terminal} tint="green" /><div className="grow"><b>{vi ? 'Đang tìm trong Termux' : 'Scanning Termux'}</b><br /><span className="sm mu">{vi ? 'Kiểm tra thư mục dữ liệu SillyTavern...' : 'Checking your SillyTavern data folder...'}</span></div></div>
+              <div className="line"><Badge icon="termux" /><div className="grow"><b>{vi ? 'Đang tìm trong Termux' : 'Scanning Termux'}</b><br /><span className="sm mu">{vi ? 'Kiểm tra thư mục dữ liệu SillyTavern...' : 'Checking your SillyTavern data folder...'}</span></div></div>
               <Bar percent={null} />
             </section> : <>
               <section className="card card-pad">
                 <div className="line">
-                  <Badge icon={Terminal} tint="green" />
+                  <Badge icon="termux" />
                   <div className="grow">
                     <b>{vi ? 'SillyTavern trong Termux' : 'SillyTavern in Termux'}</b><br />
                     <span className="sm mu">Termux · 412 MB</span>
@@ -540,7 +515,6 @@ export function Welcome() {
                 </div>
                 <div className="well w-preview-meta">
                   <span className="w-preview-main">{vi ? '128 chat, 24 nhân vật, lưu 4 phút trước' : '128 chats, 24 characters, saved 4 minutes ago'}</span>
-                  <span className="sm mu">{vi ? 'STM chỉ chép dữ liệu sang, không xoá gì trong Termux.' : 'STM copies your data over and leaves Termux untouched.'}</span>
                 </div>
               </section>
               <div className="w-actions">
@@ -552,12 +526,12 @@ export function Welcome() {
 
           {source === 'machine' ? (
             sourceBusy ? <section className="card card-pad" role="status">
-              <div className="line"><Badge icon={MonitorSmartphone} tint="blue" /><div className="grow"><b>{vi ? 'Đang kết nối máy kia' : 'Connecting to the other device'}</b><br /><span className="sm mu">{vi ? 'Kiểm tra dữ liệu sẵn sàng để chép...' : 'Checking data ready to transfer...'}</span></div></div>
+              <div className="line"><Badge icon="stm" /><div className="grow"><b>{vi ? 'Đang kết nối máy kia' : 'Connecting to the other device'}</b><br /><span className="sm mu">{vi ? 'Kiểm tra dữ liệu sẵn sàng để chép...' : 'Checking data ready to transfer...'}</span></div></div>
               <Bar percent={null} />
             </section> : sourceReady ? <>
               <section className="card card-pad">
                 <div className="line">
-                  <Badge icon={MonitorSmartphone} tint="green" />
+                  <Badge icon="stm" />
                   <div className="grow">
                     <b>{machineLabel}</b><br />
                     <span className="sm mu">{vi ? 'STM đang chạy · 412 MB' : 'STM running · 412 MB'}</span>
@@ -577,7 +551,6 @@ export function Welcome() {
               <Group title={vi ? 'Tìm thấy trên Wi-Fi này' : 'Found on this Wi-Fi'}>
                 <Line
                   icon={Wifi}
-                  tint="blue"
                   title={vi ? 'Máy tính bàn' : 'Desktop PC'}
                   note="192.168.1.20"
                   onPress={() => connectMachine('192.168.1.20')}
@@ -601,9 +574,6 @@ export function Welcome() {
           <div className="w-progress-head">
             <div>
               <h1 className="w-title">{vi ? 'Đang cài đặt' : 'Setting up'}</h1>
-              <p className="w-sub">
-                {activeStage ? (vi ? activeStage.labelVi : activeStage.labelEn) : null}
-              </p>
             </div>
             <span className="w-percent" aria-live="polite">{percent}%</span>
           </div>
@@ -663,13 +633,7 @@ export function Welcome() {
           <div className="w-head">
             <Done>{vi ? `Đang chạy · ${newest}` : `Running · ${newest}`}</Done>
             <h1 className="w-title">{vi ? 'SillyTavern đã sẵn sàng' : 'SillyTavern is ready'}</h1>
-            <p className="w-sub">
-              {source === 'drive'
-                ? (vi ? '128 chat và 24 nhân vật đã về máy, tự sao lưu Google Drive đang bật.' : '128 chats and 24 characters are here, with Google Drive auto-backup on.')
-                : source
-                  ? (vi ? '128 chat và 24 nhân vật của bạn đã được đưa vào xong.' : 'Your 128 chats and 24 characters are ready to use.')
-                  : (vi ? 'Đèn đã sáng. Bạn có thể bắt đầu cuộc trò chuyện đầu tiên ngay bây giờ.' : 'The lights are on. You can start your first chat right now.')}
-            </p>
+            {source ? <p className="w-sub">{vi ? '128 chat, 24 nhân vật' : '128 chats, 24 characters'}</p> : null}
           </div>
 
           <Button tone="go" size="big" full onClick={enterChat}>
@@ -680,27 +644,25 @@ export function Welcome() {
           {source !== 'drive' && !inviteDismissed ? (
             driveLinked ? <section className="card card-pad">
               <div className="line">
-                <Badge icon={DatabaseBackup} tint="green" />
+                <Badge icon="drive" ok />
                 <div className="grow">
                   <b>{vi ? 'Đã nối Google Drive' : 'Google Drive connected'}</b><br />
-                  <span className="sm mu">{vi ? `${driveAccount} · Tự sao lưu đang bật` : `${driveAccount} · Auto-backup is on`}</span>
+                  <span className="sm mu">{vi ? driveAccount : driveAccount}</span>
                 </div>
                 <Done>{vi ? 'An toàn' : 'Safe'}</Done>
               </div>
             </section> : <section className="card card-pad">
               <div className="line">
-                <Badge icon={Cloud} tint="blue" />
+                <Badge icon="drive" />
                 <div className="grow">
-                  <b>{vi ? 'Giữ chat an toàn' : 'Keep your chats safe'}</b><br />
-                  <span className="sm mu">{vi
-                    ? 'Tự sao lưu lên Google Drive (miễn phí 15 GB) để đổi máy hay hỏng máy không mất chat.'
-                    : 'Auto-back up to Google Drive (15 GB free) so a lost or new device never loses chats.'}</span>
+                  <b>{vi ? 'Tự sao lưu' : 'Automatic backup'}</b><br />
+                  <span className="sm mu">{vi ? 'Google Drive, miễn phí 15 GB' : 'Google Drive, 15 GB free'}</span>
                 </div>
               </div>
               {linkingDrive ? <Bar percent={null} /> : null}
               <div className="w-invite-acts">
                 <Button grow disabled={linkingDrive} onClick={linkDriveNow}>
-                  <Cloud size={18} aria-hidden="true" />
+                  <Logo id="google" size={20} />
                   {linkingDrive ? (vi ? 'Đang nối...' : 'Connecting...') : (vi ? 'Nối Google Drive' : 'Connect Google Drive')}
                 </Button>
                 <Button tone="text" disabled={linkingDrive} onClick={() => {

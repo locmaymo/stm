@@ -71,7 +71,7 @@ const FIRST: World = {
   extras: { prompts: true, replies: true, bubbles: false, stats: true, button: true },
   notices: [
     { id: 'n1', ago: 3, title: 'Seraphina đã trả lời', text: 'Ah, bạn tỉnh rồi. Mình lo quá...', read: false, tone: 'go' },
-    { id: 'n2', ago: 60, title: 'Có SillyTavern 1.20.2', text: 'Cập nhật xong mới khởi động lại vài giây.', read: false, tone: 'go' },
+    { id: 'n2', ago: 60, title: 'Có SillyTavern 1.20.2', text: '', read: false, tone: 'go' },
     { id: 'n3', ago: 1500, title: 'Đã sao lưu xong', text: '126 chat lên Google Drive.', read: true, tone: 'ok' },
     { id: 'n4', ago: 4300, title: 'Mất kết nối Google Drive', text: 'Đã tự nối lại sau 2 phút.', read: true, tone: 'bad' },
   ],

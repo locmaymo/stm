@@ -7,6 +7,12 @@
  */
 declare const __STM_VERSION__: string;
 
+/** The same for a drawing. */
+declare module '*.svg' {
+  const url: string;
+  export default url;
+}
+
 /** An image the build copies into the bundle; importing it gives its address. */
 declare module '*.webp' {
   const url: string;

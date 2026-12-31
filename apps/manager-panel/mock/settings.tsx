@@ -1,10 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
-import {
-  Archive, BarChart3, BatteryCharging, Cpu, Download, Eye, FileCode2, FolderClock, Globe,
-  HardDrive, History, Image, Info, KeyRound, Languages, Leaf, Lock, MemoryStick,
-  MessagesSquare, Monitor, Palette, Play, Puzzle, RefreshCw, RotateCcw, ScrollText, Search,
-  ServerCog, SlidersHorizontal, Smartphone, Sparkles, Trash2, Wrench, X, Zap,
-} from 'lucide-react';
+import { Archive, BarChart3, BatteryCharging, Cpu, Download, Eye, FileCode2, FolderClock, Globe, HardDrive, History, Image, Info, KeyRound, Languages, Leaf, Lock, MemoryStick, MessagesSquare, Palette, Play, Puzzle, RefreshCw, RotateCcw, ScrollText, Search, ServerCog, SlidersHorizontal, Trash2, Wrench, X, Zap } from 'lucide-react';
 import { Bar, Button, Field, Hint, Page, Sheet, Switch, useTalk } from '../src/app/kit.js';
 import { Badge, Choice, Done, Group, Line, Meter, SwitchLine, t } from './ui.js';
 import { useWorld } from './world.js';
@@ -246,11 +241,11 @@ type LegalTab = 'terms' | 'privacy' | 'license';
 
 function AboutSheet({ onClose }: { onClose: () => void }) {
   const [tab, setTab] = useState<LegalTab>('terms');
-  return <Sheet t={t} title="Giới thiệu và giấy phép" onClose={onClose}>
+  return <Sheet t={t} title="Giới thiệu" onClose={onClose}>
     <div className="card rows">
-      <Line title="Phiên bản STM" value="1.4.0" />
+      <Line icon="stm" title="Phiên bản STM" value="1.4.0" />
       <Line title="Tác giả" value="STVN" />
-      <Line title="Mã nguồn" end={<a className="sm" href="https://github.com/locmaymo/stm" target="_blank" rel="noopener noreferrer">locmaymo/stm</a>} />
+      <Line icon="github" title="Mã nguồn" end={<a className="sm" href="https://github.com/locmaymo/stm" target="_blank" rel="noopener noreferrer">locmaymo/stm</a>} />
       <Line title="Giấy phép" value="AGPL-3.0" />
     </div>
     <Choice<LegalTab>
@@ -310,7 +305,7 @@ export function Settings() {
 
   const startReset = (): void => {
     ask({
-      title: 'Dọn dữ liệu và làm lại từ đầu?',
+      title: 'Xoá tất cả?',
       text: <p>Toàn bộ chat, nhân vật và cài đặt trên máy này sẽ bị xoá. {store ? 'Các bản sao lưu trên kho lưu trữ của bạn vẫn còn nguyên.' : 'Bản sao lưu trên kho lưu trữ (nếu có) vẫn còn nguyên.'}</p>,
       act: 'Tiếp tục',
       tone: 'bad',
@@ -318,32 +313,26 @@ export function Settings() {
     });
   };
 
-  const diskUsed = (41 - (cfg.backupsCleared ? 2 : 0) - (cfg.cacheCleared ? 0.2 : 0)).toFixed(cfg.cacheCleared ? 1 : 0).replace('.', ',');
 
   return <Page t={t} title="Cài đặt">
     <div className="cols cols-even">
       <div className="col">
         <Group title="SillyTavern">
           <Line
-            icon={Sparkles}
-            tint="blue"
+            icon="sillytavern"
             title="Phiên bản"
-            note={version === newest ? `${version}, mới nhất` : `${version}, có bản mới ${newest}`}
+            value={version === newest ? version : <span className="tag tag-go">Có bản mới</span>}
             onPress={() => setVersionOpen(true)}
           />
           <SwitchLine
             icon={Play}
-            tint="green"
-            title="Tự chạy khi mở STM"
-            note="Mở app là sẵn sàng vào chat ngay"
+            title="Tự chạy"
             on={cfg.autoStart}
             onChange={(next) => { patchCfg({ autoStart: next }); say(next ? 'Sẽ tự chạy SillyTavern khi mở STM' : 'Đã tắt tự chạy'); }}
           />
           <Line
             icon={SlidersHorizontal}
-            tint="blue"
-            title="Tuỳ chỉnh SillyTavern"
-            note="Tốc độ, tiện ích, mạng và tệp cấu hình"
+            title="Tuỳ chỉnh"
             onPress={() => go('settings', 'tune')}
           />
         </Group>
@@ -351,24 +340,18 @@ export function Settings() {
         <Group title="Máy này">
           <Line
             icon={Cpu}
-            tint="blue"
             title="Bộ nhớ và dung lượng"
-            note={`Bộ nhớ 2,1 / 7,6 GB · Ổ đĩa ${diskUsed} / 128 GB`}
             onPress={() => go('settings', 'machine')}
           />
           <SwitchLine
             icon={BatteryCharging}
-            tint="amber"
-            title="Giữ SillyTavern chạy khi tắt màn"
-            note="Tránh bị ngắt giữa lúc AI đang viết"
+            title="Chạy khi tắt màn hình"
             on={cfg.keepAwake}
             onChange={(next) => { patchCfg({ keepAwake: next }); say(next ? 'Sẽ giữ SillyTavern chạy khi tắt màn' : 'Đã tắt giữ chạy nền'); }}
           />
           <Line
             icon={Wrench}
-            tint="grey"
             title="Nâng cao"
-            note="Cổng mạng, mật khẩu, cài lại hoặc gỡ"
             onPress={() => go('settings', 'advanced')}
           />
         </Group>
@@ -378,7 +361,7 @@ export function Settings() {
         <Group title="STM">
           <div>
             <div className="row line2">
-              <Badge icon={Languages} tint="blue" />
+              <Badge icon={Languages} />
               <span className="line2-words"><span className="line2-title">Ngôn ngữ</span></span>
               <span className="grow" />
             </div>
@@ -400,7 +383,7 @@ export function Settings() {
 
           <div>
             <div className="row line2">
-              <Badge icon={Palette} tint="blue" />
+              <Badge icon={Palette} />
               <span className="line2-words"><span className="line2-title">Giao diện</span></span>
               <span className="grow" />
             </div>
@@ -420,15 +403,15 @@ export function Settings() {
 
           <div>
             <div className="row line2">
-              <Badge icon={KeyRound} tint="amber" />
+              <Badge icon={KeyRound} />
               <span className="line2-words">
-                <span className="line2-title">Mã PIN khi vào từ máy khác</span>
-                <span className="sm mu line2-note">{pin ? 'Đang bật (6 số)' : 'Đang tắt'}</span>
+                <span className="line2-title">Mã PIN</span>
               </span>
               <Hint text="Mở ngay trên máy này không bao giờ hỏi mã PIN." t={t} />
               <span className="grow" />
+              {pin ? <Button size="small" onClick={() => setPinSheetOpen(true)}>Đổi</Button> : null}
               <Switch
-                label="Mã PIN khi vào từ máy khác"
+                label="Mã PIN"
                 on={pin}
                 onChange={(next) => {
                   set({ pin: next });
@@ -436,18 +419,12 @@ export function Settings() {
                 }}
               />
             </div>
-            {pin ? <div className="set-sub">
-              <div className="set-row-actions">
-                <Button size="small" onClick={() => setPinSheetOpen(true)}>Đổi mã</Button>
-              </div>
-            </div> : null}
           </div>
 
           <Line
             icon={RefreshCw}
-            tint="green"
             title="Cập nhật STM"
-            note={checkingStm ? 'Đang kiểm tra bản mới...' : '1.4.0, mới nhất'}
+            value={checkingStm ? 'Đang xem...' : '1.4.0'}
             end={<Button size="small" disabled={checkingStm} onClick={checkStmUpdate}>Kiểm tra</Button>}
           />
         </Group>
@@ -455,24 +432,19 @@ export function Settings() {
         <Group title="Trợ giúp">
           <Line
             icon={ScrollText}
-            tint="grey"
             title="Nhật ký"
-            note="Xem hoạt động và lỗi gần đây"
             onPress={() => go('settings', 'logs')}
+          />
+          <Line
+            icon={Info}
+            title="Giới thiệu"
+            onPress={() => setAboutOpen(true)}
           />
           <Line
             icon={Trash2}
             danger
-            title="Dọn dữ liệu và làm lại từ đầu"
-            note="Chỉ xoá trên máy này, bản trên kho lưu trữ vẫn còn"
+            title="Xoá tất cả"
             onPress={startReset}
-          />
-          <Line
-            icon={Info}
-            tint="grey"
-            title="Giới thiệu và giấy phép"
-            note="STM 1.4.0, điều khoản và giấy phép"
-            onPress={() => setAboutOpen(true)}
           />
         </Group>
       </div>
@@ -503,7 +475,7 @@ function YamlEditorSheet({ initial, onClose, onSave }: { initial: string; onClos
       : null;
 
   return <Sheet t={t} title="config.yaml" wide onClose={onClose}>
-    <p className="sm mu">Sửa trực tiếp tệp cấu hình của SillyTavern. Dùng dấu cách để thụt lề, không dùng phím Tab.</p>
+
     <textarea
       className="code"
       value={draft}
@@ -573,7 +545,7 @@ export function Tune() {
 
   const currentYaml = cfg.rawYamlOverride ?? buildConfigYaml(draft, cfg.stPort);
 
-  return <Page t={t} title="Tuỳ chỉnh SillyTavern" back={() => go('settings')}>
+  return <Page t={t} title="Tuỳ chỉnh" back={() => go('settings')}>
     <div className="set-search">
       <Search size={18} className="set-search-ico" aria-hidden="true" />
       <input
@@ -596,28 +568,21 @@ export function Tune() {
         {showChatGroup ? <Group title="Chat">
           {showDiskCache ? <SwitchLine
             icon={Zap}
-            tint="blue"
-            title="Nhớ đệm nhân vật để mở nhanh"
-            note="Giữ sẵn dữ liệu thẻ nhân vật trên máy"
-            hint="Giảm thời gian mở khi bạn có nhiều nhân vật."
+            title="Nhớ đệm nhân vật"
+            hint="Mở nhanh hơn khi bạn có nhiều nhân vật."
             on={draft.diskCache}
             onChange={(next) => setDraft((now) => ({ ...now, diskCache: next }))}
           /> : null}
           {showThumbs ? <SwitchLine
             icon={Image}
-            tint="blue"
             title="Nén ảnh xem trước"
-            note="Giảm dung lượng ảnh đại diện khi cuộn danh sách"
-            hint="Tạo ảnh thu nhỏ nhẹ hơn để mượt hơn trên điện thoại."
             on={draft.compressThumbs}
             onChange={(next) => setDraft((now) => ({ ...now, compressThumbs: next }))}
           /> : null}
           {showChatBackups ? <SwitchLine
             icon={History}
-            tint="green"
-            title="Tự lưu bản cũ của chat"
-            note="Giữ tối đa 50 bản gần nhất cho mỗi chat"
-            hint="SillyTavern tự ghi bản dự phòng mỗi khi cuộc trò chuyện thay đổi."
+            title="Lịch sử chat"
+            hint="Giữ 50 bản gần nhất cho mỗi chat."
             on={draft.chatBackups}
             onChange={(next) => setDraft((now) => ({ ...now, chatBackups: next }))}
           /> : null}
@@ -626,28 +591,21 @@ export function Tune() {
         {showExtGroup ? <Group title="Tiện ích của SillyTavern">
           {showExt ? <SwitchLine
             icon={Puzzle}
-            tint="blue"
             title="Cho phép tiện ích"
-            note="Bật các tiện ích mở rộng bạn cài trong SillyTavern"
             hint="Tắt tạm mục này nếu SillyTavern bị lỗi sau khi bạn thêm tiện ích mới."
             on={draft.extensions}
             onChange={(next) => setDraft((now) => ({ ...now, extensions: next }))}
           /> : null}
           {showExtAuto ? <SwitchLine
             icon={RefreshCw}
-            tint="green"
             title="Tự cập nhật tiện ích"
-            note="Kiểm tra bản mới khi khởi động SillyTavern"
-            hint="Tự cập nhật các tiện ích đã cài sẵn khi có bản mới."
             on={draft.extensionAutoUpdate}
             disabled={!draft.extensions}
             onChange={(next) => setDraft((now) => ({ ...now, extensionAutoUpdate: next }))}
           /> : null}
           {showPlugins ? <SwitchLine
             icon={ServerCog}
-            tint="amber"
             title="Plugin máy chủ"
-            note="Cho phép chạy plugin phụ bên cạnh SillyTavern"
             hint="Chỉ bật khi bạn cần tiện ích yêu cầu plugin máy chủ. Không đi kèm trong bản sao lưu."
             on={draft.serverPlugins}
             onChange={(next) => setDraft((now) => ({ ...now, serverPlugins: next }))}
@@ -659,9 +617,7 @@ export function Tune() {
         {showKeys ? <Group title="Riêng tư">
           <SwitchLine
             icon={Eye}
-            tint="amber"
-            title="Hiện khoá API đã nhập"
-            note="Cho phép xem lại khoá đã lưu trong SillyTavern"
+            title="Hiện khoá API"
             hint="Nên tắt để tránh lộ khoá API khi bạn chụp ảnh màn hình."
             on={draft.allowKeysExposure}
             onChange={(next) => setDraft((now) => ({ ...now, allowKeysExposure: next }))}
@@ -672,9 +628,7 @@ export function Tune() {
           <div>
             <SwitchLine
               icon={Globe}
-              tint="blue"
-              title="Đi qua proxy"
-              note="Gửi yêu cầu AI qua địa chỉ trung gian"
+              title="Proxy"
               hint="Dùng khi mạng của bạn chặn kết nối tới dịch vụ AI."
               on={draft.proxyEnabled}
               onChange={(next) => {
@@ -710,9 +664,7 @@ export function Tune() {
         {showYaml ? <Group title="Tệp cấu hình">
           <Line
             icon={FileCode2}
-            tint="grey"
-            title="Sửa tệp config.yaml"
-            note="Mở trình soạn trực tiếp cho mọi tuỳ chọn gốc"
+            title="config.yaml"
             onPress={() => setYamlOpen(true)}
           />
         </Group> : null}
@@ -797,11 +749,9 @@ export function Machine() {
     <div className="set-metrics">
       <section className="card set-metric" aria-label="CPU">
         <div className="set-metric-head">
-          <Badge icon={Cpu} tint="blue" />
+          <Badge icon={Cpu} />
           <div className="grow">
             <b>CPU</b>
-            <br />
-            <span className="sm mu">30 phút gần đây</span>
           </div>
         </div>
         <div className="set-metric-val">18%</div>
@@ -811,11 +761,9 @@ export function Machine() {
 
       <section className="card set-metric" aria-label="Bộ nhớ">
         <div className="set-metric-head">
-          <Badge icon={MemoryStick} tint="green" />
+          <Badge icon={MemoryStick} />
           <div className="grow">
             <b>Bộ nhớ</b>
-            <br />
-            <span className="sm mu">28% đang dùng</span>
           </div>
         </div>
         <div className="set-metric-val">2,1 / 7,6 GB</div>
@@ -825,11 +773,9 @@ export function Machine() {
 
       <section className="card set-metric" aria-label="Ổ đĩa">
         <div className="set-metric-head">
-          <Badge icon={HardDrive} tint="amber" />
+          <Badge icon={HardDrive} />
           <div className="grow">
             <b>Ổ đĩa</b>
-            <br />
-            <span className="sm mu">{diskPercent}% đang dùng</span>
           </div>
         </div>
         <div className="set-metric-val">{diskLabel}</div>
@@ -840,23 +786,21 @@ export function Machine() {
 
     <div className="cols cols-even">
       <div className="col">
-        <Group title="STM đang chiếm bao nhiêu chỗ" end={<span className="sm mu nums">{stmTotalGb.toFixed(1).replace('.', ',')} GB</span>}>
-          <Line icon={Sparkles} tint="blue" title="SillyTavern" note="Chương trình và thư viện chạy" value="1,1 GB" />
-          <Line icon={MessagesSquare} tint="green" title="Dữ liệu của bạn" note="128 chat và 24 nhân vật" value="412 MB" />
+        <Group title="Dung lượng" end={<span className="sm mu nums">{stmTotalGb.toFixed(1).replace('.', ',')} GB</span>}>
+          <Line icon="sillytavern" title="SillyTavern" value="1,1 GB" />
+          <Line icon={MessagesSquare} title="Dữ liệu của bạn" value="412 MB" />
           <Line
             icon={Archive}
-            tint="amber"
             title="Bản sao lưu trên máy"
-            note={cfg.backupsCleared ? '412 MB · Chỉ giữ bản gần nhất' : '2,4 GB · 6 bản lưu cũ'}
+            value={cfg.backupsCleared ? '412 MB' : '2,4 GB'}
             end={cfg.backupsCleared
               ? <Done>Đã dọn</Done>
               : <Button size="small" onClick={cleanBackups}>Dọn bản cũ</Button>}
           />
           <Line
             icon={FolderClock}
-            tint="grey"
             title="Bộ nhớ đệm"
-            note={cfg.cacheCleared ? '0 MB · Ảnh thu nhỏ và tệp tạm' : '186 MB · Ảnh thu nhỏ và tệp tạm'}
+            value={cfg.cacheCleared ? '0 MB' : '186 MB'}
             end={cfg.cacheCleared
               ? <Done>Đã xoá</Done>
               : <Button size="small" onClick={clearCache}>Xoá</Button>}
@@ -868,10 +812,8 @@ export function Machine() {
         <Group title="Tối ưu cho máy này">
           <SwitchLine
             icon={Leaf}
-            tint="green"
-            title="Chế độ tiết kiệm bộ nhớ"
-            note="Không giữ bản sao phụ trên máy"
-            hint="Dành tối đa dung lượng cho SillyTavern khi máy ít bộ nhớ. Chỉ nên bật khi bạn đã nối kho lưu trữ đám mây."
+            title="Tiết kiệm bộ nhớ"
+            hint="Cho máy ít bộ nhớ: không giữ bản sao phụ trên máy. Nên nối kho lưu trữ trước khi bật."
             on={cfg.saverMode}
             onChange={(next) => {
               patchCfg({ saverMode: next });
@@ -880,17 +822,16 @@ export function Machine() {
           />
           <div>
             <div className="row line2">
-              <Badge icon={MemoryStick} tint="blue" />
+              <Badge icon={MemoryStick} />
               <span className="line2-words">
-                <span className="line2-title">Bộ nhớ dành cho SillyTavern</span>
-                <span className="sm mu line2-note">Mức bộ nhớ tối đa SillyTavern được dùng</span>
+                <span className="line2-title">Giới hạn bộ nhớ</span>
               </span>
-              <Hint text="Chọn Tự động để STM tự canh theo bộ nhớ của máy này. Tăng mức nếu bạn có rất nhiều nhân vật hoặc đoạn chat dài." t={t} />
+              <Hint text="Tăng lên nếu bạn có rất nhiều nhân vật hoặc chat rất dài." t={t} />
               <span className="grow" />
             </div>
             <div className="set-choice-row">
               <Choice<MemLimit>
-                label="Bộ nhớ dành cho SillyTavern"
+                label="Giới hạn bộ nhớ"
                 value={cfg.memLimit}
                 options={[
                   { id: 'auto', label: 'Tự động' },
@@ -1030,7 +971,7 @@ export function Advanced() {
 
   const resetDefaults = (): void => {
     ask({
-      title: 'Đưa cài đặt về mặc định?',
+      title: 'Khôi phục mặc định?',
       text: <p>Cổng mạng, giao diện và mọi tuỳ chỉnh của STM và SillyTavern sẽ về như lúc mới cài. Chat và nhân vật giữ nguyên.</p>,
       act: 'Đưa về mặc định',
       tone: 'bad',
@@ -1089,23 +1030,18 @@ export function Advanced() {
         <Group title="Bảo trì">
           <Line
             icon={Download}
-            tint="blue"
             title="Cài lại SillyTavern"
-            note={`Tải lại bản ${version}, giữ nguyên dữ liệu`}
             onPress={reinstallSt}
           />
           <Line
             icon={Trash2}
             danger
             title="Gỡ SillyTavern"
-            note="Chỉ gỡ chương trình, chat và nhân vật vẫn còn"
             onPress={removeSt}
           />
           <Line
             icon={RotateCcw}
-            tint="amber"
-            title="Đưa cài đặt về mặc định"
-            note="Đặt lại tuỳ chỉnh của STM và SillyTavern"
+            title="Khôi phục mặc định"
             onPress={resetDefaults}
           />
         </Group>
@@ -1115,9 +1051,8 @@ export function Advanced() {
         <Group title="Bảo mật">
           <Line
             icon={Lock}
-            tint="amber"
             title="Mật khẩu quản trị"
-            note={cfg.adminPasswordSet ? 'Đã đặt cho trình duyệt máy khác' : 'Chưa đặt mật khẩu'}
+            value={cfg.adminPasswordSet ? 'Đã đặt' : 'Chưa đặt'}
             end={<Button size="small" onClick={() => setPwOpen(true)}>{cfg.adminPasswordSet ? 'Đổi' : 'Đặt'}</Button>}
           />
         </Group>
@@ -1128,8 +1063,7 @@ export function Advanced() {
           </div> : cfg.signedDevices.map((device) => (
             <Line
               key={device.id}
-              icon={device.kind === 'desktop' ? Monitor : Smartphone}
-              tint="blue"
+              icon={device.kind === 'desktop' ? 'chrome' : 'safari'}
               title={device.name}
               note={device.detail}
               end={<Button size="small" tone="bad" onClick={() => signOutDevice(device)}>Đăng xuất</Button>}
@@ -1140,10 +1074,8 @@ export function Advanced() {
         <Group title="Số liệu">
           <SwitchLine
             icon={BarChart3}
-            tint="grey"
             title="Gửi số liệu ẩn danh"
-            note="Giúp phát hiện sớm lỗi cài đặt và khởi chạy"
-            hint="Chỉ gửi phiên bản STM, phiên bản SillyTavern, loại máy (Android hoặc Windows) và mã lỗi khi gặp sự cố. Không bao giờ gửi chat, nhân vật, địa chỉ hay khoá API."
+            hint="Chỉ gửi phiên bản, loại máy và mã lỗi. Không bao giờ gửi chat, nhân vật hay khoá API."
             on={cfg.telemetry}
             onChange={(next) => {
               patchCfg({ telemetry: next });

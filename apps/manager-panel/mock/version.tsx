@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Download, Moon, RotateCcw, Sparkles } from 'lucide-react';
+import { Download, Moon, RotateCcw } from 'lucide-react';
 import { Button, Hint, Sheet, useTalk } from '../src/app/kit.js';
 import { Badge, Choice, Done, Group, Line, SwitchLine, t } from './ui.js';
 import { useWorld } from './world.js';
@@ -66,22 +66,20 @@ export function VersionSheet({ onClose }: { onClose: () => void }) {
   return <Sheet t={t} title="Phiên bản SillyTavern" onClose={onClose}>
     <div className="card rows">
       <Line
-        icon={Sparkles}
-        tint="blue"
+        icon="sillytavern"
         title={`Đang dùng ${version}`}
-        note={busy ? `Đang tải bản mới (${progress}%)` : hasUpdate ? `Đã có bản ${featured}` : 'Bạn đang ở bản mới nhất'}
+        {...(busy ? { note: `Đang tải bản mới (${progress}%)` } : hasUpdate ? {} : { value: 'Mới nhất' })}
       />
     </div>
 
     {hasUpdate ? <section className="card set-ver-card" aria-label={`Bản mới ${featured}`}>
       <div className="line">
-        <Badge icon={Download} tint="green" />
+        <Badge icon={Download} tint="blue" />
         <div className="grow">
           <div className="set-inline-tag">
             <b>{featured}</b>
             <span className="tag tag-go">{channel === 'testing' ? 'Thử nghiệm' : 'Bản mới'}</span>
           </div>
-          <div className="sm mu">Vẫn chat được trong lúc tải</div>
         </div>
       </div>
       <ul className="set-bullets">
@@ -98,7 +96,7 @@ export function VersionSheet({ onClose }: { onClose: () => void }) {
         return <Line
           key={item.version}
           title={item.version}
-          note={current ? `${item.date}, đang dùng` : item.date}
+          {...(item.channel === 'testing' ? { note: 'Thử nghiệm' } : {})}
           end={current
             ? <Done>Đang dùng</Done>
             : <Button size="small" disabled={busy} onClick={() => switchVersion(item.version, `Đang chuyển sang ${item.version}`)}>Dùng bản này</Button>}
@@ -110,7 +108,7 @@ export function VersionSheet({ onClose }: { onClose: () => void }) {
       <div>
         <div className="row line2">
           <span className="line2-words"><span className="line2-title">Nhánh cập nhật</span></span>
-          <Hint text="Bản ổn định ít lỗi, hợp để dùng hằng ngày. Bản thử nghiệm có tính năng sớm hơn nhưng đôi khi chưa ổn định." t={t} />
+          <Hint text="Bản thử nghiệm có tính năng sớm hơn nhưng dễ lỗi hơn." t={t} />
           <span className="grow" />
         </div>
         <div className="set-choice-row">
@@ -131,9 +129,8 @@ export function VersionSheet({ onClose }: { onClose: () => void }) {
       </div>
       <SwitchLine
         icon={Moon}
-        tint="blue"
         title="Tự cập nhật ban đêm"
-        note="Chỉ tải khi có Wi-Fi và không ảnh hưởng lúc chat"
+        hint="Chỉ tải khi có Wi-Fi."
         on={autoNight}
         onChange={(next) => {
           savedAutoNight = next;
@@ -143,9 +140,8 @@ export function VersionSheet({ onClose }: { onClose: () => void }) {
       />
       {previous && previous !== version ? <Line
         icon={RotateCcw}
-        tint="amber"
         title="Quay về bản trước"
-        note={`Bản ${previous} dùng ngay trước đó`}
+        value={previous}
         end={<Button size="small" disabled={busy} onClick={() => switchVersion(previous, `Đang quay về ${previous}`)}>Quay về</Button>}
       /> : null}
     </Group>

@@ -8,11 +8,30 @@
 .stm .cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; align-items: start; }
 .stm .col { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
 
-.stm .badge { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; flex: none; color: var(--tint); background: color-mix(in srgb, var(--tint) 13%, transparent); --tint: var(--primary); }
+.stm .badge { position: relative; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; flex: none; color: var(--foreground); background: var(--muted); }
+.stm .badge[data-tint] { color: var(--tint); background: color-mix(in srgb, var(--tint) 13%, transparent); --tint: var(--primary); }
 .stm .badge[data-tint=green] { --tint: var(--success); }
 .stm .badge[data-tint=amber] { --tint: var(--amber); }
 .stm .badge[data-tint=red] { --tint: var(--destructive); }
-.stm .badge[data-tint=grey] { --tint: var(--muted-foreground); }
+/* A maker's mark sits on plain card, untinted, as their own rules ask. */
+.stm .badge[data-of] { background: var(--card); box-shadow: inset 0 0 0 1px var(--border); }
+.dark .stm .badge[data-of] { background: #222a35; }
+.stm .badge[data-of=tailscale], .stm .badge[data-of=stm] { background: none; box-shadow: none; }
+.stm .badge[data-of=sillytavern] { background: #1d1413; box-shadow: none; }
+.stm .badge[data-of=termux] { background: #000; box-shadow: none; }
+.dark .stm .badge[data-of=termux] { background: #000; }
+.stm .badge-ok { position: absolute; right: -4px; bottom: -4px; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--success); color: var(--card); box-shadow: 0 0 0 2px var(--card); }
+.stm .logo { display: block; flex: none; object-fit: contain; }
+.dark .stm .logo[data-mono] { filter: invert(1); }
+/* The maker's own dark drawing is this one with black and white swapped. */
+.dark .stm .logo[data-brand=tailscale] { filter: invert(.9); }
+.stm .sign-in { background: var(--card); border: 1.5px solid var(--border); gap: 12px; }
+.stm .sign-in:hover { border-color: var(--muted-foreground); }
+.stm .pair { display: flex; align-items: center; justify-content: center; gap: 14px; padding: 8px 0; }
+.stm .pair .badge { transform: scale(1.35); margin: 0 8px; }
+.stm .pair i { width: 46px; border-top: 2px dotted var(--muted-foreground); }
+.stm .brand-name { display: inline-flex; align-items: center; gap: 9px; }
+.stm .with { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; white-space: nowrap; vertical-align: bottom; }
 .stm .line2 { min-height: 64px; padding: 10px 16px; gap: 12px; }
 .stm .line2-words { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 0 1 auto; }
 .stm .line2-title { font-weight: 600; }
@@ -145,11 +164,11 @@
   .stm .cols { grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); }
   .stm .cols-even { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .stm .nav-foot { display: flex; flex-direction: column; margin-top: auto; padding: 0 12px; }
-  .stm .tavern { aspect-ratio: 16 / 9; }
+  .stm .tavern { aspect-ratio: 4 / 3; }
   .stm .tavern-chat { inset: 0 25%; font-size: 12.5px; }
   .stm .only-phone { display: none; }
 }
-@media (max-width: 420px) { .stm .tavern-chat { inset: 0 13%; } }
+@media (max-width: 420px) { .stm .tavern-chat { inset: 0 8%; font-size: 11.5px; -webkit-mask-image: linear-gradient(#000 56%, transparent 80%); mask-image: linear-gradient(#000 56%, transparent 80%); } }
 
 @media (prefers-reduced-motion: reduce) { .stm .fab, .stm .deck, .stm .tavern-wall, .stm .menu { transition: none; animation: none !important; } }
 /* Nothing has been said yet where nothing is installed. */
