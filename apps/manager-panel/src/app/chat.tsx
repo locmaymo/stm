@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { hasAppChannel, openInApp } from '../app-bridge.js';
 import { isWindowLeaveEvent } from '../embed-handle.js';
 import { framed } from '../oauth.js';
-import { bestOpenUrl, canEmbedInFrame, gatewayEmbedUrl } from './chat-open.js';
+import { bestOpenUrl, canEmbedInFrame, gatewayEmbedUrl, inLanguage } from './chat-open.js';
 import { Button, Mark } from './kit.js';
 import { Refusal, useManager } from './manager.js';
 
@@ -16,7 +16,9 @@ type EmbedPhase = 'idle' | 'preparing' | 'ready' | 'failed';
 
 /** SillyTavern over the whole window; `/__stm/window` sends `{ stm: "leave" }` to return. */
 export function ChatScreen({ onLeave, active = true }: { onLeave: () => void; active?: boolean }) {
-  const { t, fail, status, call, stepText } = useManager();
+  const { t, fail, status, call, stepText, preferences } = useManager();
+  // Kept from the first look: changing it would load SillyTavern again under a chat.
+  const [locale] = useState(preferences.locale);
   const [embedPhase, setEmbedPhase] = useState<EmbedPhase>('idle');
   const [embedError, setEmbedError] = useState<string | null>(null);
   const [startError, setStartError] = useState<string | null>(null);
@@ -31,8 +33,9 @@ export function ChatScreen({ onLeave, active = true }: { onLeave: () => void; ac
   const process = status?.process ?? null;
   const processStatus = process?.status ?? null;
   const running = process?.status === 'running';
-  const embedUrl = status ? gatewayEmbedUrl(window.location.hostname, status.security.port) : '';
-  const openUrl = status ? bestOpenUrl(status, window.location) : null;
+  const embedUrl = status ? inLanguage(gatewayEmbedUrl(window.location.hostname, status.security.port), locale) : '';
+  const openAt = status ? bestOpenUrl(status, window.location) : null;
+  const openUrl = openAt ? inLanguage(openAt, locale) : null;
   const inApp = hasAppChannel();
   const allowFrame = inApp || canEmbedInFrame(window.location, framed());
   const runKey = running ? `${process.startedAt ?? 'up'}:${status?.security.port ?? 0}` : null;

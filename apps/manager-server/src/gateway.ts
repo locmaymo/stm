@@ -1481,6 +1481,9 @@ function requestPath(request: IncomingMessage): string {
 }
 
 function localeOf(request: IncomingMessage): 'en' | 'vi' {
+  // The console says which language it is in when it opens the window.
+  const asked = /[?&]lang=(en|vi)(?:&|$)/u.exec(request.url ?? '')?.[1];
+  if (asked === 'en' || asked === 'vi') return asked;
   return (request.headers['accept-language'] ?? '').toString().toLowerCase().includes('vi') ? 'vi' : 'en';
 }
 

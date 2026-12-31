@@ -52,7 +52,7 @@ function Safety({ go }: { go: (place: Place) => void }) {
 
 /** SillyTavern itself: its picture, and the two buttons people come here for. */
 function Hero({ status, version, work, go, onVersion, children }: { status: ConsoleStatus; version: string | null; work: InstallWork | null; go: (place: Place) => void; onVersion: () => void; children: ReactNode }) {
-  const { t, fail, call, refresh } = useManager();
+  const { t, fail, preferences, call, refresh } = useManager();
   const { ask, say } = useTalk();
   const [optimistic, setOptimistic] = useState<OptimisticProcess>(null);
   const [opening, setOpening] = useState(false);
@@ -89,7 +89,7 @@ function Hero({ status, version, work, go, onVersion, children }: { status: Cons
   const open = (): void => {
     if (opening) return;
     setOpening(true);
-    void openSillyTavern({ status, call, go, say, t }).finally(() => setOpening(false));
+    void openSillyTavern({ status, call, go, say, t, locale: preferences.locale }).finally(() => setOpening(false));
   };
   const address = bestOpenUrl(status, window.location);
 

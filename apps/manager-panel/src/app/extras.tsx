@@ -129,7 +129,7 @@ function ExtraCard({ art, off, soon, head, note }: {
 }
 
 export function ExtrasScreen({ go }: { go: (place: Place) => void }) {
-  const { t, status, call, refresh } = useManager();
+  const { t, status, preferences, call, refresh } = useManager();
   const { say } = useTalk();
   const extrasResource = useResource('extras');
   const [localExtras, setLocalExtras] = useState<ExtrasSettings | null>(() => extrasResource?.extras ?? null);
@@ -158,7 +158,7 @@ export function ExtrasScreen({ go }: { go: (place: Place) => void }) {
   const handleOpenChat = (): void => {
     if (!status || openingChat) return;
     setOpeningChat(true);
-    void openSillyTavern({ status, call, go, say, t }).finally(() => setOpeningChat(false));
+    void openSillyTavern({ status, call, go, say, t, locale: preferences.locale }).finally(() => setOpeningChat(false));
   };
 
   const handleReplies = (next: boolean): void => {

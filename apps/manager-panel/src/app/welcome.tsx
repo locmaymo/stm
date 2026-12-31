@@ -187,6 +187,7 @@ export function WelcomeScreen({ onDone }: { readonly onDone: () => void }) {
       },
       say,
       t,
+      locale: preferences.locale,
     }).finally(() => setOpeningChat(false));
   };
 

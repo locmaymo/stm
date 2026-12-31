@@ -12,6 +12,7 @@ import { hasAppChannel, openInApp } from '../app-bridge.js';
 import { isThisMachine } from '../hosting.js';
 import type { Translate } from '../i18n.js';
 import { Refusal, type Manager } from './manager.js';
+import type { LocaleCode } from '../preferences.js';
 import type { Place } from './shell.js';
 
 export type LocationLike = Pick<Location, 'hostname' | 'protocol'>;
@@ -60,12 +61,18 @@ export function bestOpenUrl(status: Pick<ConsoleStatus, 'tunnel' | 'security' | 
   return `${first.url.replace(/\/$/u, '')}${WINDOW_PATH}`;
 }
 
+/** The same page in the language the console is in; without it the browser's own is used. */
+export function inLanguage(url: string, locale: LocaleCode): string {
+  return `${url}?lang=${locale}`;
+}
+
 export interface OpenSillyTavernOptions {
   readonly status: ConsoleStatus;
   readonly call: Manager['call'];
   readonly go: (place: Place) => void;
   readonly say: (text: string) => void;
   readonly t: Translate;
+  readonly locale: LocaleCode;
   readonly location?: LocationLike;
   readonly hasApp?: () => boolean;
   readonly openApp?: (url: string) => boolean;
@@ -85,6 +92,7 @@ export async function openSillyTavern(options: OpenSillyTavernOptions): Promise<
     go,
     say,
     t,
+    locale,
     location = window.location,
     hasApp = hasAppChannel,
     openApp = openInApp,
@@ -104,12 +112,12 @@ export async function openSillyTavern(options: OpenSillyTavernOptions): Promise<
       say(error instanceof Refusal ? error.message : t('homeview.embedFailed'));
       return;
     }
-    const embedUrl = gatewayEmbedUrl(location.hostname, status.security.port);
+    const embedUrl = inLanguage(gatewayEmbedUrl(location.hostname, status.security.port), locale);
     if (openApp(embedUrl)) return;
   } else if (status.process.status === 'running' && !canEmbedInFrame(location, inFrame())) {
     // This browser would refuse the frame, so the click opens the tab itself.
     const url = bestOpenUrl(status, location);
-    if (url) { openTab(url); return; }
+    if (url) { openTab(inLanguage(url, locale)); return; }
   }
 
   go('chat');

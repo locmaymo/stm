@@ -96,12 +96,13 @@ test('openSillyTavern uses embed-session and openInApp inside the Android app, a
     go: (place) => appPlaces.push(place),
     say: (text) => appSaid.push(text),
     t: vi,
+    locale: 'vi',
     location: { hostname: '127.0.0.1', protocol: 'http:' },
     hasApp: () => true,
     openApp: (url) => { openedInApp.push(url); return true; },
   });
   assert.deepEqual(calls, ['POST /api/v1/access/embed-session']);
-  assert.deepEqual(openedInApp, ['http://127.0.0.1:8001/__stm/window']);
+  assert.deepEqual(openedInApp, ['http://127.0.0.1:8001/__stm/window?lang=vi']);
   assert.deepEqual(appPlaces, []);
   assert.deepEqual(appSaid, []);
 
@@ -117,6 +118,7 @@ test('openSillyTavern uses embed-session and openInApp inside the Android app, a
     go: (place) => failPlaces.push(place),
     say: (text) => failSaid.push(text),
     t: vi,
+    locale: 'vi',
     location: { hostname: '127.0.0.1', protocol: 'http:' },
     hasApp: () => true,
     openApp: (url) => { openedInApp.push(url); return true; },
@@ -133,6 +135,7 @@ test('openSillyTavern uses embed-session and openInApp inside the Android app, a
     go: (place) => browserPlaces.push(place),
     say: (text) => browserSaid.push(text),
     t: vi,
+    locale: 'vi',
     location: { hostname: '127.0.0.1', protocol: 'http:' },
     hasApp: () => false,
     inFrame: () => false,
