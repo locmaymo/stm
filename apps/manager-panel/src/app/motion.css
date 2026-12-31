@@ -83,10 +83,12 @@
 .stm .set-sub, .stm .set-addr, .stm .prompt-body, .stm .hero-work { animation: stm-pop .42s var(--spring) backwards; transform-origin: top; }
 .stm .menu { transform-origin: top right; animation: stm-pop .42s var(--spring); }
 @keyframes stm-pop { from { transform: scale(.9); opacity: 0; } to { transform: none; opacity: 1; } }
-.stm .overlay { animation: stm-dim .2s; }
-@keyframes stm-dim { from { background-color: transparent; } }
-.stm .sheet { animation: stm-sheet .5s var(--glide); }
-@keyframes stm-sheet { from { transform: translateY(60%); } to { transform: none; } }
+.stm .overlay::before { animation: stm-dim .22s ease-out backwards; transition: opacity .2s; will-change: opacity; }
+@keyframes stm-dim { from { opacity: 0; } }
+.stm .sheet { animation: stm-sheet .42s var(--glide) backwards; transition: transform .2s ease-out, opacity .2s; }
+@keyframes stm-sheet { from { transform: translateY(100%); } }
+.stm .overlay[data-leaving]::before { opacity: 0; }
+.stm .overlay[data-leaving] .sheet { transform: translateY(100%); }
 .stm .toast { animation: stm-toast .5s var(--spring); }
 @keyframes stm-toast { from { transform: translate(-50%, 40px) scale(.9); opacity: 0; } to { transform: translate(-50%, 0); opacity: 1; } }
 .stm .badge-ok, .stm .done { animation: stm-pop .5s var(--bounce); }
@@ -110,7 +112,8 @@
 @media (min-width: 860px) {
   .stm .nav.slide::before { width: var(--slide-w); height: var(--slide-h); border-radius: 12px; background: var(--sidebar-accent); transform: translate(var(--slide-x), var(--slide-y)); }
   .stm .nav button[aria-current=page] { background: none; }
-  .stm .sheet { animation: stm-pop .42s var(--spring); }
+  .stm .sheet { animation: stm-pop .42s var(--spring) backwards; }
+  .stm .overlay[data-leaving] .sheet { transform: scale(.96); opacity: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .stm, .stm *, .stm *::before, .stm *::after { animation-duration: .01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }

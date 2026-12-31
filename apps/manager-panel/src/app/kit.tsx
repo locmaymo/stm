@@ -7,6 +7,7 @@ import { bareHost } from '../addresses.js';
 import { hasAppChannel, openInApp } from '../app-bridge.js';
 import { QrCode } from '../qr-code.js';
 import type { Translate } from '../i18n.js';
+import { watchPull } from './sheet-drag.js';
 
 export type Tone = 'ok' | 'bad' | 'go' | 'mu';
 
@@ -181,16 +182,38 @@ export function Page({ title, back, end, children, t }: { t: Translate; title: s
 }
 
 /** The panel that rises from the bottom of a phone and sits in the middle of a desktop. */
+/** As long as the leaving transition in motion.css. */
+const LEAVE_MS = 200;
+
 export function Sheet({ t, title, onClose, wide, children }: { t: Translate; title: string; onClose: () => void; wide?: boolean; children: ReactNode }) {
   const box = useRef<HTMLDivElement | null>(null);
+  const over = useRef<HTMLDivElement | null>(null);
   const close = useRef(onClose);
   close.current = onClose;
+  // Where a press began: letting go outside after selecting text inside is not "close".
+  const pressedOutside = useRef(false);
+  /*
+   * It slides away first and is taken off the page after, so it still covers
+   * the page while it leaves and no press falls through to what is under it.
+   */
+  const leave = useRef(() => {
+    const shade = over.current;
+    if (!shade || shade.dataset.leaving) return;
+    shade.dataset.leaving = 'true';
+    if (box.current) box.current.style.transform = '';
+    window.setTimeout(() => {
+      close.current();
+      // Whoever opened it may refuse, in the middle of a job: then it comes back.
+      window.setTimeout(() => { delete shade.dataset.leaving; }, 60);
+    }, LEAVE_MS);
+  });
   useEffect(() => {
     const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const overflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     box.current?.focus();
-    const mine = { close: () => close.current() };
+    const mine = { close: () => leave.current() };
+    const letPull = box.current ? watchPull(box.current, mine.close) : undefined;
     layers.push(mine);
     const key = (event: KeyboardEvent): void => {
       if (layers.at(-1) !== mine) return;
@@ -204,11 +227,13 @@ export function Sheet({ t, title, onClose, wide, children }: { t: Translate; tit
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
     };
     document.addEventListener('keydown', key);
-    return () => { layers.splice(layers.indexOf(mine), 1); document.removeEventListener('keydown', key); document.body.style.overflow = overflow; before?.focus(); };
+    return () => { letPull?.(); layers.splice(layers.indexOf(mine), 1); document.removeEventListener('keydown', key); document.body.style.overflow = overflow; before?.focus(); };
   }, []);
-  return <div className="overlay" onPointerDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+  return <div ref={over} className="overlay"
+    onPointerDown={(event) => { pressedOutside.current = event.target === event.currentTarget; }}
+    onClick={(event) => { if (pressedOutside.current && event.target === event.currentTarget) leave.current(); }}>
     <div ref={box} tabIndex={-1} className={`sheet${wide ? ' sheet-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
-      <div className="line sheet-head"><h1 className="grow h-small">{title}</h1><button type="button" className="btn-icon" style={{ margin: '-8px -8px -8px 0' }} aria-label={t('kit.close')} onClick={onClose}><Icon name="close" /></button></div>
+      <div className="line sheet-head"><h1 className="grow h-small">{title}</h1><button type="button" className="btn-icon" style={{ margin: '-8px -8px -8px 0' }} aria-label={t('kit.close')} onClick={() => leave.current()}><Icon name="close" /></button></div>
       {children}
     </div>
   </div>;

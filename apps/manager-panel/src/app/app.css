@@ -107,10 +107,13 @@
 .stm .nav button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; height: 64px; font-size: 12px; font-weight: 500; color: var(--muted-foreground); }
 .stm .nav button[aria-current=page] { color: var(--primary); }
 
-.stm .overlay { position: fixed; inset: 0; z-index: 20; display: flex; align-items: flex-end; justify-content: center; background: rgb(0 0 0 / .6); }
-.stm .sheet { position: relative; width: 100%; max-height: 88dvh; overflow: auto; display: flex; flex-direction: column; gap: 16px; padding: 20px 18px calc(24px + env(safe-area-inset-bottom)); border-radius: 26px 26px 0 0; background: var(--card); animation: stm-rise .26s cubic-bezier(.2, .9, .3, 1); }
+.stm .overlay { position: fixed; inset: 0; z-index: 20; display: flex; align-items: flex-end; justify-content: center; }
+/* A layer of its own: fading a background colour shows one full-dark frame first on Android. */
+.stm .overlay::before { content: ""; position: absolute; inset: 0; background: rgb(0 0 0 / .6); pointer-events: none; }
+.stm .sheet { position: relative; width: 100%; max-height: 88dvh; overflow: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 16px; padding: 20px 18px calc(24px + env(safe-area-inset-bottom)); border-radius: 26px 26px 0 0; background: var(--card); }
 .stm .sheet-head { position: sticky; top: -20px; z-index: 1; flex: none; margin: -20px -18px -6px; padding: 20px 18px 6px; background: var(--card); }
-@keyframes stm-rise { from { transform: translateY(24px); } to { transform: none; } }
+/* What to take hold of. */
+.stm .sheet-head::before { content: ""; position: absolute; top: 8px; left: 50%; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: var(--border); }
 .stm .toast { position: fixed; z-index: 30; left: 50%; bottom: calc(80px + env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; align-items: center; gap: 14px; width: max-content; max-width: calc(100vw - 32px); padding: 12px 16px; border-radius: 16px; background: var(--foreground); color: var(--background); font-weight: 500; box-shadow: 0 12px 30px rgb(0 0 0 / .4); }
 .stm .toast button { min-height: 32px; font-weight: 700; text-decoration: underline; }
 
@@ -123,6 +126,7 @@
   .stm .nav button { flex-direction: row; justify-content: flex-start; gap: 10px; height: 46px; padding: 0 14px; border-radius: 12px; font-size: 15px; }
   .stm .nav button[aria-current=page] { background: var(--sidebar-accent); color: var(--foreground); }
   .stm .overlay { align-items: center; }
+  .stm .sheet-head::before { content: none; }
   .stm .sheet { width: 440px; border-radius: 24px; padding-bottom: 24px; }
   .stm .sheet-wide { width: min(860px, calc(100vw - 48px)); }
   .stm .toast { bottom: 28px; }

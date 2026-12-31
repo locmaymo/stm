@@ -86,7 +86,7 @@ test('SignInScreen renders login, setup, needsReset, and app modes with expected
     assert.ok(!setupHtml.includes(vi('signin.forgot')));
 
     const resetHtml = renderToStaticMarkup(createElement(SignInScreen, { ...common, mode: 'needsReset', signedOut: false }));
-    assert.ok(resetHtml.includes('STM_RESET_PASSWORD'));
+    assert.ok(resetHtml.includes(vi('signin.getCode')));
     assert.equal((resetHtml.match(/<input\b/gu) ?? []).length, 0);
 
     const appHtml = renderToStaticMarkup(createElement(SignInScreen, { ...common, mode: 'app', signedOut: false }));
