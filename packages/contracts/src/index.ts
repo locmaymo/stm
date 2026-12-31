@@ -381,6 +381,8 @@ export interface Installation {
   readonly selector: VersionSelector;
   readonly resolvedRef: string;
   readonly revision?: string;
+  /** The version this one took over from. That one's own record is gone once its files are. */
+  readonly replacedRef?: string;
   readonly channel: VersionChannel;
   readonly runtimePath: string;
   readonly markerPath: string;

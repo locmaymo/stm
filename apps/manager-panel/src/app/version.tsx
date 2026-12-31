@@ -209,6 +209,8 @@ export function selectVersionSheet(list: VersionChoiceList, channel: Channel): V
 export function previousVersion(installations: readonly Installation[], activeId: string | null): string | null {
   const active = installations.find((item) => item.id === activeId);
   if (!active) return null;
+  if (active.replacedRef) return active.replacedRef;
+  // Installed by an STM that did not write it down yet.
   const before = installations
     .filter((item) => item.id !== activeId && item.status === 'ready' && item.resolvedRef !== active.resolvedRef)
     .sort((left, right) => (right.activatedAt ?? '').localeCompare(left.activatedAt ?? ''))[0];

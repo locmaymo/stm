@@ -704,6 +704,11 @@ export class RuntimeManager {
     const stagingRoot = join(this.paths.tmp, `installation-${id}`);
     let finalRoot: string | null = null;
     const previous = await this.getActiveInstallation();
+    // Installing the same version again still goes back to the one before it.
+    const replaces = (ref: string): { readonly replacedRef?: string } => {
+      const before = previous?.resolvedRef === ref ? previous.replacedRef : previous?.resolvedRef;
+      return before ? { replacedRef: before } : {};
+    };
     let checkoutChanged = false;
     let installBeside = false;
     let besideRoot: string | null = null;
@@ -789,6 +794,7 @@ export class RuntimeManager {
           const activated: Installation = {
             ...current,
             ...(revision ? { revision } : {}),
+            ...replaces(resolved.ref),
             resolvedRef: resolved.ref,
             channel: resolved.channel,
             runtimePath: targetPath,
@@ -829,7 +835,7 @@ export class RuntimeManager {
       const installedRoot = finalRoot ?? targetPath;
       if (this.useGit) await this.restoreKeptPlugins(installedRoot);
       const ready = await update('ready', 100, logEvent('install.ready', 'Installation ready'));
-      const activated = { ...ready, ...(revision ? { revision } : {}), resolvedRef: resolved.ref, channel: resolved.channel, runtimePath: installedRoot, markerPath: join(installedRoot, MARKER_FILE), activatedAt: this.now().toISOString(), updatedAt: this.now().toISOString() } satisfies Installation;
+      const activated = { ...ready, ...(revision ? { revision } : {}), ...replaces(resolved.ref), resolvedRef: resolved.ref, channel: resolved.channel, runtimePath: installedRoot, markerPath: join(installedRoot, MARKER_FILE), activatedAt: this.now().toISOString(), updatedAt: this.now().toISOString() } satisfies Installation;
       await this.writeMarker(activated);
       await this.upsert(activated);
       await this.writeActiveInstallation(id);

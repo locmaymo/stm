@@ -155,6 +155,7 @@ test('consecutive beside installs alternate slots, keepInstallation removes the 
 
   const third = await runtime.queueInstall('3.0.0', undefined, async () => undefined, undefined, { beside: async () => true }).promise;
   assert.equal(third.runtimePath, paths.runtime, 'third install alternates back to slot 1');
+  assert.equal(third.replacedRef, second.resolvedRef, 'the version before is remembered after its record is gone');
   await runtime.keepInstallation();
   await runtime.settled();
   assert.equal(await exists(second.runtimePath), false);
@@ -184,6 +185,9 @@ test('consecutive beside installs alternate slots, keepInstallation removes the 
   assert.equal(fifth.status, 'ready');
   assert.equal(fifth.runtimePath, `${paths.runtime}-2`, 'in-place install reuses whichever slot is active');
   assert.deepEqual(order, ['takeOver', 'deps', 'health']);
+  assert.equal(fifth.replacedRef, fourth.resolvedRef);
+  const again = await inPlace.queueInstall('3.0.0', undefined, async () => undefined, undefined, { beside: async () => false }).promise;
+  assert.equal(again.replacedRef, fourth.resolvedRef, 'the same version again still goes back to the one before it');
 });
 
 test('beside install handles npm failure, takeOver failure, cancel before takeOver, and ignores cancel after takeOver', async (t) => {

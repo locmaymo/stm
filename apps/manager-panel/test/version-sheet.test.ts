@@ -99,4 +99,5 @@ test('going back names the version used last, not one that failed or the same on
   const all = [at('now', '1.20.2', '2026-12-30T13:00:00Z'), at('old', '1.18.0', '2026-12-01T00:00:00Z'), at('before', '1.19.0', '2026-12-29T00:00:00Z'), at('bad', '1.20.3', '2026-12-30T12:00:00Z', 'failed'), at('same', '1.20.2', '2026-12-30T11:00:00Z')];
   assert.equal(previousVersion(all, 'now'), '1.19.0');
   assert.equal(previousVersion([all[0]!], 'now'), null);
+  assert.equal(previousVersion([{ ...all[0]!, replacedRef: '1.20.1' }, ...all.slice(1)], 'now'), '1.20.1', 'what the manager wrote down comes first');
 });
