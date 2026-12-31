@@ -3620,6 +3620,7 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
       operation: jobs.activeOperation(),
       ports: { port: ports.sillyTavern(), reserved: { manager: ports.manager, access: ports.access } },
       devices,
+      cloudTag: [r2Now.mode, r2Now.enabled, r2Now.configured, r2Now.lastUploadAt].join('|'),
       ...(settingsOffer ? { settingsOffer } : {}),
       r2Problem: r2Now.cloudflare?.problem ?? null,
       /*

@@ -1777,6 +1777,13 @@ export interface ConsoleStatus {
   /** The other devices on this storage; null when no storage is connected. */
   readonly devices?: DevicesStatus | null;
   /**
+   * Changes whenever the storage does: another account, or one more backup in it.
+   *
+   * A backup made on the clock is not work the console follows, so without this
+   * a screen left open goes on naming the backup before it.
+   */
+  readonly cloudTag?: string;
+  /**
    * The setup another machine left in the bucket, offered to this one.
    *
    * Absent until the manager has read it, and on an older manager's answer;

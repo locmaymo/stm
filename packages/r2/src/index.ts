@@ -1785,7 +1785,10 @@ export class R2Manager {
       })
       .sort((left, right) => compareTimestampsDesc(left.card.at, right.card.at) || left.card.id.localeCompare(right.card.id));
 
-    const aheadEntry = entries.find(({ card, device }) => {
+    const aheadEntry = entries.find(({ card, device }, index) => {
+      // Newest first: an older card under the same name is what that machine was
+      // before the app was installed on it again, and not one more machine to ask about.
+      if (entries.findIndex((entry) => entry.device.label === device.label) !== index) return false;
       if (device.relation !== 'newer' && device.relation !== 'both') return false;
       const dismissed = state.putOff[device.id];
       if (dismissed && editsAtOrBelow(card.edits, dismissed)) return false;

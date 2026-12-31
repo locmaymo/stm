@@ -876,3 +876,20 @@ test('devices re-reads a card when etag changes within the same lastModified sec
   assert.equal(storage.requests.gets.filter((key) => key === cardKey).length, 1, 'new etag triggers re-read despite identical lastModified');
   assert.equal(secondView?.others[0]?.snapshotId, snap2.snapshot.id);
 });
+
+test('what a machine was before the app was installed on it again is not offered as one more machine', async () => {
+  const storage = fakeStorage();
+  const pc = await createDevice(storage, 'pc');
+  const before = await createDevice(storage, 'Phone', { id: 'dev-phone-before', profileId: 'profile-before' });
+  const after = await createDevice(storage, 'Phone', { id: 'dev-phone-after', profileId: 'profile-after' });
+  await before.manager.syncProfile({ profile: before.profile, sources: [await source(before.root, 'chats/A/talk.jsonl', 'old\n')], fingerprint: 'before' });
+  assert.equal((await pc.manager.devices({ atMostEvery: 0 }))?.ahead?.id, 'dev-phone-before', 'alone, it is still a way back to its data');
+
+  await after.manager.syncProfile({ profile: after.profile, sources: [await source(after.root, 'chats/B/talk.jsonl', 'new\n')], fingerprint: 'after' });
+  assert.equal((await pc.manager.devices({ atMostEvery: 0 }))?.ahead?.id, 'dev-phone-after');
+  const latest = await pc.manager.readDevice('dev-phone-after');
+  await pc.manager.tookDevice(latest.device, latest.snapshot);
+  const view = await pc.manager.devices({ atMostEvery: 0 });
+  assert.equal(view?.ahead, null, 'taking the newest one settles it');
+  assert.equal(view?.others.length, 2, 'and the older one is still listed');
+});

@@ -141,6 +141,7 @@ export function ManagerHost({ csrfToken, fromApp, preferences, changePreferences
   const wanted = useRef(new Set<ResourceName>());
   const archivesTag = useRef<string | null>(null);
   const working = useRef<string | null>(null);
+  const cloudTag = useRef<string | undefined>(undefined);
 
   const read = useCallback(async (name: ResourceName) => {
     const response = await apiFetch(PATHS[name], { credentials: 'same-origin' }).catch(() => null);
@@ -169,7 +170,10 @@ export function ManagerHost({ csrfToken, fromApp, preferences, changePreferences
     // Work that has just ended may have changed anything on screen.
     const now = [next.install?.id, next.operation?.id].filter(Boolean).join(' ') || null;
     if (working.current !== null && working.current !== now) refresh(...wanted.current);
+    // So may a backup made on the clock, or a store connected from another window.
+    else if (cloudTag.current !== undefined && cloudTag.current !== next.cloudTag) refresh('r2', 'health', 'snapshots');
     working.current = now;
+    cloudTag.current = next.cloudTag;
   }, [refresh]);
 
   const intervalMs = statusIntervalMs({
