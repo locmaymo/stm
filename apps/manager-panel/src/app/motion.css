@@ -17,23 +17,34 @@
   }
 }
 
-/* A press: quick down, springy back. */
+/* A press: quick down, springy back. While scaled down, an invisible ::after
+   holds the full pre-press hit area so edge taps do not slip off the button. */
+.stm :is(.btn, .btn-icon, .crumb, .tile, .big-act, .data-pick-main, .data-pick-tile, .quick button, .menu button, .nav button, .deck-tabs button, .choice button) { position: relative; }
 .stm :is(.btn, .btn-icon, .crumb, .tile, .big-act, .data-pick-main, .data-pick-tile, .quick button, .menu button, .nav button, .deck-tabs button, .choice button, .tv-recent) { transition: transform .5s var(--bounce), background-color .15s, border-color .15s, color .15s, filter .15s, box-shadow .2s; }
 .stm :is(.btn, .crumb, .menu button, .choice button):active:not(:disabled) { transform: scale(.95); transition-duration: .09s, .15s, .15s, .15s, .15s, .2s; }
-.stm .btn-icon:active { transform: scale(.86); transition-duration: .09s; }
+.stm :is(.btn, .crumb, .menu button, .choice button):active:not(:disabled)::after { content: ""; position: absolute; inset: calc(-3% - 2px); }
+.stm .btn-icon:active:not(:disabled) { transform: scale(.86); transition-duration: .09s; }
+.stm .btn-icon:active:not(:disabled)::after { content: ""; position: absolute; inset: calc(-9% - 2px); }
 .stm :is(.tile, .big-act, .data-pick-main, .data-pick-tile, .quick button):active:not(:disabled) { transform: scale(.965); transition-duration: .09s; }
-.stm :is(.nav, .deck-tabs) button:active { transform: scale(.93); transition-duration: .09s; }
+.stm :is(.tile, .big-act, .data-pick-main, .data-pick-tile, .quick button):active:not(:disabled)::after { content: ""; position: absolute; inset: calc(-2% - 2px); }
+.stm :is(.nav, .deck-tabs) button:active:not(:disabled) { transform: scale(.93); transition-duration: .09s; }
+.stm :is(.nav, .deck-tabs) button:active:not(:disabled)::after { content: ""; position: absolute; inset: calc(-4% - 2px); }
 .stm .hero-window .tv-wall { transition: transform 6s ease-out; }
 .stm .hero-window:hover .tavern[data-run=running] .tv-wall { transform: scale(1.05); }
 .stm .hero-window .tavern { transition: transform .5s var(--spring); }
 .stm .hero-window:active .tavern { transform: scale(1.02); transition-duration: .12s; }
 
-/* A row leans in as a whole, its drawing a little more. */
-.stm .line2 > :is(.badge, .line2-words) { transition: transform .5s var(--bounce); }
-.stm .line2:has(.row-press:active) > .badge { transform: scale(.88); transition-duration: .09s; }
-.stm .line2:has(.row-press:active) > .line2-words { transform: translateX(3px); transition-duration: .09s; }
-.stm .line2 > svg:last-child { transition: transform .4s var(--spring); }
-.stm .line2:has(.row-press):hover > svg:last-child { transform: translateX(3px); }
+/* A row answers through its background, badge and trailing arrow, never by
+   transforming .line2-words: that wraps .row-press and would trap its full-row
+   ::after hit area inside the text column. */
+.stm .line2:has(.row-press) { transition: background-color .15s; }
+.stm .line2:has(.row-press:active:not(:disabled)) { background-color: color-mix(in srgb, var(--primary) 11%, transparent); }
+.stm .line2:has(.row-press) > .badge, .stm .line2:has(.row-press) > svg:last-child, .stm .line2:has(.row-press) > .data-end > svg:last-child { pointer-events: none; }
+.stm .line2 > .badge { transition: transform .5s var(--bounce); }
+.stm .line2:has(.row-press:active:not(:disabled)) > .badge { transform: scale(.88); transition-duration: .09s; }
+.stm .line2 > svg:last-child, .stm .line2 > .data-end > svg:last-child { transition: transform .4s var(--spring); }
+.stm .line2:has(.row-press:not(:disabled)):hover > svg:last-child, .stm .line2:has(.row-press:not(:disabled)):hover > .data-end > svg:last-child { transform: translateX(3px); }
+.stm .line2:has(.row-press:active:not(:disabled)) > svg:last-child, .stm .line2:has(.row-press:active:not(:disabled)) > .data-end > svg:last-child { transform: translateX(4px); transition-duration: .09s; }
 .stm .tile .badge { transition: transform .5s var(--bounce); }
 @media (hover: hover) { .stm :is(.tile, .big-act):hover .badge { transform: scale(1.09) rotate(-3deg); } }
 
@@ -88,6 +99,7 @@
 /* The floating mark and its panel. */
 .stm .fab { transition: transform .5s var(--spring), left .5s var(--spring), top .5s var(--spring), background .2s, box-shadow .2s; }
 .stm .fab:active { transform: scale(.88); transition-duration: .1s; }
+.stm .fab:active::before { content: ""; position: absolute; inset: calc(-7% - 2px); }
 .stm .fab[data-drag=true] { transition: none; transform: scale(1.08); }
 .stm .deck { animation: stm-deck .5s var(--glide); transform-origin: right center; }
 @keyframes stm-deck { from { transform: translateX(100%); } to { transform: none; } }
