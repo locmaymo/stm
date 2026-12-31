@@ -7,11 +7,25 @@
 }
 
 .stm .extra-card {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 12px;
   padding: 14px;
   min-width: 0;
+}
+
+.stm .extra-note {
+  margin-top: -4px;
+  line-height: 1.4;
+}
+
+.stm .extra-note-row {
+  margin-top: -4px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .stm .extra-card[data-soon=true] {
@@ -408,12 +422,12 @@
 /* Stats screen. */
 .stm .stat-kpis {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
 }
 
 .stm .stat-kpi {
-  padding: 12px 8px;
+  padding: 14px 12px;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -444,12 +458,13 @@
 .stm .chart-head {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
-  gap: 6px 12px;
+  gap: 8px 12px;
 }
 
 .stm .chart-readout {
+  align-self: flex-start;
   padding: 6px 10px;
   border-radius: 10px;
   background: var(--muted);
@@ -459,7 +474,7 @@
 
 .stm .chart-wrap {
   display: grid;
-  grid-template-columns: 28px minmax(0, 1fr);
+  grid-template-columns: 38px minmax(0, 1fr);
   gap: 8px;
   align-items: stretch;
 }
@@ -491,6 +506,11 @@
   border-bottom: 1px solid var(--border);
 }
 
+.stm .chart-bars[data-dense=true] {
+  gap: 2px;
+  padding: 6px 0 0;
+}
+
 .stm .chart-gridline {
   position: absolute;
   left: 0;
@@ -510,6 +530,10 @@
   border-radius: 6px 6px 0 0;
 }
 
+.stm .chart-bars[data-dense=true] .chart-col {
+  padding: 0;
+}
+
 .stm .chart-col:hover .chart-bar,
 .stm .chart-col[aria-pressed=true] .chart-bar {
   background: var(--primary);
@@ -524,6 +548,15 @@
   transition: background .15s, height .22s;
 }
 
+.stm .chart-bar[data-empty=true] {
+  min-height: 2px;
+  background: var(--border);
+}
+
+.stm .chart-bars[data-dense=true] .chart-bar {
+  border-radius: 3px 3px 1px 1px;
+}
+
 .stm .chart-xlabels {
   display: grid;
   gap: 4px;
@@ -536,6 +569,16 @@
   text-align: center;
   white-space: nowrap;
   overflow: visible;
+}
+
+.stm .chart-xlabel:first-child {
+  display: flex;
+  justify-content: flex-start;
+}
+
+.stm .chart-xlabel:last-child {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .stm .chart-xlabel[data-active=true] {
@@ -555,6 +598,15 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
+}
+
+.stm .stat-row-title {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 .stm .stat-row-name {
@@ -563,9 +615,77 @@
   overflow-wrap: anywhere;
 }
 
+.stm .stat-row-sub {
+  font-size: 12px;
+}
+
 .stm .stat-row-meta {
   font-size: 13px;
   color: var(--muted-foreground);
+  white-space: nowrap;
+}
+
+.stm .stat-more {
+  padding: 4px 12px;
+  display: flex;
+  justify-content: center;
+}
+
+.stm .stat-empty {
+  padding: 28px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+}
+
+.stm .stat-empty-rows {
+  padding: 20px 16px;
+}
+
+.stm .stat-skel {
+  display: block;
+  border-radius: 8px;
+  background: var(--muted);
+}
+
+.stm .stat-skel-num { height: 24px; width: 64%; }
+.stm .stat-skel-label { height: 14px; width: 46%; }
+.stm .stat-skel-head { height: 18px; width: 40%; }
+.stm .stat-skel-chart { height: 164px; width: 100%; }
+
+.stm .stat-detail-list {
+  display: flex;
+  flex-direction: column;
+  padding: 4px 14px;
+  border-radius: 16px;
+  background: var(--muted);
+}
+
+.stm .stat-detail-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+}
+
+.stm .stat-detail-row + .stat-detail-row {
+  border-top: 1px solid var(--border);
+}
+
+.stm .stat-detail-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted-foreground);
+  min-width: 0;
+}
+
+.stm .stat-detail-val {
+  font-weight: 600;
   white-space: nowrap;
 }
 
@@ -679,6 +799,16 @@
 
   .stm .extra-card:nth-child(n + 3) {
     grid-column: span 2;
+  }
+
+  /* Without Android chat bubbles there are four cards: two by two, no hole. */
+  .stm .extra-grid[data-count="4"] .extra-card {
+    grid-column: span 3;
+  }
+
+  .stm .stat-kpis {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
   }
 
   .stm .stat-kpi {
