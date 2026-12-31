@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
-import { Archive, BarChart3, BatteryCharging, Cpu, Download, Eye, FileCode2, FolderClock, Globe, HardDrive, History, Image, Info, KeyRound, Languages, Leaf, Lock, MemoryStick, MessagesSquare, Palette, Play, Puzzle, RefreshCw, RotateCcw, ScrollText, Search, ServerCog, SlidersHorizontal, Trash2, Wrench, X, Gauge, CircleArrowUp, Moon, Sun, SunMoon } from 'lucide-react';
+import { Archive, BarChart3, BatteryCharging, Cpu, Download, Eye, FileCode2, FolderClock, Globe, HardDrive, History, Image, Info, KeyRound, Languages, Leaf, Lock, MemoryStick, MessagesSquare, Palette, Play, Puzzle, RefreshCw, RotateCcw, ScrollText, Search, ServerCog, SlidersHorizontal, Trash2, Wrench, X, Gauge, Moon, Sun, SunMoon } from 'lucide-react';
 import { Bar, Button, Field, Sheet, Switch, useTalk } from '../src/app/kit.js';
 import { Page, Badge, Choice, Done, Group, Line, Meter, SwitchLine, t } from './ui.js';
 import { useWorld } from './world.js';
@@ -317,7 +317,7 @@ export function Settings() {
   return <Page title="Cài đặt">
     <div className="even">
       <Group title="SillyTavern">
-        <Line icon={CircleArrowUp} title="Phiên bản" value={version === newest ? version : <span className="tag tag-go">Có bản mới</span>} onPress={() => setVersionOpen(true)} />
+        <Line icon="sillytavern" title="Phiên bản SillyTavern" value={version === newest ? version : <span className="tag tag-go">Có bản mới</span>} onPress={() => setVersionOpen(true)} />
         <SwitchLine icon={Play} title="Tự chạy" on={cfg.autoStart} onChange={(next) => { patchCfg({ autoStart: next }); say(next ? 'Sẽ tự chạy SillyTavern khi mở STM' : 'Đã tắt tự chạy'); }} />
         <Line icon={SlidersHorizontal} title="Tuỳ chỉnh" onPress={() => go('settings', 'tune')} />
       </Group>

@@ -37,7 +37,7 @@ function Hero({ onVersion }: { onVersion: () => void }) {
       <Button grow disabled={!up} onClick={start}><RefreshCw size={17} aria-hidden="true" />Khởi động lại</Button>
       <More label="Việc khác với SillyTavern" items={[
         { icon: ExternalLink, label: 'Mở trong tab mới', onPick: () => say('Bản thật sẽ mở tab mới') },
-        { icon: CircleArrowUp, label: 'Đổi phiên bản', onPick: onVersion },
+        { icon: CircleArrowUp, label: 'Đổi phiên bản SillyTavern', onPick: onVersion },
         { icon: ScrollText, label: 'Logs', onPick: () => go('home', 'logs') },
         { icon: Download, label: 'Cài lại', onPick: () => ask({ title: 'Cài lại SillyTavern?', text: 'Tải lại đúng bản đang dùng. Chat và nhân vật giữ nguyên.', act: 'Cài lại', tone: 'go', onYes: () => set({ run: 'running' }) }) },
         { icon: Trash2, label: 'Gỡ SillyTavern', danger: true, onPick: () => ask({ title: 'Gỡ SillyTavern?', text: 'Chỉ gỡ chương trình. Chat, nhân vật và bản sao lưu vẫn còn.', act: 'Gỡ', tone: 'bad', onYes: () => set({ run: 'missing' }) }) },
@@ -86,7 +86,7 @@ export function Home() {
     <div className="tiles">
       <Tile icon={MonitorSmartphone} title="Dùng trên máy khác" value={ways || 'Đang tắt'} onPress={() => go('home', 'connect')} />
       <Tile icon={FolderInput} title="Nhập dữ liệu" value="ZIP, Termux" onPress={() => setSheet('import')} />
-      <Tile icon={CircleArrowUp} title="Phiên bản" value={fresh ? 'Có bản mới' : version} onPress={() => setSheet('version')} />
+      <Tile icon="sillytavern" title="Phiên bản SillyTavern" value={fresh ? 'Có bản mới' : version} onPress={() => setSheet('version')} />
       <Tile icon={ScrollText} title="Logs" value="1 lỗi" onPress={() => go('home', 'logs')} />
     </div>
     {sheet === 'version' ? <VersionSheet onClose={() => setSheet(null)} /> : null}

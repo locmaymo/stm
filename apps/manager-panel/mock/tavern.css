@@ -63,14 +63,12 @@
 .stm .tv[data-small] .tv-two { text-overflow: clip; }
 
 .stm .tavern .tv { transition: filter .9s; }
-.stm .tavern:is([data-run=stopped], [data-run=stopping]) .tv { filter: brightness(.32) saturate(.4); }
+.stm .tavern:is([data-run=stopped], [data-run=stopping], [data-run=starting]) .tv { filter: brightness(.32) saturate(.4); }
 .stm .tavern:is([data-run=missing], [data-run=installing]) .tv { filter: brightness(.34) saturate(.45); }
 .stm .tavern:is([data-run=missing], [data-run=installing]) .tv-sheld { opacity: 0; }
 .stm .tavern .tv-sheld { transition: opacity .6s; }
-.stm .tavern[data-run=starting] .tv { animation: stm-lamps 1.5s ease-out both; }
 .stm .tavern[data-run=starting] .tv-t { animation: tv-wait 1s ease-in-out infinite alternate; }
 @keyframes tv-wait { from { opacity: .35; } to { opacity: 1; } }
-@keyframes stm-lamps { 0%, 14% { filter: brightness(.32) saturate(.45); } 20% { filter: brightness(.8); } 27% { filter: brightness(.42); } 48% { filter: brightness(.85); } 56% { filter: brightness(.62); } 100% { filter: none; } }
 @media (max-width: 600px) {
   /* A phone's card is narrow: show the middle of the page, a little larger. */
   .stm .tavern { aspect-ratio: 4 / 3; }

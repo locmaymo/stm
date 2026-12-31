@@ -1,6 +1,6 @@
 /**
  * First-run setup: greet, optionally bring existing data in, install with live
- * stages, then hand straight over to SillyTavern once the lamps light up.
+ * stages, then hand straight over to SillyTavern once it is up.
  */
 import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronRight, CircleDot, Cloud, FileArchive, Loader2, MessageCircle, Smartphone, Wifi, WifiOff } from 'lucide-react';
@@ -27,14 +27,14 @@ interface StageSpec {
 const FRESH_STAGES: readonly StageSpec[] = [
   { id: 'download', labelVi: 'Tải SillyTavern', labelEn: 'Download SillyTavern', start: 0, end: 40 },
   { id: 'deps', labelVi: 'Cài các phần cần thiết', labelEn: 'Install required parts', start: 40, end: 82 },
-  { id: 'light', labelVi: 'Bật đèn', labelEn: 'Turn on the lights', start: 82, end: 100 },
+  { id: 'start', labelVi: 'Khởi động SillyTavern', labelEn: 'Start SillyTavern', start: 82, end: 100 },
 ];
 
 const IMPORT_STAGES: readonly StageSpec[] = [
   { id: 'download', labelVi: 'Tải SillyTavern', labelEn: 'Download SillyTavern', start: 0, end: 30 },
   { id: 'deps', labelVi: 'Cài các phần cần thiết', labelEn: 'Install required parts', start: 30, end: 60 },
   { id: 'import', labelVi: 'Đưa dữ liệu vào', labelEn: 'Bring your data in', start: 60, end: 82 },
-  { id: 'light', labelVi: 'Bật đèn', labelEn: 'Turn on the lights', start: 82, end: 100 },
+  { id: 'start', labelVi: 'Khởi động SillyTavern', labelEn: 'Start SillyTavern', start: 82, end: 100 },
 ];
 
 const TIPS: readonly { readonly icon: Glyph; readonly vi: string; readonly en: string }[] = [
@@ -156,7 +156,7 @@ export function Welcome() {
     return () => window.clearInterval(timer);
   }, [step, netError, percent >= 100]);
 
-  // Hold briefly at 100% so the lit lamps and final check mark register cleanly.
+  // Hold briefly at 100% so the picture and the final check mark register cleanly.
   useEffect(() => {
     if (step !== 'installing' || percent < 100) return undefined;
     const timer = window.setTimeout(() => setStep('done'), DONE_HOLD_MS);
@@ -322,7 +322,7 @@ export function Welcome() {
     openTavern();
   };
 
-  // Drive the tavern lamps from the setup phase: dark -> flicker -> lit.
+  // The picture follows the setup: dim until SillyTavern is up.
   const pictureRun: RunState = step === 'done'
     ? 'running'
     : step === 'installing'

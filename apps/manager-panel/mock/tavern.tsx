@@ -85,7 +85,7 @@ export function TavernPage({ version, small }: { version: string; small?: boolea
   </div>;
 }
 
-/** The picture: lamps lit while SillyTavern runs, out when it stops. */
+/** The picture: clear while SillyTavern runs, dim when it does not. */
 export function TavernPicture({ run, version = '1.20.2', tall }: { run: RunState; version?: string; tall?: boolean }) {
   return <span className="tavern" data-run={run} data-tall={tall || undefined} aria-hidden="true"><TavernPage version={version} small /></span>;
 }

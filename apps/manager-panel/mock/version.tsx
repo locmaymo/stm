@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { CircleArrowUp, Moon, RotateCcw } from 'lucide-react';
+import { Moon, RotateCcw } from 'lucide-react';
 import { Button, Hint, Sheet, useTalk } from '../src/app/kit.js';
 import { Badge, Choice, Done, Group, Line, SwitchLine, t } from './ui.js';
 import { useWorld } from './world.js';
@@ -74,7 +74,7 @@ export function VersionSheet({ onClose }: { onClose: () => void }) {
 
     {hasUpdate ? <section className="card set-ver-card" aria-label={`Bản mới ${featured}`}>
       <div className="line">
-        <Badge icon={CircleArrowUp} tint="blue" />
+        <Badge icon="sillytavern" />
         <div className="grow">
           <div className="set-inline-tag">
             <b>{featured}</b>
