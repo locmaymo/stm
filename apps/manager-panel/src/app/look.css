@@ -19,6 +19,7 @@
 .stm .badge[data-of=tailscale], .stm .badge[data-of=stm] { background: none; box-shadow: none; }
 .stm .badge[data-of=sillytavern] { background: #1d1413; box-shadow: none; }
 .stm .badge[data-of=termux] { background: #000; box-shadow: none; }
+.dark .stm .badge[data-of=sillytavern] { background: #1d1413; }
 .dark .stm .badge[data-of=termux] { background: #000; }
 .stm .badge-ok { position: absolute; right: -4px; bottom: -4px; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--success); color: var(--card); box-shadow: 0 0 0 2px var(--card); }
 .stm .logo { display: block; flex: none; object-fit: contain; }
