@@ -3,9 +3,10 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Duplex } from 'node:stream';
 import { logEvent, logLineText, type AccessGatewayState, type Job, type LogPage, type LogSink, type TailscaleAccess } from '../../../packages/contracts/src/index.js';
-import { windowJob, windowLogs, windowPage, type WindowLocale } from './gateway-window.js';
+import { STM_MARK_PATH, windowJob, windowLogs, windowPage, type WindowLocale, type WindowStore } from './gateway-window.js';
 import { GenerationHold, isGenerationRequest } from './generation-hold.js';
 import { DOWN_HEADER, INSTANCE_PATH, NOTIFY_PREFIX, NOTIFY_SCRIPT, NOTIFY_SCRIPT_PATH, NOTIFY_WORKER, NOTIFY_WORKER_PATH, PAGE_INSTANCE_HEADER, STALE_HEADER, withNotifyScript, type GatewayReplies } from './gateway-notify.js';
 import { PROMPTS_SCRIPT, PROMPTS_SCRIPT_ETAG, PROMPTS_SCRIPT_PATH, withPromptsScript } from './gateway-prompts.js';
@@ -149,13 +150,30 @@ const TEXT: Readonly<Record<'en' | 'vi', GatewayText>> = {
  * What the tools window may ask the manager for.
  *
  * Whoever holds the PIN can already read every chat SillyTavern keeps, so
- * starting a backup of that same data, or reading the manager's log, asks
- * nothing of them that the door had not already given.
+ * starting a backup of that same data, reading the manager's log, restarting
+ * SillyTavern, or hiding the floating button asks nothing more dangerous than
+ * what the door already grants. Destructive, config-editing, or credential
+ * actions are never exposed here.
+ *
+ * Every `/__stm/tools/*` route requires BOTH a signed-in gateway session cookie
+ * (`stm_access`) AND the `x-stm-tools: 1` header.
  */
 export interface GatewayTools {
   backup(target: 'local' | 'cloud'): Promise<{ readonly jobId: string } | { readonly unchanged: true } | { readonly error: { readonly status: number; readonly code: string; readonly message: string } }>;
   job(id: string): Job | null;
   logs(after: number): LogPage;
+  /** Restart SillyTavern; the only process action allowed from another device. */
+  restart?(): Promise<{ readonly ok: true } | { readonly error: { readonly status: number; readonly code: string; readonly message: string } }>;
+  /** Persist whether STM's floating button shows over SillyTavern (`extras.button`). */
+  setButton?(enabled: boolean): Promise<boolean>;
+  /** Active cloud backup store mode, or null when only local backups apply. */
+  store?(): Promise<WindowStore>;
+  /** Whether local backups are allowed (false in saver mode). */
+  localBackup?(): boolean;
+  /** Console port on this machine, so the Android app WebView can return to the console. */
+  consolePort?(): number;
+  /** Path to STM's own `brand-mark.png` from the panel assets. */
+  stmMark?(): Promise<string | null>;
 }
 
 export interface AccessGatewayOptions {
@@ -311,6 +329,9 @@ export class AccessGateway {
    */
   private logo: Buffer | null = null;
   private logoCheckedAt = 0;
+  /** STM's own mark (`brand-mark.png`), separate from SillyTavern's `logo`. */
+  private stmMark: Buffer | null = null;
+  private stmMarkCheckedAt = 0;
   private state: Omit<AccessGatewayState, 'sessions' | 'opened'>;
 
   public constructor(options: AccessGatewayOptions = {}) {
@@ -477,7 +498,7 @@ export class AccessGateway {
       return this.getState();
     }
     this.server = server;
-    await this.refreshLogo();
+    await Promise.all([this.refreshLogo(), this.refreshStmMark()]);
     const address = server.address();
     const port = address && typeof address !== 'string' ? address.port : this.port;
     this.state = { status: 'running', host, port, lan, passwordConfigured: this.passwordHash !== null, passcode: this.passcode, error: null };
@@ -578,12 +599,13 @@ export class AccessGateway {
       return;
     }
     if (pathname === LOGO_PATH) { this.sendLogo(response); return; }
+    if (pathname === STM_MARK_PATH) { void this.sendStmMark(response); return; }
     if (pathname === LOGIN_PATH && (request.method ?? 'GET') === 'POST') { void this.handleLogin(request, response, text); return; }
     const session = this.verifySession(cookieValue(request.headers.cookie, ACCESS_COOKIE_NAME));
     if (session) {
       if (pathname === LOGIN_PATH) { redirect(response, '/'); return; }
       this.attachRenewedCookie(request, response, session);
-      if (pathname === WINDOW_PATH) { this.sendWindow(request, response); return; }
+      if (pathname === WINDOW_PATH) { void this.sendWindow(request, response); return; }
       if (pathname.startsWith(TOOLS_PREFIX)) { void this.handleTools(request, response, pathname); return; }
       if (this.replies && (pathname === NOTIFY_SCRIPT_PATH || pathname === NOTIFY_WORKER_PATH || pathname.startsWith(NOTIFY_PREFIX))) { void this.handleNotify(request, response, pathname, this.replies); return; }
       if (this.promptTools() && pathname === PROMPTS_SCRIPT_PATH) { this.sendPromptsScript(request, response); return; }
@@ -1292,7 +1314,42 @@ export class AccessGateway {
     response.end(bytes);
   }
 
-  private sendWindow(request: IncomingMessage, response: ServerResponse): void {
+  private async refreshStmMark(): Promise<void> {
+    this.stmMarkCheckedAt = this.now();
+    const candidates: string[] = [];
+    if (this.tools?.stmMark) {
+      try {
+        const custom = await this.tools.stmMark();
+        if (custom) candidates.push(custom);
+      } catch { /* fall through to bundled panel public asset */ }
+    }
+    candidates.push(fileURLToPath(new URL('../../manager-panel/public/brand-mark.png', import.meta.url)));
+    for (const candidate of candidates) {
+      try {
+        const bytes = await readFile(candidate);
+        if (bytes.byteLength <= MAX_LOGO_BYTES) { this.stmMark = bytes; return; }
+      } catch { /* try next candidate */ }
+    }
+    this.stmMark = null;
+  }
+
+  private async sendStmMark(response: ServerResponse): Promise<void> {
+    if (this.stmMark === null && this.now() - this.stmMarkCheckedAt > LOGO_TTL_MS) await this.refreshStmMark();
+    const bytes = this.stmMark;
+    if (!bytes) { response.writeHead(404, { 'cache-control': 'no-store' }); response.end(); return; }
+    response.writeHead(200, {
+      'content-type': 'image/png',
+      'content-length': bytes.byteLength,
+      'cache-control': 'private, max-age=300',
+      'x-content-type-options': 'nosniff',
+      'content-security-policy': "default-src 'none'",
+    });
+    response.end(bytes);
+  }
+
+  private async sendWindow(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    if (this.stmMark === null && this.now() - this.stmMarkCheckedAt > LOGO_TTL_MS) await this.refreshStmMark();
+    const store: WindowStore = this.tools?.store ? await this.tools.store().catch(() => null) : null;
     const nonce = randomBytes(16).toString('base64');
     response.writeHead(200, {
       'content-type': 'text/html; charset=utf-8',
@@ -1301,10 +1358,25 @@ export class AccessGateway {
       'x-content-type-options': 'nosniff',
       'content-security-policy': `default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; connect-src 'self'; frame-src 'self'; form-action 'self'; ${this.framePolicy}`,
     });
-    response.end(windowPage(localeOf(request), nonce));
+    response.end(windowPage(localeOf(request), nonce, {
+      button: this.button(),
+      promptTools: this.promptTools(),
+      store,
+      hasTools: this.tools !== null,
+      canRestart: typeof this.tools?.restart === 'function',
+      canToggleButton: typeof this.tools?.setButton === 'function',
+      canLocalBackup: this.tools?.localBackup ? this.tools.localBackup() : true,
+      remote: isRemoteRequest(request),
+      consolePort: this.tools?.consolePort ? this.tools.consolePort() : null,
+      hasStmMark: this.stmMark !== null,
+      hasStLogo: this.logo !== null,
+    }));
   }
 
-  /** The window's three requests: start a backup, follow it, read the log. */
+  /**
+   * The window's tool routes. Every call requires a signed-in gateway session
+   * cookie (checked before entering here) AND the `x-stm-tools: 1` header.
+   */
   private async handleTools(request: IncomingMessage, response: ServerResponse, pathname: string): Promise<void> {
     const tools = this.tools;
     if (!tools) { sendJson(response, 404, { error: { code: 'not_found', message: 'No tools here' } }); return; }
@@ -1323,6 +1395,38 @@ export class AccessGateway {
         if ('error' in started) { sendJson(response, started.error.status, { error: { code: started.error.code, message: started.error.message } }); return; }
         this.logger(logEvent('gateway.toolBackup', `[gateway] a backup (${target}) was started from SillyTavern's tools window`, { target }));
         sendJson(response, 202, started);
+        return;
+      }
+      if (pathname === `${TOOLS_PREFIX}restart` && method === 'POST') {
+        if (!tools.restart) { sendJson(response, 404, { error: { code: 'not_found', message: 'Restart is not available' } }); return; }
+        const result = await tools.restart();
+        if ('error' in result) { sendJson(response, result.error.status, { error: { code: result.error.code, message: result.error.message } }); return; }
+        this.logger(logEvent('gateway.toolRestart', "[gateway] SillyTavern was restarted from SillyTavern's tools window", {}));
+        sendJson(response, 200, result);
+        return;
+      }
+      if (pathname === `${TOOLS_PREFIX}button` && method === 'GET') {
+        sendJson(response, 200, { button: this.button() });
+        return;
+      }
+      if (pathname === `${TOOLS_PREFIX}button` && method === 'PUT') {
+        if (!tools.setButton) { sendJson(response, 404, { error: { code: 'not_found', message: 'Button preference cannot be changed here' } }); return; }
+        let enabled: boolean;
+        try {
+          const parsed: unknown = JSON.parse(await readBody(request, MAX_LOGIN_BODY_BYTES) || '{}');
+          if (typeof parsed !== 'object' || parsed === null || typeof (parsed as Record<string, unknown>).button !== 'boolean') {
+            sendJson(response, 400, { error: { code: 'invalid_input', message: 'button must be true or false' } });
+            return;
+          }
+          enabled = (parsed as { button: boolean }).button;
+        } catch { sendJson(response, 400, { error: { code: 'invalid_input', message: 'A JSON body is required' } }); return; }
+        const next = await tools.setButton(enabled);
+        sendJson(response, 200, { button: next });
+        return;
+      }
+      if (pathname === `${TOOLS_PREFIX}store` && method === 'GET') {
+        const store: WindowStore = tools.store ? await tools.store() : null;
+        sendJson(response, 200, { store, localBackup: tools.localBackup ? tools.localBackup() : true });
         return;
       }
       if (pathname === `${TOOLS_PREFIX}job` && method === 'GET') {
@@ -1378,6 +1482,17 @@ function requestPath(request: IncomingMessage): string {
 
 function localeOf(request: IncomingMessage): 'en' | 'vi' {
   return (request.headers['accept-language'] ?? '').toString().toLowerCase().includes('vi') ? 'vi' : 'en';
+}
+
+/** Whether the request arrived via a non-loopback host (LAN, Tailscale, or tunnel). */
+function isRemoteRequest(request: IncomingMessage): boolean {
+  const forwarded = request.headers['x-forwarded-host'];
+  const raw = (Array.isArray(forwarded) ? forwarded[0] : forwarded) ?? request.headers.host ?? '';
+  const first = raw.split(',')[0]?.trim() ?? '';
+  if (!first) return false;
+  const host = first.startsWith('[') ? first.slice(1, first.indexOf(']')) : (first.split(':')[0] ?? '');
+  const lower = host.toLowerCase();
+  return lower !== '127.0.0.1' && lower !== 'localhost' && lower !== '::1';
 }
 
 /**

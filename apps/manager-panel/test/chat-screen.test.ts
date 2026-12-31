@@ -50,13 +50,13 @@ test('canEmbedInFrame allows local http only and rejects https mixed content, re
   assert.equal(canEmbedInFrame({ hostname: '127.0.0.1', protocol: 'http:' }, true), false);
 });
 
-test('bestOpenUrl prefers tunnel, then ready tailscale, then lan, then local loopback on this machine', () => {
+test('bestOpenUrl appends /__stm/window and prefers tunnel, tailscale, lan, then local gateway', () => {
   const localOnly = makeStatus();
-  assert.equal(bestOpenUrl(localOnly, { hostname: '127.0.0.1' }), 'http://127.0.0.1:8002');
+  assert.equal(bestOpenUrl(localOnly, { hostname: '127.0.0.1' }), 'http://127.0.0.1:8001/__stm/window');
   assert.equal(bestOpenUrl(localOnly, { hostname: 'stm.hosted.example' }), null);
 
   const withLan = makeStatus({ security: { ...localOnly.security, lan: true } });
-  assert.equal(bestOpenUrl(withLan, { hostname: '192.168.1.50' }), 'http://192.168.1.20:8001');
+  assert.equal(bestOpenUrl(withLan, { hostname: '192.168.1.50' }), 'http://192.168.1.20:8001/__stm/window');
 
   const withTailscale = makeStatus({
     security: {
@@ -65,18 +65,18 @@ test('bestOpenUrl prefers tunnel, then ready tailscale, then lan, then local loo
       tailscale: { status: 'ready', enabled: true, url: 'http://phone-ts:8001' },
     },
   });
-  assert.equal(bestOpenUrl(withTailscale, { hostname: '192.168.1.50' }), 'http://phone-ts:8001');
+  assert.equal(bestOpenUrl(withTailscale, { hostname: '192.168.1.50' }), 'http://phone-ts:8001/__stm/window');
 
   const withTunnel = makeStatus({
     security: withTailscale.security,
     tunnel: { mode: 'quick', status: 'running', url: 'https://demo.example', startedAt: null, error: null },
   });
-  assert.equal(bestOpenUrl(withTunnel, { hostname: 'stm.hosted.example' }), 'https://demo.example');
+  assert.equal(bestOpenUrl(withTunnel, { hostname: 'stm.hosted.example' }), 'https://demo.example/__stm/window');
 });
 
-test('gatewayEmbedUrl formats ipv4, localhost, and ipv6 hosts', () => {
-  assert.equal(gatewayEmbedUrl('127.0.0.1', 8001), 'http://127.0.0.1:8001/');
-  assert.equal(gatewayEmbedUrl('::1', 8001), 'http://[::1]:8001/');
+test('gatewayEmbedUrl targets /__stm/window for ipv4, localhost, and ipv6 hosts', () => {
+  assert.equal(gatewayEmbedUrl('127.0.0.1', 8001), 'http://127.0.0.1:8001/__stm/window');
+  assert.equal(gatewayEmbedUrl('::1', 8001), 'http://[::1]:8001/__stm/window');
 });
 
 test('openSillyTavern uses embed-session and openInApp inside the Android app, and navigates to chat elsewhere', async () => {
@@ -101,7 +101,7 @@ test('openSillyTavern uses embed-session and openInApp inside the Android app, a
     openApp: (url) => { openedInApp.push(url); return true; },
   });
   assert.deepEqual(calls, ['POST /api/v1/access/embed-session']);
-  assert.deepEqual(openedInApp, ['http://127.0.0.1:8001/']);
+  assert.deepEqual(openedInApp, ['http://127.0.0.1:8001/__stm/window']);
   assert.deepEqual(appPlaces, []);
   assert.deepEqual(appSaid, []);
 

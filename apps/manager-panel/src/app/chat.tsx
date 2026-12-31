@@ -1,24 +1,20 @@
 /**
- * SillyTavern over the whole window, with one draggable 52px STM button that
- * returns to the console.
+ * SillyTavern over the whole window, hosted via the gateway's `/__stm/window`
+ * page which owns the floating STM button and control deck.
  */
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { hasAppChannel, openInApp } from '../app-bridge.js';
-import { handleOffset, readHandle, saveHandle, snapHandle, type HandlePlacement } from '../embed-handle.js';
+import { isWindowLeaveEvent } from '../embed-handle.js';
 import { framed } from '../oauth.js';
-import { browserStorage } from '../preferences.js';
 import { bestOpenUrl, canEmbedInFrame, gatewayEmbedUrl } from './chat-open.js';
 import { Button, Mark } from './kit.js';
 import { Refusal, useManager } from './manager.js';
 
 export { bestOpenUrl, canEmbedInFrame, gatewayEmbedUrl, openSillyTavern, type OpenSillyTavernOptions } from './chat-open.js';
 
-const HANDLE_SIZE = 52;
-const TAP_SLOP = 6;
-
 type EmbedPhase = 'idle' | 'preparing' | 'ready' | 'failed';
 
-/** SillyTavern over the whole window, with the one button that comes back. */
+/** SillyTavern over the whole window; `/__stm/window` sends `{ stm: "leave" }` to return. */
 export function ChatScreen({ onLeave, active = true }: { onLeave: () => void; active?: boolean }) {
   const { t, fail, status, call, stepText } = useManager();
   const [embedPhase, setEmbedPhase] = useState<EmbedPhase>('idle');
@@ -26,9 +22,9 @@ export function ChatScreen({ onLeave, active = true }: { onLeave: () => void; ac
   const [startError, setStartError] = useState<string | null>(null);
   /** A start was asked for from here and the manager has not shown it yet. */
   const [asked, setAsked] = useState(true);
-  const [dragging, setDragging] = useState(false);
   const autoStartTried = useRef(false);
   const preparedRun = useRef<string | null>(null);
+  const frameRef = useRef<HTMLIFrameElement | null>(null);
   const onLeaveRef = useRef(onLeave);
   onLeaveRef.current = onLeave;
 
@@ -40,6 +36,17 @@ export function ChatScreen({ onLeave, active = true }: { onLeave: () => void; ac
   const inApp = hasAppChannel();
   const allowFrame = inApp || canEmbedInFrame(window.location, framed());
   const runKey = running ? `${process.startedAt ?? 'up'}:${status?.security.port ?? 0}` : null;
+
+  // Listen for "Back to STM" messages posted by our own `/__stm/window` iframe.
+  useEffect(() => {
+    const onMessage = (event: MessageEvent): void => {
+      if (isWindowLeaveEvent(event, frameRef.current?.contentWindow)) {
+        onLeaveRef.current();
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
 
   // Drop the frame whenever SillyTavern stops so returning later never shows a dead page.
   useEffect(() => {
@@ -115,12 +122,12 @@ export function ChatScreen({ onLeave, active = true }: { onLeave: () => void; ac
       style={{ position: 'fixed', inset: 0, zIndex: 15, display: active ? 'flex' : 'none', flexDirection: 'column', background: 'var(--background)' }}
     >
       <iframe
+        ref={frameRef}
         src={embedUrl}
         title="SillyTavern"
         allow="clipboard-write; fullscreen; microphone"
-        style={{ flex: 1, width: '100%', minHeight: 0, border: 0, pointerEvents: dragging ? 'none' : undefined }}
+        style={{ flex: 1, width: '100%', minHeight: 0, border: 0 }}
       />
-      {active ? <ChatReturnHandle label={t('homeview.backToStm')} onLeave={onLeave} onDragging={setDragging} /> : null}
     </div>;
   }
 
@@ -214,99 +221,4 @@ export function ChatScreen({ onLeave, active = true }: { onLeave: () => void; ac
       <Button full onClick={onLeave} style={{ marginTop: 8 }}>{t('homeview.backToStm')}</Button>
     </div>
   </div>;
-}
-
-/**
- * Draggable 52px circular STM mark button over SillyTavern.
- * Dragging snaps it to the nearer horizontal edge and remembers the spot;
- * tapping returns to STM.
- */
-function ChatReturnHandle({ label, onLeave, onDragging }: { label: string; onLeave: () => void; onDragging: (dragging: boolean) => void }) {
-  const [placement, setPlacement] = useState<HandlePlacement>(() => readHandle(browserStorage()));
-  const [point, setPoint] = useState<{ x: number; y: number } | null>(null);
-  const press = useRef<{ x: number; y: number; moved: boolean } | null>(null);
-  const [viewport, setViewport] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
-
-  useEffect(() => {
-    const onResize = () => setViewport({ width: window.innerWidth, height: window.innerHeight });
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
-
-  const down = (event: ReactPointerEvent<HTMLButtonElement>) => {
-    event.currentTarget.setPointerCapture(event.pointerId);
-    press.current = { x: event.clientX, y: event.clientY, moved: false };
-  };
-
-  const move = (event: ReactPointerEvent<HTMLButtonElement>) => {
-    const current = press.current;
-    if (!current) return;
-    if (!current.moved && Math.hypot(event.clientX - current.x, event.clientY - current.y) < TAP_SLOP) return;
-    if (!current.moved) {
-      current.moved = true;
-      onDragging(true);
-    }
-    const half = HANDLE_SIZE / 2;
-    setPoint({
-      x: Math.min(window.innerWidth - half, Math.max(half, event.clientX)),
-      y: Math.min(window.innerHeight - half, Math.max(half, event.clientY)),
-    });
-  };
-
-  const up = (event: ReactPointerEvent<HTMLButtonElement>) => {
-    const current = press.current;
-    press.current = null;
-    if (!current) return;
-    if (!current.moved) {
-      onLeave();
-      return;
-    }
-    const next = snapHandle(event.clientX, event.clientY, window.innerWidth, window.innerHeight);
-    setPlacement(next);
-    saveHandle(next, browserStorage());
-    setPoint(null);
-    onDragging(false);
-  };
-
-  const cancel = () => {
-    press.current = null;
-    setPoint(null);
-    onDragging(false);
-  };
-
-  const offset = point
-    ? { left: point.x - HANDLE_SIZE / 2, top: point.y - HANDLE_SIZE / 2 }
-    : handleOffset(placement, viewport.width, viewport.height, HANDLE_SIZE);
-
-  return <button
-    type="button"
-    aria-label={label}
-    onPointerDown={down}
-    onPointerMove={move}
-    onPointerUp={up}
-    onPointerCancel={cancel}
-    onKeyDown={(event) => {
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault();
-        onLeave();
-      }
-    }}
-    style={{
-      position: 'fixed',
-      left: offset.left,
-      top: offset.top,
-      zIndex: 16,
-      width: HANDLE_SIZE,
-      height: HANDLE_SIZE,
-      borderRadius: '50%',
-      display: 'grid',
-      placeItems: 'center',
-      boxShadow: '0 6px 18px rgb(0 0 0 / .5)',
-      touchAction: 'none',
-      cursor: point ? 'grabbing' : 'grab',
-      transition: point ? 'none' : 'left 0.24s cubic-bezier(0.22, 1, 0.36, 1), top 0.24s cubic-bezier(0.22, 1, 0.36, 1)',
-    }}
-  >
-    <img src="/brand-mark.png" alt="" width={HANDLE_SIZE} height={HANDLE_SIZE} draggable={false} style={{ pointerEvents: 'none', borderRadius: '50%' }} />
-  </button>;
 }

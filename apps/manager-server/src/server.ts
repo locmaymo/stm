@@ -547,6 +547,24 @@ export async function startManagerServer(options: ManagerServerOptions = {}): Pr
       },
       job: (id) => jobs.get(id),
       logs: (after) => jobs.logs(after, null),
+      restart: async () => {
+        const state = await supervisor.restart('restart');
+        if (state.status === 'error') {
+          return { error: { status: 500, code: state.errorCode ?? 'restart_failed', message: state.error ?? 'SillyTavern could not be restarted' } };
+        }
+        return { ok: true };
+      },
+      setButton: async (enabled) => {
+        extras.now = await store.setExtras({ button: enabled });
+        return extras.now.button;
+      },
+      store: async () => {
+        const cfg = await r2.getConfig().catch(() => null);
+        return cfg && cfg.enabled && cfg.configured ? cfg.mode : null;
+      },
+      localBackup: () => !backups.saving,
+      consolePort: () => boundPort,
+      stmMark: async () => join(staticRoot, 'brand-mark.png'),
     },
     // Which run of SillyTavern a page came from, so one left open across a
     // restore cannot save its old settings over the new files.

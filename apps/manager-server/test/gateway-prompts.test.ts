@@ -303,3 +303,146 @@ test('turned off, the helper is gone from the next page and back when turned on'
   on = true;
   assert.ok((await (await fetch(`${base}/`, { headers: opening(cookie) })).text()).includes(PROMPTS_SCRIPT_PATH));
 });
+
+test('window.stmPrompts exposes list, translate, parallel read, diff preview, and apply without auto-saving', async () => {
+  const promptData = [
+    { identifier: 'main', name: 'Main Prompt', content: 'Write next reply for {{char}}.', marker: false, enabled: true },
+    { identifier: 'style', name: '文风', content: '注重感官细节。\n不要重复句式。', marker: false, enabled: true },
+    { identifier: 'off1', name: 'Disabled One', content: 'Keep short.', marker: false, enabled: false },
+  ];
+  let editOpened = 0;
+  let saveClicked = 0;
+  let inputEvents = 0;
+  const area = {
+    value: '',
+    disabled: false,
+    dispatchEvent: (event: { type: string }) => { if (event.type === 'input') inputEvents += 1; return true; },
+  };
+  const saveBtn = {
+    dataset: { pmPrompt: '' },
+    click: () => { saveClicked += 1; },
+  };
+  const popup = {
+    classList: { contains: (cls: string) => cls === 'openDrawer' && saveBtn.dataset.pmPrompt !== '' },
+  };
+  const makeRow = (id: string, enabled: boolean) => ({
+    dataset: { pmIdentifier: id },
+    classList: { contains: (cls: string) => cls === 'completion_prompt_manager_prompt_disabled' && !enabled },
+    querySelector: (sel: string) => sel === '.prompt-manager-edit-action'
+      ? {
+        click: () => {
+          editOpened += 1;
+          const found = promptData.find((p) => p.identifier === id);
+          area.value = found?.content ?? '';
+          saveBtn.dataset.pmPrompt = id;
+        },
+      }
+      : null,
+  });
+  const listEl = {
+    querySelectorAll: () => promptData.map((p) => makeRow(p.identifier, p.enabled)),
+  };
+  const byId: Record<string, unknown> = {
+    completion_prompt_manager_list: listEl,
+    completion_prompt_manager_popup: popup,
+    completion_prompt_manager_popup_entry_form_prompt: area,
+    completion_prompt_manager_popup_entry_form_save: saveBtn,
+  };
+  const node = (): Record<string, unknown> => ({ appendChild: () => undefined, style: {}, classList: { toggle: () => undefined } });
+  const fetched: Array<{ url: string; body: { text: string; lang: string } }> = [];
+  const page: Record<string, unknown> = {
+    document: {
+      createElement: node,
+      documentElement: { ...node(), lang: 'vi' },
+      head: node(),
+      getElementById: (id: string) => byId[id] ?? null,
+      addEventListener: () => undefined,
+    },
+    navigator: { language: 'vi' },
+    localStorage: { getItem: () => null, setItem: () => undefined },
+    MutationObserver: class { observe(): void { /* stub */ } disconnect(): void { /* stub */ } },
+    AbortController,
+    Event,
+    setTimeout: () => 1,
+    clearTimeout: () => undefined,
+    console,
+    fetch: async (url: string, init?: { body?: string }) => {
+      const body = JSON.parse(init?.body ?? '{}') as { text: string; lang: string };
+      fetched.push({ url, body });
+      const out = body.text.split('\n').map((line) => `[${body.lang}] ${line}`).join('\n');
+      return { ok: true, status: 200, text: async () => out };
+    },
+  };
+  page.window = page;
+  runInNewContext(PROMPTS_SCRIPT, page);
+
+  interface StmPromptsApi {
+    ready(): boolean;
+    lang(): string;
+    langs(): Array<{ code: string; name: string }>;
+    open(): Promise<void>;
+    list(opts?: { query?: string; filter?: string }): Array<{ id: string; name: string; nameTr: string; translated: boolean; on: boolean }>;
+    read(id: string): { id: string; content: string; contentTr: string; translated: boolean; pairs: Array<{ original: string; translated: string }> } | null;
+    translate(what: string, opts?: { id?: string }): { stop(): void; done: Promise<{ error?: string; left: number; total: number }> };
+    previewEdit(id: string, opts: { base: string; shown: string; edited: string; targetLang?: string }): { stop(): void; done: Promise<{ ok: boolean; text?: string; steps?: unknown[]; unchanged?: boolean; stale?: boolean }> };
+    applyEdit(id: string, opts: { base?: string; text: string }): { ok: boolean; previous?: string; stale?: boolean; unavailable?: boolean };
+    restoreEdit(id: string, text: string): { ok: boolean };
+  }
+  const api = page.stmPrompts as StmPromptsApi;
+  assert.ok(api, 'window.stmPrompts is exposed');
+  assert.equal(api.ready(), false, 'not ready before SillyTavern loads');
+
+  // Now SillyTavern comes up.
+  page.SillyTavern = {
+    getContext: () => ({
+      chatCompletionSettings: { prompts: promptData },
+      getRequestHeaders: () => ({ 'content-type': 'application/json' }),
+    }),
+  };
+  assert.equal(api.ready(), true);
+  assert.equal(api.lang(), 'vi');
+  assert.ok(api.langs().some((l) => l.code === 'vi'));
+
+  // Listing uses built-in translations and never sends anything to Google Translate.
+  const listed = api.list();
+  assert.equal(listed.length, 3);
+  assert.equal(listed[0]?.nameTr, 'Prompt chính');
+  assert.equal(listed[1]?.translated, false);
+  assert.equal(fetched.length, 0, 'listing never triggers translation');
+  assert.equal(api.list({ filter: 'off' }).length, 1);
+
+  // Translating one prompt sends only on explicit press and populates read().
+  const tr = await api.translate('one', { id: 'style' }).done;
+  assert.equal(tr.error, undefined);
+  assert.ok(fetched.length > 0 && fetched.every((item) => item.url === '/api/translate/google'));
+  const read = api.read('style');
+  assert.ok(read && read.translated);
+  assert.equal(read.pairs.length, 2);
+  assert.ok(read.contentTr.includes('[vi] 注重感官细节。'));
+  assert.equal(api.list({ query: 'cam giac' }).length, 0);
+  assert.equal(api.list({ query: '注重感官' }).length, 1);
+
+  // Preview translates ONLY the edited line back; untouched lines stay byte-for-byte original.
+  const callsBeforeEdit = fetched.length;
+  const edited = `${read.pairs[0]!.translated}\nTránh lặp lại kiểu câu.`;
+  const preview = await api.previewEdit('style', { base: read.content, shown: read.contentTr, edited, targetLang: 'zh-CN' }).done;
+  assert.equal(preview.ok, true);
+  assert.equal(fetched.length, callsBeforeEdit + 1);
+  assert.equal(fetched.at(-1)?.body.text, 'Tránh lặp lại kiểu câu.');
+  assert.equal(preview.text, '注重感官细节。\n[zh-CN] Tránh lặp lại kiểu câu.');
+  assert.equal(promptData[1]!.content, '注重感官细节。\n不要重复句式。', 'preview never mutates preset');
+
+  // Apply opens SillyTavern's edit form, writes into the box, dispatches input, and NEVER auto-saves.
+  const applied = api.applyEdit('style', { base: read.content, text: preview.text! });
+  assert.equal(applied.ok, true);
+  assert.equal(editOpened, 1);
+  assert.equal(area.value, preview.text);
+  assert.equal(inputEvents, 1);
+  assert.equal(saveClicked, 0, 'never clicks SillyTavern Save automatically');
+  assert.equal(promptData[1]!.content, '注重感官细节。\n不要重复句式。', 'never mutates preset directly');
+
+  // Undo restores previous value; stale base is refused.
+  assert.equal(api.applyEdit('style', { base: 'something else', text: 'x' }).stale, true);
+  assert.equal(api.restoreEdit('style', applied.previous!).ok, true);
+  assert.equal(area.value, read.content);
+});
