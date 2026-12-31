@@ -87,7 +87,7 @@ export function Home() {
         <Group>
           <Line icon={MonitorSmartphone} title="Dùng trên máy khác" {...(ways ? { value: ways } : {})} onPress={() => go('home', 'connect')} />
           <Line icon="sillytavern" title="Phiên bản" value={version} onPress={() => setSheet('version')} />
-          {extras.stats ? <Line icon={ChartColumn} title="Hôm nay" value="24 lượt trả lời" onPress={() => go('extras', 'stats')} /> : null}
+          {extras.stats ? <Line icon={ChartColumn} title="Hôm nay" value="24 lượt" onPress={() => go('extras', 'stats')} /> : null}
         </Group>
       </div>
     </div>
