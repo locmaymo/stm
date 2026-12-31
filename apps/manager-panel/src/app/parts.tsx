@@ -71,7 +71,7 @@ export const CrumbContext = createContext<Crumb | null>(null);
 export function Page({ title, lead, end, children }: { title: string; lead?: ReactNode; end?: ReactNode; children: ReactNode }) {
   const t = useWords();
   const crumb = useContext(CrumbContext);
-  return <div className="page" key={title}>
+  return <div className="page">
     <div className="line crumbs-line">
       {crumb ? <nav className="crumbs" aria-label={t('shell.where')}>
         <button type="button" className="crumb" onClick={crumb.back}><Icon name="back" size={20} />{crumb.label}</button>
