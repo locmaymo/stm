@@ -78,6 +78,10 @@ final class SillyTavernHost {
         return view != null && view == web;
     }
 
+    static WebView view() {
+        return web;
+    }
+
     /** Whether a page is loaded or loading, as opposed to nothing yet. */
     static boolean hasPage() {
         return web != null && url != null;

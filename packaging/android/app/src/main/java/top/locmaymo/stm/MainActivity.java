@@ -456,6 +456,18 @@ public class MainActivity extends Activity implements SillyTavernHost.Host {
     @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
+        // Whatever is open over the page closes first, the way Back works everywhere else.
+        WebView shown = showingSillyTavern ? SillyTavernHost.view() : web;
+        if (shown == null) {
+            goBack();
+            return;
+        }
+        shown.evaluateJavascript("!!(window.stmBack&&window.stmBack())", closed -> {
+            if (!"true".equals(closed)) goBack();
+        });
+    }
+
+    private void goBack() {
         if (showingSillyTavern) {
             closeSillyTavern();
             return;

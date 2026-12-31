@@ -400,6 +400,7 @@ function setTab(id){curTab=id;Array.prototype.forEach.call(tabsBar.children,func
 tabsBar.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('[data-tab]');if(b)setTab(b.getAttribute('data-tab'))});
 scrim.addEventListener('click',function(){setDeck(false)});
 addEventListener('keydown',function(e){if(e.key==='Escape'&&deckOpen)setDeck(false)});
+window.stmBack=function(){if(!deckOpen)return false;setDeck(false);return true};
 
 /* ---- quick actions ------------------------------------------------------ */
 var working=false;

@@ -163,6 +163,16 @@ export function Page({ title, back, end, children, t }: { t: Translate; title: s
 }
 
 /** The panel that rises from the bottom of a phone and sits in the middle of a desktop. */
+/** The sheets that are open, the one on top last. */
+const openSheets: { readonly close: () => void }[] = [];
+
+/** Close the sheet on top. The Android app asks this before its Back button leaves the page. */
+export function closeTopSheet(): boolean {
+  const top = openSheets.at(-1);
+  top?.close();
+  return top !== undefined;
+}
+
 export function Sheet({ t, title, onClose, wide, children }: { t: Translate; title: string; onClose: () => void; wide?: boolean; children: ReactNode }) {
   const box = useRef<HTMLDivElement | null>(null);
   const close = useRef(onClose);
@@ -172,8 +182,11 @@ export function Sheet({ t, title, onClose, wide, children }: { t: Translate; tit
     const overflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     box.current?.focus();
+    const mine = { close: () => close.current() };
+    openSheets.push(mine);
     const key = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') { close.current(); return; }
+      if (openSheets.at(-1) !== mine) return;
+      if (event.key === 'Escape') { event.stopImmediatePropagation(); mine.close(); return; }
       if (event.key !== 'Tab' || !box.current) return;
       const inside = [...box.current.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea, a[href]')];
       const first = inside[0];
@@ -183,7 +196,7 @@ export function Sheet({ t, title, onClose, wide, children }: { t: Translate; tit
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
     };
     document.addEventListener('keydown', key);
-    return () => { document.removeEventListener('keydown', key); document.body.style.overflow = overflow; before?.focus(); };
+    return () => { openSheets.splice(openSheets.indexOf(mine), 1); document.removeEventListener('keydown', key); document.body.style.overflow = overflow; before?.focus(); };
   }, []);
   return <div className="overlay" onPointerDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
     <div ref={box} tabIndex={-1} className={`sheet${wide ? ' sheet-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
