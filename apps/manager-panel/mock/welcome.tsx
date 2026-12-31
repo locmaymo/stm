@@ -338,7 +338,7 @@ export function Welcome() {
   const activeStage = stages.find((item) => percent < item.end) ?? lightStage;
   const activeTip = TIPS[tipIndex % TIPS.length] ?? TIPS[0];
   const TipIcon = activeTip ? activeTip.icon : Cloud;
-  const compactVisual = step === 'sources' || step === 'source';
+  const compactVisual = step !== 'greet';
 
   return <div className="w-shell" data-compact={compactVisual || undefined}>
     <div className="w-visual">

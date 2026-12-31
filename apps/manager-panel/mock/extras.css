@@ -717,3 +717,17 @@
     transition: none;
   }
 }
+
+/* On its own page the log takes the height that is left. */
+.stm .log-page .log-box { max-height: max(300px, calc(100dvh - 480px)); }
+@media (min-width: 860px) {
+  .stm .log-advice { flex-direction: row; align-items: center; }
+  .stm .log-advice > .line { flex: 1; }
+  /* An odd one at the end lies down across both columns. */
+  .stm .extra-card:last-child:nth-child(odd) { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: 1fr auto auto 1fr; column-gap: 24px; }
+  .stm .extra-card:last-child:nth-child(odd) > .extra-art { grid-row: 1 / -1; }
+  .stm .extra-card:last-child:nth-child(odd) > .extra-head { grid-row: 1; align-self: end; }
+}
+@media (max-width: 859px) {
+  .stm .log-page .log-box { max-height: 70dvh; }
+}

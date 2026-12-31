@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
-import { ArrowLeft, Cloud, Languages, LifeBuoy, LogOut, Maximize2, Palette, RefreshCw, ScrollText, Search, Zap } from 'lucide-react';
+import { ArrowLeft, Cloud, Languages, LifeBuoy, LogOut, Maximize2, Palette, Pencil, RefreshCw, ScrollText, Search, Zap } from 'lucide-react';
 import { Bar, Button, Field, Icon, Mark, useTalk } from '../src/app/kit.js';
 import seraphina from './assets/seraphina.webp';
 import tavern from './assets/tavern.webp';
@@ -70,6 +70,27 @@ const PROMPTS = [
   { id: 'p4', name: 'Post-History Instructions', vi: 'Chỉ dẫn sau lịch sử chat', text: 'Keep replies under 300 words.', textVi: 'Giữ câu trả lời dưới 300 từ.', on: false },
 ];
 
+/** A prompt read in one's own language, and changed in it too. */
+function PromptBody({ text, textVi, done }: { text: string; textVi: string; done: boolean }) {
+  const { say } = useTalk();
+  const [words, setWords] = useState(textVi);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const save = (): void => {
+    if (draft === null) return;
+    setSaving(true);
+    window.setTimeout(() => { setWords(draft); setDraft(null); setSaving(false); say('Đã dịch câu bạn sửa và lưu vào preset', { undo: () => setWords(words) }); }, 900);
+  };
+  if (!done) return <div className="prompt-body"><p className="well mu">{text}</p></div>;
+  return <div className="prompt-body">
+    {draft === null ? <p className="well" style={{ fontSize: 15 }}>{words}</p> : <textarea className="prompt-edit" aria-label="Sửa bằng tiếng Việt" rows={4} value={draft} onChange={(event) => setDraft(event.target.value)} />}
+    <p className="well mu">{text}</p>
+    {draft === null ? <Button size="small" onClick={() => setDraft(words)}><Pencil size={16} aria-hidden="true" />Sửa bằng tiếng Việt</Button> : <div className="line">
+      <Button size="small" grow onClick={() => setDraft(null)}>Bỏ</Button><Button size="small" tone="go" grow disabled={saving || draft === words} onClick={save}>{saving ? 'Đang dịch lại...' : 'Lưu vào preset'}</Button>
+    </div>}
+  </div>;
+}
+
 /** The prompt translator (already in STM): search a preset, read and translate it. */
 function PromptsTab() {
   const [find, setFind] = useState('');
@@ -82,10 +103,10 @@ function PromptsTab() {
     {state === 'busy' ? <Bar percent={null} /> : null}
     <div className="card rows">{shown.map((prompt) => <div key={prompt.id}>
       <Line title={state === 'done' ? prompt.vi : prompt.name} note={state === 'done' ? prompt.name : prompt.on ? 'Đang bật' : 'Đang tắt'} onPress={() => setOpen((now) => now === prompt.id ? null : prompt.id)} />
-      {open === prompt.id ? <div style={{ padding: '0 16px 16px', display: 'grid', gap: 8 }}>{state === 'done' ? <p className="well" style={{ fontSize: 15 }}>{prompt.textVi}</p> : null}<p className="well mu">{prompt.text}</p></div> : null}
+      {open === prompt.id ? <PromptBody text={prompt.text} textVi={prompt.textVi} done={state === 'done'} /> : null}
     </div>)}</div>
     {shown.length === 0 ? <p className="center mu">Không thấy prompt nào</p> : null}
-    <p className="sm mu">Bản dịch chỉ để đọc. Preset của bạn không bị đổi.</p>
+    <p className="sm mu">Preset chỉ đổi khi bạn sửa và bấm lưu.</p>
   </>;
 }
 

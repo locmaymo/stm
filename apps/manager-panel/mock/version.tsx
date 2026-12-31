@@ -81,7 +81,7 @@ export function VersionSheet({ onClose }: { onClose: () => void }) {
             <b>{featured}</b>
             <span className="tag tag-go">{channel === 'testing' ? 'Thử nghiệm' : 'Bản mới'}</span>
           </div>
-          <span className="sm mu">Vẫn chat được trong lúc tải</span>
+          <div className="sm mu">Vẫn chat được trong lúc tải</div>
         </div>
       </div>
       <ul className="set-bullets">

@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Copy, Download, ExternalLink, Radio, ScrollText } from 'lucide-react';
+import { AlertCircle, Copy, Download } from 'lucide-react';
 import { Button, copyText, Field, Notice, Page, useTalk } from '../src/app/kit.js';
 import './extras.css';
-import { Choice, Group, Line, SwitchLine, t } from './ui.js';
+import { Badge, Choice, t } from './ui.js';
 import { useWorld } from './world.js';
 
 type LogSource = 'sillytavern' | 'stm';
@@ -203,7 +203,6 @@ function LogListBody({ stream, compact }: { stream: LogStream; compact: boolean 
       <Choice label="Chọn nguồn" value={stream.source} options={SOURCE_OPTIONS} onPick={stream.setSource} />
     </div>
 
-    {compact ? (
       <div className="log-bar">
         <span className="log-live">
           <span className="log-live-dot" data-on={stream.follow || undefined} aria-hidden="true" />
@@ -216,9 +215,9 @@ function LogListBody({ stream, compact }: { stream: LogStream; compact: boolean 
           <Button size="small" disabled={stream.filtered.length === 0} onClick={stream.copyAll}>
             <Copy size={18} aria-hidden="true" />Chép
           </Button>
+          {compact ? null : <Button size="small" onClick={stream.downloadAll}><Download size={18} aria-hidden="true" />Tải về</Button>}
         </span>
       </div>
-    ) : null}
 
     <div
       ref={boxRef}
@@ -255,59 +254,10 @@ export function Logs() {
     title="Nhật ký"
     back={() => (place.tab === 'home' ? go('home') : go('settings'))}
   >
-    {stream.advice ? (
-      <Notice tone="bad" title={stream.advice.title} note={stream.advice.note}>
-        <div style={{ marginTop: 10 }}>
-          <Button size="small" onClick={openTavern}><ExternalLink size={18} aria-hidden="true" />Mở SillyTavern</Button>
-        </div>
-      </Notice>
-    ) : null}
-
-    <div className="cols">
-      <div className="col">
-        <LogListBody stream={stream} compact={false} />
-      </div>
-
-      <div className="col">
-        <Group title="Điều khiển">
-          <SwitchLine
-            icon={Radio}
-            tint={stream.follow ? 'green' : 'grey'}
-            title="Theo dõi"
-            note={stream.follow ? 'Tự thêm dòng mới mỗi 3 giây' : 'Đang giữ nguyên danh sách'}
-            on={stream.follow}
-            onChange={stream.setFollow}
-          />
-          <Line
-            icon={Copy}
-            title="Chép tất cả"
-            note={`${stream.filtered.length} dòng đang hiển thị`}
-            onPress={stream.copyAll}
-          />
-          <Line
-            icon={Download}
-            title="Tải về"
-            note="Lưu nhật ký thành tệp văn bản"
-            onPress={stream.downloadAll}
-          />
-        </Group>
-
-        <Group title="Tóm tắt">
-          <Line
-            icon={ScrollText}
-            title="Đang hiển thị"
-            value={`${stream.filtered.length} / ${stream.entries.length} dòng`}
-          />
-          <Line
-            icon={AlertCircle}
-            tint={stream.errorCount > 0 ? 'red' : 'green'}
-            title="Lỗi đã ghi nhận"
-            note={stream.errorCount > 0 ? 'Bấm để chỉ xem các dòng lỗi' : 'Chưa thấy lỗi nào'}
-            value={`${stream.errorCount} lỗi`}
-            {...(stream.errorCount > 0 ? { onPress: () => stream.setLevel(stream.level === 'error' ? 'all' : 'error') } : {})}
-          />
-        </Group>
-      </div>
-    </div>
+    {stream.advice ? <section className="card card-pad log-advice">
+      <div className="line"><Badge icon={AlertCircle} tint="red" /><div className="grow"><b>{stream.advice.title}</b><br /><span className="sm mu">{stream.advice.note}</span></div></div>
+      <Button onClick={openTavern}>Mở SillyTavern</Button>
+    </section> : null}
+    <div className="log-page"><LogListBody stream={stream} compact={false} /></div>
   </Page>;
 }

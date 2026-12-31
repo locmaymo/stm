@@ -17,6 +17,7 @@
 .stm .line2-words { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 0 1 auto; }
 .stm .line2-title { font-weight: 600; }
 .stm .line2-note { overflow-wrap: anywhere; }
+.stm .line2 > .mu.sm { white-space: nowrap; }
 .stm .line2 > .grow { flex: 1 0 0; }
 .stm .line2:has(.row-press):hover { background: color-mix(in srgb, var(--primary) 5%, transparent); }
 .stm .rows > :first-child { border-radius: var(--round) var(--round) 0 0; }
@@ -42,6 +43,8 @@
 .stm .menu { position: absolute; z-index: 9; top: calc(100% + 6px); right: 0; min-width: 232px; padding: 6px; border-radius: 16px; box-shadow: 0 18px 44px rgb(16 24 40 / .22); animation: stm-rise .16s ease-out; }
 .stm .menu button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 46px; padding: 0 12px; border-radius: 11px; font-weight: 500; white-space: nowrap; }
 .stm .menu button:hover { background: var(--muted); }
+
+.stm .sheet { scrollbar-width: thin; }
 
 /* Navigation: four places. */
 .stm .nav { grid-template-columns: repeat(4, 1fr); }
@@ -123,6 +126,9 @@
 .stm .quick { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
 .stm .quick button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 9px; min-height: 96px; padding: 10px 6px; border-radius: 18px; border: 1px solid var(--border); background: var(--card); text-align: center; font-weight: 600; font-size: 13px; }
 .stm .quick button:hover { border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); }
+
+.stm .prompt-body { padding: 0 16px 16px; display: grid; gap: 8px; }
+.stm .prompt-edit { width: 100%; padding: 12px; border-radius: 12px; border: 1.5px solid var(--primary); background: var(--card); font-size: 16px; line-height: 1.5; resize: vertical; }
 
 /* Only in the mock-up: jump between states. */
 .stm .demo { position: relative; z-index: 12; display: flex; justify-content: center; padding-top: 6px; }

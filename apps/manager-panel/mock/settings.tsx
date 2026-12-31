@@ -720,9 +720,9 @@ export function Tune() {
     </div>}
 
     {dirty ? <div className="set-savebar" role="region" aria-label="Lưu thay đổi">
-      <span className="grow"><b>Có thay đổi chưa lưu</b></span>
+      <b className="grow">Có thay đổi chưa lưu</b>
       <Button size="small" onClick={discard}>Bỏ</Button>
-      <Button size="small" tone="go" onClick={saveAndRestart}>Lưu và khởi động lại SillyTavern</Button>
+      <Button size="small" tone="go" onClick={saveAndRestart}>Lưu và chạy lại</Button>
     </div> : null}
 
     {yamlOpen ? <YamlEditorSheet

@@ -3,7 +3,7 @@ import {
   ChevronRight, Cloud, CloudOff, DatabaseBackup, Download, HardDrive, Pin,
   Search, Server, Upload, X,
 } from 'lucide-react';
-import { Bar, Button, Notice, Page, Switch, useTalk } from '../src/app/kit.js';
+import { Bar, Button, Hint, Notice, Page, Switch, useTalk } from '../src/app/kit.js';
 import { Badge, Choice, Group, Line, Meter, Places, t } from './ui.js';
 import { agoText, dayOf, STORES, useWorld, type Copy, type StoreKind } from './world.js';
 import {
@@ -162,7 +162,7 @@ function CopiesColumn({ onPick, onBackup }: { onPick: (id: string) => void; onBa
 
     <div className="data-list">
       <div className="data-section-head">
-        <h2 className="grow">Bản sao lưu</h2>
+        <h2>Bản sao lưu</h2><Hint t={t} text="Mỗi dòng là một lần lưu. Hình đám mây: có trên kho lưu trữ của bạn. Hình điện thoại: có trên máy này. Có cả hai là an toàn nhất." /><span className="grow" />
         {showAll && ordered.length > 5 ? <Button size="small" tone="text" onClick={() => { setShowAll(false); setFilter('all'); setQuery(''); }}>Thu gọn</Button> : null}
       </div>
 
