@@ -1276,7 +1276,8 @@ export class BackupStore {
    * would offer to restore files that are not there any more.
    */
   public async forget(): Promise<void> {
-    await this.writeQueue;
+    // A write that failed was for files that are gone; it must not stop the forgetting.
+    await this.writeQueue.catch(() => undefined);
     this.manifests = null;
     this.scheduleState = null;
     this.indexLost = false;
@@ -1284,7 +1285,7 @@ export class BackupStore {
 
   /** Wait for background deletions. Tests and shutdown need a quiet filesystem. */
   public async settle(): Promise<void> {
-    await this.cleanupTail;
+    await Promise.all([this.cleanupTail, this.writeQueue.catch(() => undefined)]);
   }
 
   /**

@@ -1863,7 +1863,7 @@ export class R2Manager {
 
   /** Wait for whatever is being sent or read, so nothing lands after an erase. */
   public async settle(): Promise<void> {
-    await this.busy;
+    await Promise.all([this.busy, this.writeQueue.catch(() => undefined)]);
   }
 
   /**
@@ -1874,7 +1874,7 @@ export class R2Manager {
    * brought the erased data home again.
    */
   public async forget(): Promise<void> {
-    await Promise.all([this.busy, this.devicesRefresh?.catch(() => undefined), this.writeQueue]);
+    await Promise.all([this.busy, this.devicesRefresh?.catch(() => undefined), this.writeQueue.catch(() => undefined)]);
     this.configState = null;
     this.legacyLocalInterval = null;
     this.cloudUsage = null;

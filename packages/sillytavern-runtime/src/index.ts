@@ -282,7 +282,8 @@ export class RuntimeManager {
    * reason to ask for it again.
    */
   public async forget(): Promise<void> {
-    await this.writeQueue;
+    // A write that failed was for files that are gone; it must not stop the forgetting.
+    await this.writeQueue.catch(() => undefined);
     this.installations = null;
   }
 

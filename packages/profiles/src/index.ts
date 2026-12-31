@@ -434,13 +434,14 @@ export class ProfileStore {
    * exist, and the first write would put their records back.
    */
   public async forget(): Promise<void> {
-    await this.writeQueue;
+    // A write that failed was for files that are gone; it must not stop the forgetting.
+    await this.writeQueue.catch(() => undefined);
     this.profiles = null;
   }
 
   /** Wait for background deletions. Tests and shutdown need a quiet filesystem. */
   public async settle(): Promise<void> {
-    await this.cleanupTail;
+    await Promise.all([this.cleanupTail, this.writeQueue.catch(() => undefined)]);
   }
 
   private async migrateRuntimePublic(profile: Profile, runtimePath: string): Promise<Profile> {

@@ -1995,7 +1995,7 @@ test('a reset leaves the running manager connected to no storage', async (t) => 
   const auth = await signIn(base);
   assert.equal((await r2.getConfig()).configured, true);
   const erased = await fetch(`${base}/api/v1/reset`, { method: 'POST', headers: { cookie: auth.cookie, 'x-csrf-token': auth.csrfToken, 'content-type': 'application/json' }, body: JSON.stringify({ password: 'correct horse battery staple' }) });
-  assert.equal(erased.status, 200);
+  assert.equal(erased.status, 200, await erased.text());
   assert.equal((await r2.getConfig()).configured, false);
 });
 

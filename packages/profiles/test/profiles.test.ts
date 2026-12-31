@@ -331,3 +331,19 @@ test('buildProfilesFromDiscovered picks the directory with user data and newest 
     ['empty-new', 'Profile 3', false],
   ]);
 });
+
+test('an erase forgets the profiles even when the last write failed under it', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'stm-profile-erase-'));
+  const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
+  const store = new ProfileStore({ paths });
+  await store.create({ name: 'Main', installationId: 'install-1', runtimePath: join(root, 'runtime') }, true);
+  await rm(paths.state, { recursive: true, force: true });
+  await writeFile(paths.state, 'in the way');
+  await assert.rejects(store.create({ name: 'Second', installationId: 'install-1', runtimePath: join(root, 'runtime') }, false));
+  await rm(paths.state, { force: true });
+  await rm(paths.profileData, { recursive: true, force: true });
+  await rm(paths.profiles, { recursive: true, force: true });
+  await store.settle();
+  await store.forget();
+  assert.deepEqual(await store.list(), []);
+});

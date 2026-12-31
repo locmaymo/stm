@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, writeFile, readFile, readdir, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getPlatformPaths } from '../../platform/src/index.js';
@@ -847,4 +847,18 @@ test('disconnecting S3 keys removes .bak and .corrupt-* so no secrets remain on 
     assert.equal(content.includes(CREDENTIALS.accessKeyId), false, `${name} must not contain accessKeyId`);
     assert.equal(content.includes(CREDENTIALS.secretAccessKey), false, `${name} must not contain secretAccessKey`);
   }
+});
+
+test('an erase forgets the storage even when the last write failed under it', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'stm-r2-erase-'));
+  const paths = getPlatformPaths({ platform: 'linux', env: { STM_DATA_DIR: root } });
+  const manager = new R2Manager({ paths, env: { STM_DATA_DIR: root }, logger: () => undefined });
+  await manager.update({ enabled: true, endpoint: 'https://account.r2.cloudflarestorage.com', bucket: 'stm-test-bucket', accessKeyId: 'access-key-1234', secretAccessKey: 'secret-key-5678' });
+  await rm(paths.state, { recursive: true, force: true });
+  await writeFile(paths.state, 'in the way');
+  await assert.rejects(manager.update({ bucket: 'another-bucket' }));
+  await rm(paths.state, { force: true });
+  await manager.settle();
+  await manager.forget();
+  assert.equal((await manager.getConfig()).configured, false);
 });
