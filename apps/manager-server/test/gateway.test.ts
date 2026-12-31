@@ -154,12 +154,92 @@ test('the tools window is behind the door and comes back to it after signing in'
   // A framed page's own viewport tag is ignored: this page's decides. Without
   // SillyTavern's maximum-scale, iOS zoomed in on every tap of the chat box.
   assert.match(html, /<meta name="viewport" content="[^"]*maximum-scale=1[^"]*interactive-widget=resizes-content/u);
-  assert.ok(html.includes('Sao lưu cục bộ ngay'), 'in the reader\u2019s language');
+  assert.ok(html.includes('Sao lưu ngay'), 'in the reader\u2019s language');
+  assert.ok(html.includes('src="/__stm/mark.png"'), 'floating button uses STM\u2019s own mark, not SillyTavern\u2019s logo');
+  const mark = await fetch(`${base}/__stm/mark.png`);
+  assert.equal(mark.status, 200);
+  assert.equal(mark.headers.get('content-type'), 'image/png');
+  const scriptBody = /<script nonce="[^"]+">([\s\S]*?)<\/script>/u.exec(html)?.[1];
+  assert.ok(scriptBody, 'window page has its inline script');
+  assert.doesNotThrow(() => new Function(scriptBody), 'the inline window script parses cleanly');
   const policy = page.headers.get('content-security-policy') ?? '';
   const nonce = /script-src 'nonce-([^']+)'/u.exec(policy)?.[1];
   assert.ok(nonce && html.includes(`nonce="${nonce}"`), 'its one script runs on a nonce');
   assert.match(policy, /frame-src 'self'/u);
   assert.equal(upstream.seen.length, 0, 'the window itself is not SillyTavern\u2019s to answer');
+});
+
+test('the window page reflects configuration: promptTools, store logo, remote sign-out, button off, and nested frame CSP', async (t) => {
+  const upstream = await startUpstream();
+  let buttonOn = true;
+  let promptToolsOn = true;
+  let store: 'google' | 'cloudflare' | 'keys' | null = 'google';
+  let restarted = 0;
+  const gateway = new AccessGateway({
+    port: 0,
+    targetPort: upstream.port,
+    logger: () => undefined,
+    frameAncestors: ['http://127.0.0.1:7860'],
+    button: () => buttonOn,
+    promptTools: () => promptToolsOn,
+    tools: {
+      backup: async () => ({ unchanged: true }),
+      job: () => null,
+      logs: () => ({ streamId: 's', nextCursor: 0, entries: [] }),
+      restart: async () => { restarted += 1; return { ok: true }; },
+      setButton: async (enabled) => { buttonOn = enabled; return buttonOn; },
+      store: async () => store,
+      localBackup: () => true,
+      consolePort: () => 7860,
+    },
+  });
+  gateway.setPassword(hashPassword(PASSWORD));
+  const state = await gateway.start(false);
+  const base = `http://127.0.0.1:${state.port}`;
+  t.after(async () => { await gateway.close(); await upstream.close(); });
+  const cookie = await signIn(base);
+
+  // Full config on local host: prompts tab, Drive logo, local backup row, no remote sign-out, nested frame CSP.
+  const localRes = await fetch(`${base}/__stm/window`, { headers: { cookie, accept: 'text/html', 'accept-language': 'vi' } });
+  const localHtml = await localRes.text();
+  assert.ok(localHtml.includes('data-tab="prompts"'), 'prompts tab shown when promptTools is on');
+  assert.ok(localHtml.includes('#EA4335'), 'Google Drive mark shown for google store');
+  assert.ok(localHtml.includes('id="act-restart"'), 'restart action present');
+  assert.ok(localHtml.includes('id="sw-fab"'), 'floating button switch present');
+  assert.equal(localHtml.includes('id="row-signout"'), false, 'sign-out hidden on loopback');
+  assert.match(localRes.headers.get('content-security-policy') ?? '', /frame-src 'self'/u);
+  assert.match(localRes.headers.get('content-security-policy') ?? '', /frame-ancestors 'self' http:\/\/127\.0\.0\.1:7860/u);
+
+  // Remote access with Cloudflare store and promptTools off.
+  store = 'cloudflare';
+  promptToolsOn = false;
+  const remoteRes = await fetch(`${base}/__stm/window`, { headers: { cookie, accept: 'text/html', 'accept-language': 'vi', 'x-forwarded-host': 'chat.example' } });
+  const remoteHtml = await remoteRes.text();
+  assert.equal(remoteHtml.includes('data-tab="prompts"'), false, 'prompts tab omitted when promptTools is off');
+  assert.ok(remoteHtml.includes('#F38020'), 'Cloudflare mark shown for cloudflare store');
+  assert.ok(remoteHtml.includes('id="row-signout"'), 'sign-out shown for remote access');
+
+  // Tools restart & button endpoints require session cookie and x-stm-tools header.
+  assert.equal((await fetch(`${base}/__stm/tools/restart`, { method: 'POST', headers: { 'x-stm-tools': '1' } })).status, 401);
+  assert.equal((await fetch(`${base}/__stm/tools/restart`, { method: 'POST', headers: { cookie } })).status, 403);
+  assert.equal(restarted, 0);
+  const okRestart = await fetch(`${base}/__stm/tools/restart`, { method: 'POST', headers: { cookie, 'x-stm-tools': '1' }, body: '{}' });
+  assert.equal(okRestart.status, 200);
+  assert.equal(restarted, 1);
+
+  assert.equal((await fetch(`${base}/__stm/tools/button`, { method: 'PUT', headers: { 'x-stm-tools': '1' }, body: '{"button":false}' })).status, 401);
+  assert.equal((await fetch(`${base}/__stm/tools/button`, { method: 'PUT', headers: { cookie }, body: '{"button":false}' })).status, 403);
+  assert.equal((await fetch(`${base}/__stm/tools/button`, { method: 'PUT', headers: { cookie, 'x-stm-tools': '1' }, body: '{"button":"no"}' })).status, 400);
+  const offRes = await fetch(`${base}/__stm/tools/button`, { method: 'PUT', headers: { cookie, 'x-stm-tools': '1' }, body: '{"button":false}' });
+  assert.equal(offRes.status, 200);
+  assert.deepEqual(await offRes.json(), { button: false });
+
+  // With button turned off: no floating button, no deck, only the small Back to STM pill markup.
+  const noFabHtml = await (await fetch(`${base}/__stm/window`, { headers: { cookie, accept: 'text/html', 'accept-language': 'vi' } })).text();
+  assert.equal(noFabHtml.includes('id="fab"'), false);
+  assert.equal(noFabHtml.includes('id="deck"'), false);
+  assert.ok(noFabHtml.includes('id="leave-pill"'));
+  assert.ok(noFabHtml.includes('"button":false'));
 });
 
 test('the tools answer only the window, and only a signed-in one', async (t) => {

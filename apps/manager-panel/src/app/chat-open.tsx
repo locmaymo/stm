@@ -16,11 +16,13 @@ import type { Place } from './shell.js';
 
 export type LocationLike = Pick<Location, 'hostname' | 'protocol'>;
 
-/** The gateway address on this machine that the embedded iframe loads. */
+const WINDOW_PATH = '/__stm/window';
+
+/** The gateway tools window on this machine that the embedded iframe or app WebView loads. */
 export function gatewayEmbedUrl(hostname: string, accessPort: number): string {
   const clean = hostname.trim() || '127.0.0.1';
   const host = clean.includes(':') && !clean.startsWith('[') ? `[${clean}]` : clean;
-  return `http://${host}:${accessPort}/`;
+  return `http://${host}:${accessPort}${WINDOW_PATH}`;
 }
 
 /**
@@ -34,7 +36,7 @@ export function canEmbedInFrame(location: LocationLike, inOuterFrame: boolean): 
   return isThisMachine(location.hostname);
 }
 
-/** Best URL to open SillyTavern in a new tab when framing is not possible. */
+/** Best URL to open SillyTavern's tools window in a new tab when framing is not possible. */
 export function bestOpenUrl(status: Pick<ConsoleStatus, 'tunnel' | 'security' | 'ports'>, location: Pick<Location, 'hostname'>): string | null {
   const onThisMachine = isThisMachine(location.hostname);
   const addresses = reachableAddresses(
@@ -45,12 +47,17 @@ export function bestOpenUrl(status: Pick<ConsoleStatus, 'tunnel' | 'security' | 
     onThisMachine,
   );
   const tunnel = addresses.find((address) => address.kind === 'tunnel');
-  if (tunnel) return tunnel.url;
+  if (tunnel) return `${tunnel.url.replace(/\/$/u, '')}${WINDOW_PATH}`;
   const tailscale = status.security.tailscale;
   if (tailscale?.enabled && tailscale.status === 'ready' && tailscale.url) {
-    return tailscale.url;
+    return `${tailscale.url.replace(/\/$/u, '')}${WINDOW_PATH}`;
   }
-  return addresses[0]?.url ?? null;
+  const first = addresses[0];
+  if (!first) return null;
+  if (first.kind === 'local') {
+    return gatewayEmbedUrl(location.hostname, status.security.port);
+  }
+  return `${first.url.replace(/\/$/u, '')}${WINDOW_PATH}`;
 }
 
 export interface OpenSillyTavernOptions {

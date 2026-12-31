@@ -526,6 +526,63 @@ ed.other={area:ed.area.value,base:ed.base,shown:ed.shown,mine:ed.mine.value};wri
 /* Back to what the box held before, and forward again: nothing typed is lost either way. */
 function undo(){var o=ed.other;if(!o)return;ed.other={area:ed.area.value,base:ed.base,shown:ed.shown,mine:ed.mine.value};write(o.area);ed.base=o.base;ed.shown=o.shown;ed.mine.value=o.mine;ed.redo=!ed.redo;label(ed.undo,ed.redo?T.redo:T.undo);drop();ed.say.textContent=''}
 
+/* ---- API for the tools window ------------------------------------------- */
+
+function orderedPrompts(){var all=prompts(),dom=rows(),out=[];
+if(dom.length){dom.forEach(function(li){var id=String(li.dataset.pmIdentifier||''),p=all.get(id);if(p)out.push({id:id,p:p,on:isOn(li),editable:!!li.querySelector('.prompt-manager-edit-action')})})}
+else{all.forEach(function(p,id){out.push({id:id,p:p,on:p.enabled!==false,editable:!!$(P+'prompt')})})}
+return out}
+function apiList(opts){opts=opts||{};var fq=opts.query?E.foldQuery(String(opts.query)):'',flt=opts.filter||'all',out=[];
+orderedPrompts().forEach(function(entry){var p=entry.p,found=fq?match(p,fq):{hit:null};if(!found)return;if(flt==='on'&&!entry.on)return;if(flt==='off'&&entry.on)return;
+var content=contentOf(p),made=known(content);
+out.push({id:entry.id,name:String(p.name||''),nameTr:nameOf(p),content:content,contentTr:made?made.text:'',translated:!!made,on:entry.on,marker:!!p.marker,editable:entry.editable,hit:found.hit})});
+return out}
+function apiRead(id){var key=String(id||''),p=prompts().get(key);if(!p)return null;
+var content=contentOf(p),made=known(content),partly=made||composed(content,S.lang+cache.version()).made,was=planned(content);
+var pairs=was.map(function(line,i){return{original:line.whole.map(function(x){return x.v}).join(''),translated:partly?partly.lines[i].map(function(x){return x.v}).join(''):''}});
+var from=E.detect(content);if(!from||from===S.lang)from=presetLang();var targetLang=LANGS.indexOf(from)!==-1?from:'en';
+var li=rows().filter(function(x){return x.dataset.pmIdentifier===key})[0];
+return{id:key,name:String(p.name||''),nameTr:nameOf(p),content:content,contentTr:made?made.text:'',translated:!!made,lang:S.lang,targetLang:targetLang,pairs:pairs,editable:!!((li&&li.querySelector('.prompt-manager-edit-action'))||$(P+'prompt'))}}
+function apiTranslate(what,opts){opts=opts||{};var active=null,stopped=false,prog=typeof opts.onProgress==='function'?opts.onProgress:function(){};
+var done=cache.open().then(function(){if(stopped)return{stopped:true,left:0,total:0};var units=[];
+if(what==='one'){var p=prompts().get(String(opts.id||''));if(p){var c=contentOf(p);if(c)units=units.concat(E.missing(planned(c),S.lang,cache));if(wantsName(p))units=units.concat(E.missing(planned(String(p.name||'')),S.lang,cache))}}
+else{if(what==='names'||what==='both')prompts().forEach(function(p){if(wantsName(p))units=units.concat(E.missing(planned(String(p.name||'')),S.lang,cache))});
+if(what==='contents'||what==='both')prompts().forEach(function(p){var c=contentOf(p);if(c)units=units.concat(E.missing(planned(c),S.lang,cache))})}
+active=job(units,S.lang,prog);return active.done.then(function(r){active=null;decorate();return r})});
+return{stop:function(){stopped=true;if(active)active.stop()},done:done}}
+function apiPreviewEdit(id,opts){opts=opts||{};var key=String(id||''),p=prompts().get(key),base=String(opts.base||'').replace(/\r\n?/g,'\n'),shown=String(opts.shown||'').replace(/\r\n?/g,'\n'),edited=String(opts.edited||'').replace(/\r\n?/g,'\n');
+if(p&&contentOf(p).replace(/\r\n?/g,'\n')!==base)return{stop:function(){},done:Promise.resolve({ok:false,stale:true,error:T.stale})};
+var from=E.detect(base),lang=opts.targetLang&&LANGS.indexOf(opts.targetLang)!==-1?opts.targetLang:(from&&from!==S.lang?from:presetLang());
+var whole=!!from&&from!==lang,back=E.writeBack(base,shown,edited,whole),active=null,stopped=false,prog=typeof opts.onProgress==='function'?opts.onProgress:function(){};
+var done=cache.open().then(function(){if(stopped)return{ok:false,stopped:true};
+active=job(E.missing(back.lines,lang,cache,back.only),lang,prog);
+return active.done.then(function(r){active=null;if(r.stopped)return{ok:false,stopped:true};if(r.error)return{ok:false,error:r.error};
+var made=back.build(lang,cache);if(!made.steps.length&&made.text===base)return{ok:false,unchanged:true,error:T.unchanged};
+return{ok:true,text:made.text,steps:made.steps,left:r.left||made.left||0,kept:Math.max(0,made.text.split('\n').length-made.steps.filter(function(s){return s.gone===undefined}).length)}})});
+return{stop:function(){stopped=true;if(active)active.stop()},done:done}}
+function apiApplyEdit(id,opts){opts=opts||{};var key=String(id||''),area=$(P+'prompt'),saveBtn=$(P+'save'),pop=$('completion_prompt_manager_popup');
+if(!area)return{ok:false,unavailable:true};
+var same=!!(pop&&pop.classList&&pop.classList.contains('openDrawer')&&saveBtn&&saveBtn.dataset&&saveBtn.dataset.pmPrompt===key);
+if(!same){var li=rows().filter(function(x){return x.dataset.pmIdentifier===key})[0],pen=li&&li.querySelector('.prompt-manager-edit-action');if(pen)pen.click();else if(saveBtn&&saveBtn.dataset&&saveBtn.dataset.pmPrompt&&saveBtn.dataset.pmPrompt!==key)return{ok:false,unavailable:true}}
+var current=String(area.value||'').replace(/\r\n?/g,'\n');
+if(typeof opts.base==='string'&&current!==opts.base.replace(/\r\n?/g,'\n'))return{ok:false,stale:true,error:T.stale};
+var previous=area.value;area.value=String(opts.text||'');area.dispatchEvent(new Event('input',{bubbles:true}));
+return{ok:true,previous:previous}}
+function apiRestoreEdit(id,text){var area=$(P+'prompt');if(!area)return{ok:false};area.value=String(text||'');area.dispatchEvent(new Event('input',{bubbles:true}));return{ok:true}}
+window.stmPrompts={
+ready:function(){return!!source()&&(rows().length>0||prompts().size>0)},
+lang:function(){return S.lang},
+langs:function(){return LANGS.map(function(code){return{code:code,name:langName(code)}})},
+setLang:function(code){if(LANGS.indexOf(code)===-1)return S.lang;S.lang=code;save();note='';decorate();return S.lang},
+open:function(){return cache.open()},
+list:apiList,
+read:apiRead,
+translate:apiTranslate,
+previewEdit:apiPreviewEdit,
+applyEdit:apiApplyEdit,
+restoreEdit:apiRestoreEdit
+};
+
 /* ---- start --------------------------------------------------------------- */
 
 var style=el('style');style.textContent=STYLE;document.head.appendChild(style);
