@@ -174,6 +174,7 @@ export function InstallStage({
   offline,
   canStop,
   stopping,
+  dataChosen,
   onStop,
   onHaveData,
 }: {
@@ -183,6 +184,8 @@ export function InstallStage({
   readonly offline: boolean;
   readonly canStop: boolean;
   readonly stopping: boolean;
+  /** Storage is connected, so the data to bring over has been chosen. */
+  readonly dataChosen: boolean;
   readonly onStop: () => void;
   readonly onHaveData: () => void;
 }) {
@@ -246,7 +249,7 @@ export function InstallStage({
       >
         {stopping ? t('welcome.stopping') : t('welcome.stop')}
       </Button>
-      <Button tone="text" onClick={onHaveData}>{t('welcome.haveData')}</Button>
+      <Button tone="text" onClick={onHaveData}>{dataChosen ? t('welcome.otherData') : t('welcome.haveData')}</Button>
     </div>
   </>;
 }

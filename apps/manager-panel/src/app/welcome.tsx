@@ -360,6 +360,7 @@ export function WelcomeScreen({ onDone }: { readonly onDone: () => void }) {
             offline={offline}
             canStop={canStop}
             stopping={stopping}
+            dataChosen={cloudLinked}
             onStop={askStop}
             onHaveData={() => setSubStep('sources')}
           />

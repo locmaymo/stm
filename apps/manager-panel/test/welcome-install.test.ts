@@ -267,6 +267,7 @@ test('InstallStage, FailedInstallStage, DoneStage, and SourceDetailView render r
     offline: false,
     canStop: false,
     stopping: false,
+    dataChosen: false,
     onStop: () => undefined,
     onHaveData: () => undefined,
   }));
@@ -286,11 +287,14 @@ test('InstallStage, FailedInstallStage, DoneStage, and SourceDetailView render r
     offline: true,
     canStop: true,
     stopping: false,
+    dataChosen: true,
     onStop: () => undefined,
     onHaveData: () => undefined,
   }));
   assert.ok(offlineHtml.includes(vi('welcome.offlineTitle')));
   assert.ok(offlineHtml.includes(`>${vi('welcome.stop')}<`));
+  assert.ok(offlineHtml.includes(vi('welcome.otherData')));
+  assert.ok(!offlineHtml.includes(vi('welcome.haveData')));
 
   const failedHtml = renderToStaticMarkup(createElement(TalkHost, {
     t: vi,

@@ -62,6 +62,7 @@
     "title": "Cài SillyTavern trên máy này",
     "start": "Cài SillyTavern",
     "haveData": "Mình có dữ liệu rồi",
+    "otherData": "Chọn dữ liệu khác",
     "termsLine": "Bắt đầu là bạn đồng ý với {terms}.",
     "terms": "Điều khoản",
     "downloading": "Tải SillyTavern",

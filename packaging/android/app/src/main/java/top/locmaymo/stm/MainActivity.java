@@ -131,6 +131,8 @@ public class MainActivity extends Activity implements SillyTavernHost.Host {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         current = this;
+        // Black like the bar above: some phones paint this one white under a dark page.
+        getWindow().setNavigationBarColor(Color.BLACK);
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.rgb(0x0f, 0x11, 0x17));
         splash = new LinearLayout(this);

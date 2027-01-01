@@ -62,6 +62,7 @@
     "title": "Install SillyTavern on this device",
     "start": "Install SillyTavern",
     "haveData": "I already have data",
+    "otherData": "Use other data",
     "termsLine": "Starting means you agree to the {terms}.",
     "terms": "Terms",
     "downloading": "Download SillyTavern",
