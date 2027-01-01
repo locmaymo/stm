@@ -271,6 +271,7 @@ export class BackupStore {
   /** True when backups.json was corrupt with no valid backup, so orphan sweep must spare intact ZIPs. */
   private indexLost = false;
   private writeQueue: Promise<void> = Promise.resolve();
+  private readonly sends = new Set<{ readonly stop: AbortController; readonly done: Promise<void> }>();
   private operationTail: Promise<void> = Promise.resolve();
   private cleanupTail: Promise<void> = Promise.resolve();
   private pendingOperations = 0;
@@ -606,6 +607,28 @@ export class BackupStore {
   }
 
   /**
+   * Send a copy of the profile somewhere without holding the slot.
+   *
+   * Sending can take many minutes, and nobody should wait that long to have
+   * other data put in place. So it is stopped instead: `work` gets a signal,
+   * and whatever rewrites the profile waits only until it has let go.
+   */
+  public async send<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const stop = new AbortController();
+    const run = work(stop.signal);
+    const sending = { stop, done: run.then(() => undefined, () => undefined) };
+    this.sends.add(sending);
+    try { return await run; } finally { this.sends.delete(sending); }
+  }
+
+  /** Stop what is being sent and wait until it has let go of the profile. */
+  public async stopSending(): Promise<void> {
+    const sends = [...this.sends];
+    for (const sending of sends) sending.stop.abort();
+    await Promise.all(sends.map((sending) => sending.done));
+  }
+
+  /**
    * Claim the operation slot before the work that needs it starts.
    *
    * A restore stops SillyTavern, reads the archive and only then asks for a
@@ -910,7 +933,7 @@ export class BackupStore {
   }
 
   public async restore(profile: Profile, archivePath: string, options: RestoreOptions): Promise<RestorePreview> {
-    const release = await this.acquireOperation();
+    const release = await this.acquireForRewrite();
     try {
       return await this.restoreUnlocked(profile, archivePath, options);
     } finally {
@@ -976,7 +999,7 @@ export class BackupStore {
    * only that each file is written when the upload reaches it.
    */
   public async restoreStream(profile: Profile, stream: ArchiveStream, options: RestoreOptions): Promise<RestorePreview> {
-    const release = await this.acquireOperation();
+    const release = await this.acquireForRewrite();
     try {
       throwIfStopped(options.signal);
       return await this.restorePlanned(profile, stream.entries, options, (plan) => stream.receive(plan, options));
@@ -1068,7 +1091,7 @@ export class BackupStore {
    * same refusal of something that is not a profile unless forced.
    */
   public async restoreFiles(profile: Profile, options: RestoreFilesOptions): Promise<RestorePreview> {
-    const release = await this.acquireOperation();
+    const release = await this.acquireForRewrite();
     try {
       throwIfStopped(options.signal);
       const byName = new Map(options.files.map((file) => [file.name, file]));
@@ -1085,7 +1108,7 @@ export class BackupStore {
 
   /** Exchange the kept data with what is in use. The caller has stopped SillyTavern. */
   public async exchangeKept(profile: Profile): Promise<KeptData> {
-    const release = await this.acquireOperation();
+    const release = await this.acquireForRewrite();
     try {
       return await exchangeKeptSwap(this.swapContext(profile));
     } finally {
@@ -1317,6 +1340,13 @@ export class BackupStore {
     for (const name of names) {
       if (name.startsWith(STAGING_PREFIX) || name.startsWith(TRASH_PREFIX)) this.trackCleanup(join(root, name));
     }
+  }
+
+  /** The slot for something that puts other data in the profile. */
+  private async acquireForRewrite(): Promise<() => void> {
+    const release = await this.acquireOperation();
+    await this.stopSending();
+    return release;
   }
 
   private async acquireOperation(): Promise<() => void> {

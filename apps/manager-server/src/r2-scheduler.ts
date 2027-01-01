@@ -187,6 +187,7 @@ export class BackupScheduler {
       ) return;
       await this.sendChanges(profile, fingerprint, 'hot');
     } catch (error: unknown) {
+      if (stoppedForOtherData(error)) return;
       const reason = error instanceof Error ? error.message : 'unknown error';
       this.logger(logEvent('sync.pushFailed', `[sync] what changed could not be sent just now; the next run sends it: ${reason}`, { reason }));
     } finally {
@@ -202,10 +203,10 @@ export class BackupScheduler {
     ledgerVerified = false,
   ): Promise<Awaited<ReturnType<typeof syncProfileToR2>>> {
     const sillyTavernVersion = await this.sillyTavernVersion().catch(() => null);
-    const result = await syncProfileToR2({
-      profile, backups: this.backups, r2: this.r2, tier, fingerprint, sillyTavernVersion, logger: this.logger,
+    const result = await this.backups.send((signal) => syncProfileToR2({
+      profile, backups: this.backups, r2: this.r2, tier, fingerprint, sillyTavernVersion, logger: this.logger, signal,
       ...(ledgerVerified ? { ledgerVerified: true } : {}),
-    });
+    }));
     this.lastHotUploadAt = this.now().getTime();
     this.lastMissingFingerprint = result.unreadable > 0 ? fingerprint : null;
     if (result.written !== false || result.uploadedChunks > 0) {
@@ -305,6 +306,7 @@ export class BackupScheduler {
       }
       this.clearFailure();
     } catch (error: unknown) {
+      if (stoppedForOtherData(error)) return;
       const reason = error instanceof Error ? error.message : 'unknown error';
       const code = errorCodeOf(error);
       const previous = this.failingState;
@@ -428,6 +430,11 @@ export class BackupScheduler {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
   }
+}
+
+/** Stopped because a restore or an undo is putting other data in place, which the next run sends. */
+function stoppedForOtherData(error: unknown): boolean {
+  return errorCodeOf(error) === 'r2_upload_stopped';
 }
 
 export interface SyncProfileOptions {

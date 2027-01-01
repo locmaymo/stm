@@ -978,3 +978,27 @@ test('measuring pictures again is no change, a background folder is', () => {
   const file = (hash: string) => ({ name: 'image-metadata.json', sizeBytes: 1, mtimeMs: 1, chunks: [{ hash, offset: 0, length: 1 }] });
   assert.equal(contentKeyOf([file('one')]), contentKeyOf([file('two')]));
 });
+
+test('taking one of two devices that hold the same data settles both, even with own chats kept', async () => {
+  const storage = fakeStorage();
+  const pc = await createDevice(storage, 'pc');
+  const tablet = await createDevice(storage, 'tablet');
+  const phone = await createDevice(storage, 'phone');
+  for (const device of [pc, tablet]) {
+    const chat = await source(device.root, 'chats/A/talk.jsonl', 'the same talk\n');
+    await device.manager.syncProfile({ profile: device.profile, sources: [chat], fingerprint: 'same-1' });
+  }
+  const own = await source(phone.root, 'chats/B/own.jsonl', 'only on the phone\n');
+  await phone.manager.syncProfile({ profile: phone.profile, sources: [own], fingerprint: 'phone-1' });
+  assert.equal((await phone.manager.devices({ atMostEvery: 0 }))?.ahead?.relation, 'both');
+
+  const taken = await phone.manager.readDevice('dev-pc');
+  await phone.manager.tookDevice(taken.device, taken.snapshot);
+  const theirs = await source(phone.root, 'chats/A/talk.jsonl', 'the same talk\n');
+  await phone.manager.syncProfile({ profile: phone.profile, sources: [own, theirs], fingerprint: 'phone-2' });
+
+  const after = await phone.manager.devices({ atMostEvery: 0 });
+  assert.equal(after?.ahead, null);
+  assert.deepEqual(after?.others.map((other) => other.relation), ['older', 'older']);
+  assert.equal((await tablet.manager.devices({ atMostEvery: 0 }))?.ahead?.relation, 'newer');
+});

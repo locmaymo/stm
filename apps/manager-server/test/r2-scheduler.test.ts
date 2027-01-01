@@ -10,10 +10,13 @@ import type { ProfileStore } from '../../../packages/profiles/src/index.js';
 import { R2Error, R2Manager } from '../../../packages/r2/src/index.js';
 import { BackupScheduler, errorCodeOf, syncProfileToR2 } from '../src/r2-scheduler.js';
 
+const sendNow = <T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> => work(new AbortController().signal);
+
 function scheduler(intervalMinutes: number, dataPath: string = tmpdir()) {
   const created: string[] = [];
   const backups = {
     isOperationRunning: () => false,
+    send: sendNow,
     pruneCreated: async () => 0,
     fingerprint: async () => 'changed',
     getSchedule: async () => ({ intervalMinutes }),
@@ -51,6 +54,7 @@ function remoteScheduler(options: { coldDue?: boolean; now?: () => Date } = {}) 
   const metricsSyncs: string[] = [];
   const backups = {
     isOperationRunning: () => false,
+    send: sendNow,
     pruneCreated: async () => 0,
     fingerprint: async () => 'unchanged',
     getSchedule: async () => ({ intervalMinutes: 0 }),
@@ -110,6 +114,7 @@ test('the usage log goes up on a machine with nothing installed', async () => {
   const scheduler = new BackupScheduler({
     backups: {
       isOperationRunning: () => false,
+      send: sendNow,
       pruneCreated: async () => 0,
       fingerprint: async () => 'unchanged',
       getSchedule: async () => ({ intervalMinutes: 0 }),
@@ -142,6 +147,7 @@ test('profile data and metrics upload immediately while settings wait for an una
   const scheduler = new BackupScheduler({
     backups: {
       isOperationRunning: () => false,
+      send: sendNow,
       pruneCreated: async () => 0,
       fingerprint: async () => 'changed',
       getSchedule: async () => ({ intervalMinutes: 60 }),
@@ -184,6 +190,7 @@ test('the manager’s own settings go up before there is anything installed', as
   let saves = 0;
   const backups = {
     isOperationRunning: () => false,
+    send: sendNow,
     pruneCreated: async () => 0,
     fingerprint: async () => 'unchanged',
     getSchedule: async () => ({ intervalMinutes: 0 }),
@@ -210,6 +217,7 @@ test('a bucket that is off is not written to at all', async () => {
   const scheduler = new BackupScheduler({
     backups: {
       isOperationRunning: () => false,
+      send: sendNow,
       pruneCreated: async () => 0,
       fingerprint: async () => 'unchanged',
       getSchedule: async () => ({ intervalMinutes: 0 }),
@@ -231,6 +239,7 @@ test('failing tracks the first failure timestamp across reason changes and clear
   const events: Array<{ code: string; reason?: string }> = [];
   const backups = {
     isOperationRunning: () => false,
+    send: sendNow,
     pruneCreated: async () => 0,
     fingerprint: async () => {
       if (failWith) throw new Error(failWith);
@@ -593,6 +602,7 @@ test('scheduler records store error codes on tick failure and supports manual fa
   let clock = Date.parse('2026-09-28T10:00:00.000Z');
   const backups = {
     isOperationRunning: () => false,
+    send: sendNow,
     pruneCreated: async () => 0,
     fingerprint: async () => { throw new R2Error('store_refused', 'Storage refused access'); },
     getSchedule: async () => ({ intervalMinutes: 0 }),
@@ -623,4 +633,28 @@ test('scheduler records store error codes on tick failure and supports manual fa
     reason: 'Storage is full',
     code: 'store_full',
   });
+});
+
+test('a send stopped because other data is being put in place is no failure', async () => {
+  const dataPath = await mkdtemp(join(tmpdir(), 'stm-stopped-send-'));
+  const lines: string[] = [];
+  const scheduler = new BackupScheduler({
+    backups: {
+      isOperationRunning: () => false,
+      send: async () => { throw new R2Error('r2_upload_stopped', 'The upload was stopped'); },
+      pruneCreated: async () => 0,
+      fingerprint: async () => 'changed',
+      getSchedule: async () => ({ intervalMinutes: 0 }),
+      list: async () => [],
+    } as unknown as BackupStore,
+    profiles: { getActive: async () => ({ id: 'p1', name: 'Main', dataPath }) } as unknown as ProfileStore,
+    r2: {
+      getConfig: async () => ({ enabled: true, configured: true, schedule: { hotIntervalMinutes: 5 }, lastFingerprint: null }),
+      coldDue: async () => false,
+    } as unknown as R2Manager,
+    logger: (line) => { lines.push(typeof line === 'string' ? line : line.message); },
+  });
+  await scheduler.tick();
+  assert.equal(scheduler.health().failing, null);
+  assert.deepEqual(lines, []);
 });

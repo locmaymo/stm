@@ -1177,3 +1177,24 @@ test('readKeptData reports changedSince only when a chat or group chat file was 
   await utimes(aliceChat, afterTime, afterTime);
   assert.equal(await hasChatsChangedSince(fx.profile.dataPath, restoreTime.getTime()), true);
 });
+
+test('an undo or a restore stops what is being sent and waits for it before data changes places', async () => {
+  const fx = await createProfileFixture({ 'chats/a.jsonl': 'v1' });
+  const archive = await createZipFromMap(fx.root, 'v2.zip', { 'chats/a.jsonl': 'v2' });
+  const chat = join(fx.userRoot, 'chats', 'a.jsonl');
+  const seen: string[] = [];
+  const send = () => fx.store.send(async (signal) => {
+    await new Promise<void>((done) => { signal.addEventListener('abort', () => { setTimeout(done, 60); }, { once: true }); });
+    seen.push(await readFile(chat, 'utf8'));
+  });
+
+  const first = send();
+  await fx.store.restore(fx.profile, archive, { mode: 'replace', swap: async (exchange) => { await exchange(); } });
+  await first;
+  const second = send();
+  await fx.store.exchangeKept(fx.profile);
+  await second;
+  await fx.store.settle();
+  assert.deepEqual(seen, ['v1', 'v2'], 'each send only ever read the data it began with');
+  assert.equal(await readFile(chat, 'utf8'), 'v1');
+});

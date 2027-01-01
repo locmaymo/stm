@@ -608,6 +608,7 @@ export class R2Manager {
 
   private async syncProfileOnce(input: R2SyncInput): Promise<R2SyncResult> {
     return await this.exclusive(async () => {
+      throwIfStopped(input.signal);
       const targetSync = await this.syncTarget(await this.requireUsable());
       const config = targetSync.config;
       const target = targetSync.target;
@@ -811,6 +812,7 @@ export class R2Manager {
           files,
           contents: finalContents,
         };
+        throwIfStopped(input.signal);
         const body = await encodeSnapshot(snapshot);
         const key = snapshotKey(OBJECT_PREFIX, input.profile.id, snapshot.id);
         await client.putObject(key, body, 'application/gzip');
@@ -1901,7 +1903,9 @@ export class R2Manager {
     await this.devicesStore.update(target, this.installId, (latest) => {
       const theirCard = this.readCards.get(`${device.id}:${snapshot.id}`) ?? latest.others[device.id]?.card ?? null;
       const nextContentKey = theirCard?.snapshotId === snapshot.id ? theirCard.contentKey : contentKeyOf(snapshot.files, settings);
-      const nextEdits = theirCard ? mergeEdits(latest.edits, theirCard.edits) : latest.edits;
+      let nextEdits = theirCard ? mergeEdits(latest.edits, theirCard.edits) : latest.edits;
+      // A third device holding this same data has nothing newer to offer either.
+      for (const { card } of Object.values(latest.others)) if (card.contentKey === nextContentKey) nextEdits = mergeEdits(nextEdits, card.edits);
       const nextPutOff = { ...latest.putOff };
       delete nextPutOff[device.id];
       return {

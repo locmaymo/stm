@@ -3204,7 +3204,7 @@ async function handleRuntimeRequest(context: RequestContext, session: AdminSessi
       supervisor,
       onProgress: (progress, step) => jobs.updateOperation(job.id, progress, step),
       swappingStep: logEvent('job.undoing', 'Putting the earlier data back'),
-    }, async (stop) => { await stop(); const after = await backups.exchangeKept(profile); await r2.swappedAside(before.keptAt, after.keptAt); dataSummary.invalidate(); })
+    }, async (stop) => { await backups.stopSending(); await stop(); const after = await backups.exchangeKept(profile); await r2.swappedAside(before.keptAt, after.keptAt); dataSummary.invalidate(); })
       .then(() => jobs.finishOperation(job.id, 'succeeded', null))
       .catch((error: unknown) => jobs.finishOperation(job.id, 'failed', error instanceof Error ? error.message : 'Undo failed', restoreFailure(error)))
       .finally(release);
